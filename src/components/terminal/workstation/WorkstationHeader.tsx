@@ -6,7 +6,12 @@ import type { WorkstationData } from "./types";
 export interface WorkstationDhanStatus {
   connected: boolean;
   configured: boolean;
-  statusCode?: "NOT_CONNECTED" | "CONNECTED" | "TOKEN_EXPIRED" | "AUTH_REJECTED";
+  statusCode?:
+    | "NOT_CONNECTED"
+    | "CONNECTED"
+    | "TOKEN_EXPIRED"
+    | "AUTH_REJECTED"
+    | "DATA_PLAN_REQUIRED";
   validUntil?: string | null;
   hoursRemaining?: number;
   authError?: string | null;
@@ -95,9 +100,11 @@ export function WorkstationHeader({
               ? `DHAN API CONNECTED${tokenH.hoursRemaining ? ` (${tokenH.hoursRemaining}h)` : ""}`
               : !tokenH.configured
                 ? "DHAN API: NOT CONNECTED"
-                : tokenH.statusCode === "AUTH_REJECTED"
-                  ? "DHAN DATA API REJECTED"
-                  : "DHAN TOKEN EXPIRED"}
+                : tokenH.statusCode === "DATA_PLAN_REQUIRED"
+                  ? "DHAN FREE PLAN (NO DATA API)"
+                  : tokenH.statusCode === "AUTH_REJECTED"
+                    ? "DHAN DATA API REJECTED"
+                    : "DHAN TOKEN EXPIRED"}
           </button>
         )}
 

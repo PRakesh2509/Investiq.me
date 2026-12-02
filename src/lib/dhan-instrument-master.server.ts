@@ -7,7 +7,12 @@
  */
 
 import { readEnv } from "./api-auth.server.ts";
-import { getDhanCredentials, getDhanAuthFailure, DHAN_INDEX_MAP } from "./dhan.server.ts";
+import {
+  getDhanCredentials,
+  getDhanAuthFailure,
+  isDhanDataPlanError,
+  DHAN_INDEX_MAP,
+} from "./dhan.server.ts";
 import dhanScripMap from "./dhan-scrip-map.json" with { type: "json" };
 
 export interface ScripRecord {
@@ -383,7 +388,12 @@ export function getDhanTokenStatus(): {
   lastRefreshed: string | null;
   isExpired: boolean;
   hoursRemaining: number;
-  statusCode: "NOT_CONNECTED" | "CONNECTED" | "TOKEN_EXPIRED" | "AUTH_REJECTED";
+  statusCode:
+    | "NOT_CONNECTED"
+    | "CONNECTED"
+    | "TOKEN_EXPIRED"
+    | "AUTH_REJECTED"
+    | "DATA_PLAN_REQUIRED";
   authError: string | null;
 } {
   const creds = getDhanCredentials();
@@ -400,6 +410,7 @@ export function getDhanTokenStatus(): {
   }
 
   const authFailure = getDhanAuthFailure();
+  const isDataPlan = isDhanDataPlanError(authFailure);
 
   // Dhan JWT tokens encode expiry (exp in seconds)
   try {
@@ -423,7 +434,13 @@ export function getDhanTokenStatus(): {
           lastRefreshed: `${lastRefreshed} IST`,
           isExpired: clockExpired,
           hoursRemaining: clockExpired ? 0 : hoursRemaining,
-          statusCode: clockExpired ? "TOKEN_EXPIRED" : authFailure ? "AUTH_REJECTED" : "CONNECTED",
+          statusCode: clockExpired
+            ? "TOKEN_EXPIRED"
+            : authFailure
+              ? isDataPlan
+                ? "DATA_PLAN_REQUIRED"
+                : "AUTH_REJECTED"
+              : "CONNECTED",
           authError: authFailure,
         };
       }
@@ -434,11 +451,19 @@ export function getDhanTokenStatus(): {
 
   return {
     configured: true,
-    validUntil: authFailure ? "Token Rejected / Expired by DhanHQ" : "Daily Renewal Required",
+    validUntil: isDataPlan
+      ? "Token Valid (Free Plan — Data APIs Plan Required)"
+      : authFailure
+        ? "Token Rejected / Expired by DhanHQ"
+        : "Daily Renewal Required",
     lastRefreshed: "Current session",
-    isExpired: Boolean(authFailure),
+    isExpired: Boolean(authFailure && !isDataPlan),
     hoursRemaining: 0,
-    statusCode: authFailure ? "AUTH_REJECTED" : "CONNECTED",
+    statusCode: authFailure
+      ? isDataPlan
+        ? "DATA_PLAN_REQUIRED"
+        : "AUTH_REJECTED"
+      : "CONNECTED",
     authError: authFailure,
   };
 }

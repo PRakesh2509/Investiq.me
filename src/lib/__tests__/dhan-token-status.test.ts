@@ -66,13 +66,21 @@ describe("Dhan Credentials Persistence & Status State Machine", () => {
     assert.equal(okStatus.statusCode, "CONNECTED");
     assert.ok(okStatus.hoursRemaining > 10);
 
-    // 3. Valid future JWT rejected by Data API -> AUTH_REJECTED (not false clock expiration)
-    markDhanAuthFailure("Data API subscription required");
+    // 3a. Valid future JWT rejected due to Free Plan -> DATA_PLAN_REQUIRED (isExpired must stay false)
+    markDhanAuthFailure("This API requires a Data APIs Plan. Current plan: Free Plan");
+    const planStatus = getDhanTokenStatus();
+    assert.equal(planStatus.configured, true);
+    assert.equal(planStatus.isExpired, false);
+    assert.equal(planStatus.statusCode, "DATA_PLAN_REQUIRED");
+    assert.match(planStatus.authError ?? "", /Free Plan/i);
+
+    // 3b. Valid future JWT rejected by other Data API auth error -> AUTH_REJECTED
+    markDhanAuthFailure("Client ID mismatch on market feed");
     const rejStatus = getDhanTokenStatus();
     assert.equal(rejStatus.configured, true);
     assert.equal(rejStatus.isExpired, false);
     assert.equal(rejStatus.statusCode, "AUTH_REJECTED");
-    assert.equal(rejStatus.authError, "Data API subscription required");
+    assert.equal(rejStatus.authError, "Client ID mismatch on market feed");
 
     // 4. Expired JWT -> TOKEN_EXPIRED
     clearDhanAuthFailure();

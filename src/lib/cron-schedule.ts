@@ -74,6 +74,12 @@ export const CRON_JOBS: readonly CronJob[] = [
     description: "F&O sniper trade alerts - every 15 min during market hours, Mon-Fri",
     hooks: [`${HOOK_BASE}/ai-trade-alert`],
   },
+  {
+    // The hook itself returns {skipped:true} outside 09:30-16:00 ET (US cash session).
+    cron: "*/15 13-20 * * 1-5",
+    description: "US market TradingView best-trades alert - every 15 min during US session, Mon-Fri",
+    hooks: [`${HOOK_BASE}/us-market-alert`],
+  },
 ];
 
 export function cronExpressions(): string[] {

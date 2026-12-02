@@ -37,7 +37,7 @@ export function SpotHero({
       <div className="text-right">
         <div className="font-mono text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
           {data.spotPrice > 0
-            ? `${curSymbol}${data.spotPrice.toLocaleString("en-IN", {
+            ? `${curSymbol}${data.spotPrice.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN", {
                 minimumFractionDigits: 1,
                 maximumFractionDigits: 2,
               })}`

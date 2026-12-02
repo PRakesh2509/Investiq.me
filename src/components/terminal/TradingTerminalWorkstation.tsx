@@ -22,6 +22,7 @@ import { OptionCalculator } from "./workstation/OptionCalculator";
 import { OptionChainPanel } from "./workstation/OptionChainPanel";
 import { SignalHistory } from "./workstation/SignalHistory";
 import { QuantCandidatesPanel } from "./workstation/QuantCandidatesPanel";
+import { GlobalTradingViewBoard } from "./workstation/GlobalTradingViewBoard";
 import { StatusStrip } from "./workstation/StatusStrip";
 
 export default function TradingTerminalWorkstation() {
@@ -125,9 +126,10 @@ export default function TradingTerminalWorkstation() {
 
       <InstrumentTabs instrument={instrument} setInstrument={setInstrument} />
 
-      {(dhanStatus?.configured === false ||
-        data?.tokenStatus?.configured === false ||
-        data?.grade === "DHAN_NOT_CONNECTED") && (
+      {!cfg.isGlobal &&
+        (dhanStatus?.configured === false ||
+          data?.tokenStatus?.configured === false ||
+          data?.grade === "DHAN_NOT_CONNECTED") && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/40 p-3.5 text-xs text-rose-200 shadow-md backdrop-blur"
@@ -160,7 +162,8 @@ export default function TradingTerminalWorkstation() {
         </div>
       )}
 
-      {(data?.tokenStatus?.isExpired || dhanStatus?.statusCode === "TOKEN_EXPIRED") && (
+      {!cfg.isGlobal &&
+        (data?.tokenStatus?.isExpired || dhanStatus?.statusCode === "TOKEN_EXPIRED") && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/40 p-3.5 text-xs text-rose-300 shadow-md backdrop-blur"
@@ -194,8 +197,39 @@ export default function TradingTerminalWorkstation() {
         </div>
       )}
 
-      {(data?.tokenStatus?.statusCode === "AUTH_REJECTED" ||
-        dhanStatus?.statusCode === "AUTH_REJECTED") && (
+      {!cfg.isGlobal &&
+        (data?.tokenStatus?.statusCode === "DATA_PLAN_REQUIRED" ||
+          dhanStatus?.statusCode === "DATA_PLAN_REQUIRED") && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-950/30 p-3.5 text-xs text-amber-200 shadow-md backdrop-blur"
+        >
+          <div className="space-y-0.5">
+            <span className="font-bold uppercase tracking-wider text-amber-400">
+              ℹ️ DHAN TOKEN VALID · FREE PLAN ACTIVE (DATA APIs PLAN REQUIRED):
+            </span>{" "}
+            <span>
+              {data?.tokenStatus?.authError ??
+                dhanStatus?.authError ??
+                "This API requires a Data APIs Plan. Current plan: Free Plan"}{" "}
+              (JWT valid until {data?.tokenStatus?.validUntil ?? dhanStatus?.validUntil ?? "today"}).
+              Enable Data APIs on web.dhan.co for NSE feeds — or switch to{" "}
+              <strong>GLOBAL (S&amp;P 500, NASDAQ 100, DOW JONES)</strong> for live TradingView
+              data.
+            </span>
+          </div>
+          <button
+            onClick={() => setDhanModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-amber-950 hover:bg-amber-400 transition"
+          >
+            Check Dhan Status
+          </button>
+        </div>
+      )}
+
+      {!cfg.isGlobal &&
+        (data?.tokenStatus?.statusCode === "AUTH_REJECTED" ||
+          dhanStatus?.statusCode === "AUTH_REJECTED") && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-950/30 p-3.5 text-xs text-amber-200 shadow-md backdrop-blur"
@@ -219,7 +253,9 @@ export default function TradingTerminalWorkstation() {
         </div>
       )}
 
-      {data?.grade === "DHAN_UNAVAILABLE" && data?.tokenStatus?.statusCode === "CONNECTED" && (
+      {!cfg.isGlobal &&
+        data?.grade === "DHAN_UNAVAILABLE" &&
+        data?.tokenStatus?.statusCode === "CONNECTED" && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/50 bg-amber-950/30 p-3.5 text-xs text-amber-300 shadow-md backdrop-blur"
@@ -312,34 +348,47 @@ export default function TradingTerminalWorkstation() {
             </div>
           </div>
 
-          <OptionChainPanel
-            data={data}
-            cfg={cfg}
-            instrument={instrument}
-            curSymbol={curSymbol}
-            isRefreshing={isRefreshing}
-            onRefresh={() => refresh()}
-            onSelectStrike={calc.handleSelectStrike}
-          />
+          {cfg.isGlobal ? (
+            <GlobalTradingViewBoard
+              activeInstrument={instrument}
+              onSelectInstrument={setInstrument}
+            />
+          ) : (
+            <>
+              <OptionChainPanel
+                data={data}
+                cfg={cfg}
+                instrument={instrument}
+                curSymbol={curSymbol}
+                isRefreshing={isRefreshing}
+                onRefresh={() => refresh()}
+                onSelectStrike={calc.handleSelectStrike}
+              />
 
-          <SignalHistory
-            data={data}
-            onOpenBacktest={() => setIsBacktestModalOpen(true)}
-            backtestReady={!!intelligence?.backtestReport}
-          />
+              <SignalHistory
+                data={data}
+                onOpenBacktest={() => setIsBacktestModalOpen(true)}
+                backtestReady={!!intelligence?.backtestReport}
+              />
+            </>
+          )}
         </>
       )}
 
-      <LiveGeekViewPanel
-        underlyingLabel={instrument}
-        expiry={data?.selectedExpiry || undefined}
-        optionFilter="ALL"
-        strikeWindow={10}
-        onOpenConnect={() => setDhanModalOpen(true)}
-        refreshSignal={dhanRefreshNonce}
-      />
+      {!cfg.isGlobal && (
+        <>
+          <LiveGeekViewPanel
+            underlyingLabel={instrument}
+            expiry={data?.selectedExpiry || undefined}
+            optionFilter="ALL"
+            strikeWindow={10}
+            onOpenConnect={() => setDhanModalOpen(true)}
+            refreshSignal={dhanRefreshNonce}
+          />
 
-      <QuantCandidatesPanel instrument={instrument} />
+          <QuantCandidatesPanel instrument={instrument} />
+        </>
+      )}
 
       {/* Geopolitical & Macroeconomic Intelligence */}
       <GeopoliticalMacroIntelligence

@@ -48,13 +48,20 @@ export interface ConfluenceBreakdown {
   totalCount: number;
 }
 
+export type DhanStatusCode =
+  | "NOT_CONNECTED"
+  | "CONNECTED"
+  | "TOKEN_EXPIRED"
+  | "AUTH_REJECTED"
+  | "DATA_PLAN_REQUIRED";
+
 export interface DhanTokenHealth {
   configured: boolean;
   validUntil: string | null;
   lastRefreshed: string | null;
   isExpired: boolean;
   hoursRemaining: number;
-  statusCode?: "NOT_CONNECTED" | "CONNECTED" | "TOKEN_EXPIRED" | "AUTH_REJECTED";
+  statusCode?: DhanStatusCode;
   authError?: string | null;
 }
 
@@ -142,6 +149,56 @@ export interface TerminalBarsResult {
   freshnessStatus: FreshnessStatus;
   asOf: number;
   dataQualityNotes?: string[];
+}
+
+export interface GlobalTvBoardItem {
+  instrument: "S&P 500" | "NASDAQ 100" | "DOW JONES";
+  tag: "SPX" | "NDX" | "DJI";
+  name: string;
+  tvScannerTicker: string;
+  tvWidgetSymbol: string;
+  price: number;
+  change: number;
+  changePct: number;
+  futuresPrice: number | null;
+  futuresChangePct: number | null;
+  rsi5m: number | null;
+  rsi15m: number | null;
+  vwap5m: number | null;
+  ema10_5m: number | null;
+  ema20_5m: number | null;
+  pivotMiddle: number | null;
+  pivotR1: number | null;
+  pivotS1: number | null;
+  tvRatingLabel: "STRONG BUY" | "BUY" | "NEUTRAL" | "SELL" | "STRONG SELL";
+  direction: "BUY CALL" | "BUY PUT" | "NO TRADE";
+  actionText: string;
+  grade: "A+ CONFLUENCE" | "A CONFLUENCE" | "WATCH / WAIT";
+  confidenceScore: number;
+  contractName: string;
+  spotEntry: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number;
+  tp3: number;
+  rationale: string;
+}
+
+export interface GlobalTvBoardPayload {
+  ok: boolean;
+  source: "TradingView";
+  session: {
+    isRegularOpen: boolean;
+    isPreMarket: boolean;
+    isAfterHours: boolean;
+    phase: string;
+    etTimeString: string;
+    istTimeString: string;
+    sessionText: string;
+  };
+  items: GlobalTvBoardItem[];
+  fetchedAtMs: number;
+  error?: string;
 }
 
 export const WORKSTATION_INSTRUMENTS: Record<

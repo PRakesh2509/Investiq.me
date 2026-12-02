@@ -1,11 +1,22 @@
 import { Clock, ExternalLink, RefreshCw } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import { DataQualityBadges, type DataQualityFlags } from "@/components/DataQualityBadges";
+import TVWidget from "@/components/tradingview/TVWidget";
 import type { WorkstationBar } from "@/lib/terminal-workstation.functions";
 import WorkstationTradingChart from "../WorkstationTradingChart";
 import { TF_SECONDS, TIMEFRAMES, REFRESH_INTERVAL_MS, type TF } from "./constants";
 import { useCandleCountdown, useSecondsSince } from "./hooks";
 import type { ChartToggles, ChartType, InstrumentConfig, WorkstationData } from "./types";
+
+const TV_INTERVAL_MAP: Record<TF, string> = {
+  "1M": "1",
+  "3M": "3",
+  "5M": "5",
+  "15M": "15",
+  "30M": "30",
+  "1H": "60",
+  "1D": "D",
+};
 
 function LiveCountdown({ updatedAt }: { updatedAt: number | null }) {
   const age = useSecondsSince(updatedAt);
@@ -277,28 +288,52 @@ export function ChartPanel(props: {
         </div>
       </div>
 
-      {/* TradingView Lightweight Charts Engine — 100% Reliable, Zero Popups */}
+      {/* TradingView Live Embed (Global US) OR DhanHQ Lightweight Charts (India NSE) */}
       <div className="relative mt-2 h-[480px] w-full overflow-hidden rounded-xl border border-border bg-[#0B1015] shadow-inner">
-        {barsLoading && !bars.length && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center text-xs font-mono text-muted-foreground">
-            Loading {tf} candles…
-          </div>
+        {cfg.isGlobal ? (
+          <TVWidget
+            key={`global-tv-chart-${tvSymbol}-${tf}`}
+            script="embed-widget-advanced-chart.js"
+            height={480}
+            className="border-0 rounded-none"
+            config={{
+              autosize: true,
+              symbol: tvSymbol,
+              interval: TV_INTERVAL_MAP[tf],
+              timezone: "America/New_York",
+              theme: "dark",
+              style: chartType === "LINE" ? "2" : "1",
+              locale: "en",
+              allow_symbol_change: false,
+              hide_side_toolbar: false,
+              withdateranges: true,
+              support_host: "https://www.tradingview.com",
+            }}
+          />
+        ) : (
+          <>
+            {barsLoading && !bars.length && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center text-xs font-mono text-muted-foreground">
+                Loading {tf} candles…
+              </div>
+            )}
+            {!barsLoading && !bars.length && (
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 px-6 text-center text-xs font-mono text-muted-foreground">
+                <span>{barsError ?? "No chart data available."}</span>
+              </div>
+            )}
+            <WorkstationTradingChart
+              bars={bars}
+              toggles={toggles}
+              chartType={chartType}
+              entry={data.spotEntry}
+              tp1={data.tp1}
+              tp2={data.tp2}
+              stopLoss={data.stopLoss}
+              setupActive={setupActive}
+            />
+          </>
         )}
-        {!barsLoading && !bars.length && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 px-6 text-center text-xs font-mono text-muted-foreground">
-            <span>{barsError ?? "No chart data available."}</span>
-          </div>
-        )}
-        <WorkstationTradingChart
-          bars={bars}
-          toggles={toggles}
-          chartType={chartType}
-          entry={data.spotEntry}
-          tp1={data.tp1}
-          tp2={data.tp2}
-          stopLoss={data.stopLoss}
-          setupActive={setupActive}
-        />
 
         {/* Interactive Setup Overlay (Requirements 15, 16, 26) */}
         <div className="pointer-events-none absolute top-3 right-3 z-10 rounded-xl border border-border bg-background/90 p-3 text-[11px] font-mono shadow-elegant backdrop-blur">
@@ -316,11 +351,17 @@ export function ChartPanel(props: {
           <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-muted-foreground">
             <div>
               Risk (-SL):{" "}
-              <strong className="text-rose-400">-₹{maxLoss.toLocaleString("en-IN")}</strong>
+              <strong className="text-rose-400">
+                -{curSymbol}
+                {maxLoss.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}
+              </strong>
             </div>
             <div>
               Reward (+TP2):{" "}
-              <strong className="text-emerald-400">+₹{tp2Profit.toLocaleString("en-IN")}</strong>
+              <strong className="text-emerald-400">
+                +{curSymbol}
+                {tp2Profit.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}
+              </strong>
             </div>
             <div>
               Entry Spot: <strong className="text-foreground">{data.spotEntry.toFixed(2)}</strong>

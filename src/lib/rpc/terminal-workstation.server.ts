@@ -12,7 +12,14 @@ import {
   getDhanTokenStatus,
   INDEX_SPECS,
 } from "../dhan-instrument-master.server.ts";
-import type { FreshnessStatus } from "../provider-utils.ts";
+import {
+  analyzeGlobalTradingViewTrade,
+  fetchAllGlobalTradingViewQuotes,
+  fetchSingleGlobalTradingViewQuote,
+  getUsMarketSessionInfo,
+  resolveGlobalSpec,
+} from "../tradingview-global.server.ts";
+import { nextThursdayISO, type FreshnessStatus } from "../provider-utils.ts";
 
 export * from "../workstation-config.ts";
 import {
@@ -20,6 +27,8 @@ import {
   INSTRUMENT_PROFILES,
   type ConfluenceSignalItem,
   type ConfluenceBreakdown,
+  type GlobalTvBoardItem,
+  type GlobalTvBoardPayload,
   type TerminalWorkstationData,
   type OptionStrikeRow,
   type WorkstationBar,
@@ -185,7 +194,83 @@ export async function getTerminalSnapshot(
   const tokenHealth = getDhanTokenStatus();
 
   if (cfg.isGlobal) {
-    const istNow = `${formatIstTimestamp()} IST`;
+    const usSession = getUsMarketSessionInfo();
+    const spec = resolveGlobalSpec(instrument);
+    try {
+      const tvQuote = await fetchSingleGlobalTradingViewQuote(instrument);
+      if (tvQuote && tvQuote.price > 0) {
+        const analysis = analyzeGlobalTradingViewTrade(tvQuote, usSession);
+        const expiryGuess = nextThursdayISO();
+        return {
+          ok: true,
+          instrument,
+          name: cfg.name,
+          tag: cfg.tag,
+          tvSymbol: cfg.tvSymbol,
+          spotPrice: tvQuote.price,
+          change: tvQuote.change,
+          changePct: tvQuote.changePct,
+          open: tvQuote.open,
+          high: tvQuote.high,
+          low: tvQuote.low,
+          volume: tvQuote.volume,
+          lotSize: cfg.lotSize,
+          step: cfg.step,
+          currency: cfg.currency,
+          isMarketOpen: usSession.isRegularOpen,
+          marketSessionText: usSession.sessionText,
+          timestampIst: usSession.istTimeString,
+          direction: analysis.direction,
+          actionText: analysis.actionText,
+          grade: analysis.grade,
+          confidenceScore: analysis.confidenceScore,
+          rationale: analysis.rationale,
+          contractName: analysis.contractName,
+          expiryDate: expiryGuess,
+          spotEntry: analysis.spotEntry,
+          recommendedPremium: analysis.optionRefPremium,
+          tp1: analysis.optionTp1,
+          tp2: analysis.optionTp2,
+          tp3: analysis.tp3,
+          stopLoss: analysis.optionSl,
+          trailingSl: analysis.optionSl,
+          peakWatermark: analysis.optionRefPremium,
+          trailingStatus: `${analysis.tvRatingLabel} · ${analysis.keyLevelsNote}`,
+          confluences: analysis.confluences,
+          influencingNews: [
+            `TradingView Direct Feed (${tvQuote.tvTicker}): Close $${tvQuote.price} (${tvQuote.changePct >= 0 ? "+" : ""}${tvQuote.changePct}%)`,
+            `Futures Reference (${spec?.tvFuturesTicker ?? "CME"}): $${tvQuote.futuresPrice ?? "—"} (${tvQuote.futuresChangePct !== null ? `${tvQuote.futuresChangePct >= 0 ? "+" : ""}${tvQuote.futuresChangePct}%` : "—"})`,
+            `Index Levels: Entry $${analysis.spotEntry} · TP1 $${analysis.tp1} · TP2 $${analysis.tp2} · SL $${analysis.stopLoss}`,
+          ],
+          disclaimer:
+            "Global market metrics & charts come directly from TradingView. Option sizing figures are BSM analytical estimates for educational/research use only.",
+          expiries: [expiryGuess],
+          selectedExpiry: expiryGuess,
+          strikes: [],
+          pcr: 1.0,
+          maxPain: Math.round(tvQuote.price / cfg.step) * cfg.step,
+          callBuildup: tvQuote.pivots.r1 ? `TV Pivot R1: $${tvQuote.pivots.r1}` : "TradingView R1 pending",
+          putBuildup: tvQuote.pivots.s1 ? `TV Pivot S1: $${tvQuote.pivots.s1}` : "TradingView S1 pending",
+          recentSignals: [],
+          winRatePct: null,
+          winRateText: "TradingView Real-Time Analysis",
+          profitFactor: null,
+          profitFactorText: analysis.tvRatingLabel,
+          totalSignalsTracked: 0,
+          isSimulated: false,
+          dataSource: `TradingView · updated ${usSession.etTimeString}`,
+          freshnessStatus: usSession.isRegularOpen || usSession.isPreMarket ? "LIVE" : "MARKET_CLOSED",
+          asOf: tvQuote.fetchedAtMs,
+          dataQualityNotes: [
+            `Direct TradingView live scanner & widget feed (${tvQuote.tvTicker} / ${cfg.tvSymbol}).`,
+          ],
+          tokenStatus: tokenHealth,
+        };
+      }
+    } catch {
+      // Explicit unavailability returned below if TradingView unreachable
+    }
+
     return {
       ok: false,
       instrument,
@@ -202,14 +287,14 @@ export async function getTerminalSnapshot(
       lotSize: cfg.lotSize,
       step: cfg.step,
       currency: cfg.currency,
-      isMarketOpen: false,
-      marketSessionText: "DHAN_UNAVAILABLE",
-      timestampIst: istNow,
+      isMarketOpen: usSession.isRegularOpen,
+      marketSessionText: usSession.sessionText,
+      timestampIst: usSession.istTimeString,
       direction: "NO TRADE",
-      actionText: "NOT AVAILABLE",
-      grade: "DHAN_UNAVAILABLE",
+      actionText: "TRADINGVIEW CONNECTING",
+      grade: "TV_UNAVAILABLE",
       confidenceScore: 0,
-      rationale: "Not available: Dhan covers Indian markets only.",
+      rationale: "TradingView live scanner temporarily unreachable; interactive TradingView chart remains live below.",
       contractName: "—",
       expiryDate: "—",
       spotEntry: 0,
@@ -220,38 +305,39 @@ export async function getTerminalSnapshot(
       stopLoss: 0,
       trailingSl: 0,
       peakWatermark: 0,
-      trailingStatus: "DHAN_UNAVAILABLE",
+      trailingStatus: "TRADINGVIEW_UNAVAILABLE",
       confluences: {
         structure: false,
         momentum: false,
         volume: false,
         trend: false,
         vix: false,
-        timing: false,
+        timing: usSession.isRegularOpen,
         macro: false,
         passedCount: 0,
         totalCount: 7,
       },
       influencingNews: [],
-      disclaimer: "Not available: Dhan covers Indian markets only.",
+      disclaimer:
+        "InvestIQ Global markets use TradingView feeds exclusively. Educational and research use only.",
       expiries: [],
       selectedExpiry: "",
       strikes: [],
       pcr: 0,
       maxPain: 0,
-      callBuildup: "Not available: Dhan covers Indian markets only.",
-      putBuildup: "Not available: Dhan covers Indian markets only.",
+      callBuildup: "TradingView feed pending",
+      putBuildup: "TradingView feed pending",
       recentSignals: [],
       winRatePct: null,
-      winRateText: "No closed signals yet",
+      winRateText: "Awaiting TradingView feed",
       profitFactor: null,
-      profitFactorText: "No closed signals yet",
+      profitFactorText: "—",
       totalSignalsTracked: 0,
       isSimulated: false,
-      dataSource: "Not available: Dhan covers Indian markets only.",
+      dataSource: `TradingView · ${usSession.etTimeString}`,
       freshnessStatus: "STALE",
       asOf: Date.now(),
-      dataQualityNotes: ["Not available: Dhan covers Indian markets only."],
+      dataQualityNotes: ["TradingView live feed temporarily unreachable."],
       tokenStatus: tokenHealth,
     };
   }
@@ -443,6 +529,11 @@ export async function getTerminalSnapshot(
     grade = "DHAN_UNAVAILABLE";
     confidenceScore = 0;
     rationale = `DhanHQ access token expired (${refreshedTokenHealth.validUntil ?? "daily 24h cycle"}). Update token in Admin Settings or click Update Token to resume live feeds.`;
+  } else if (refreshedTokenHealth.statusCode === "DATA_PLAN_REQUIRED") {
+    direction = "NO TRADE";
+    grade = "DHAN_UNAVAILABLE";
+    confidenceScore = 0;
+    rationale = `DhanHQ Trading token is valid (Free Plan), but live NSE quotes & option chains require Dhan's Data APIs Plan (${refreshedTokenHealth.authError ?? "Free Plan"}). Global markets (S&P 500, NASDAQ 100, DOW JONES) run live on TradingView.`;
   } else if (refreshedTokenHealth.statusCode === "AUTH_REJECTED") {
     direction = "NO TRADE";
     grade = "DHAN_UNAVAILABLE";
@@ -636,14 +727,17 @@ export const getTerminalBars = createServerFn({ method: "GET" })
     await ensureDhanCredentialsLoaded();
     const cfg = WORKSTATION_INSTRUMENTS[data.instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
     if (cfg.isGlobal) {
+      const usSession = getUsMarketSessionInfo();
       return {
-        ok: false,
+        ok: true,
         bars: [],
         isSimulated: false,
-        dataSource: "Not available: Dhan covers Indian markets only.",
-        freshnessStatus: "STALE",
+        dataSource: `TradingView Live Widget · ${usSession.etTimeString}`,
+        freshnessStatus: usSession.isRegularOpen || usSession.isPreMarket ? "LIVE" : "MARKET_CLOSED",
         asOf: Date.now(),
-        dataQualityNotes: ["Not available: Dhan covers Indian markets only."],
+        dataQualityNotes: [
+          `Direct TradingView real-time interactive chart (${cfg.tvSymbol}).`,
+        ],
       };
     }
     const cleanSym = cfg.tag;
@@ -745,4 +839,94 @@ export const getTerminalBars = createServerFn({ method: "GET" })
           : "Market session closed or live chart candles temporarily unavailable from DhanHQ.",
       ],
     };
+  });
+
+/**
+ * Server Function: getGlobalTradingViewBoard
+ *
+ * Fetches all 3 US Global indices (S&P 500, NASDAQ 100, DOW JONES) directly from TradingView,
+ * along with US session timing and ranked Best Trade Setups.
+ */
+export const getGlobalTradingViewBoard = createServerFn({ method: "GET" })
+  .validator((d) => z.object({ force: z.boolean().optional() }).parse(d ?? {}))
+  .handler(async ({ data }): Promise<GlobalTvBoardPayload> => {
+    const usSession = getUsMarketSessionInfo();
+    try {
+      const all = await fetchAllGlobalTradingViewQuotes(Boolean(data?.force));
+      const order: Array<"S&P 500" | "NASDAQ 100" | "DOW JONES"> = [
+        "S&P 500",
+        "NASDAQ 100",
+        "DOW JONES",
+      ];
+      const items: GlobalTvBoardItem[] = [];
+      for (const name of order) {
+        const q = all[name];
+        if (!q) continue;
+        const a = analyzeGlobalTradingViewTrade(q, usSession);
+        items.push({
+          instrument: q.instrument,
+          tag: q.tag,
+          name: q.name,
+          tvScannerTicker: q.tvTicker,
+          tvWidgetSymbol: q.tvWidgetSymbol,
+          price: q.price,
+          change: q.change,
+          changePct: q.changePct,
+          futuresPrice: q.futuresPrice,
+          futuresChangePct: q.futuresChangePct,
+          rsi5m: q.intraday5m.rsi,
+          rsi15m: q.rsi15m,
+          vwap5m: q.intraday5m.vwap,
+          ema10_5m: q.intraday5m.ema10,
+          ema20_5m: q.intraday5m.ema20,
+          pivotMiddle: q.pivots.middle,
+          pivotR1: q.pivots.r1,
+          pivotS1: q.pivots.s1,
+          tvRatingLabel: a.tvRatingLabel,
+          direction: a.direction,
+          actionText: a.actionText,
+          grade: a.grade,
+          confidenceScore: a.confidenceScore,
+          contractName: a.contractName,
+          spotEntry: a.spotEntry,
+          stopLoss: a.stopLoss,
+          tp1: a.tp1,
+          tp2: a.tp2,
+          tp3: a.tp3,
+          rationale: a.rationale,
+        });
+      }
+      return {
+        ok: items.length > 0,
+        source: "TradingView",
+        session: {
+          isRegularOpen: usSession.isRegularOpen,
+          isPreMarket: usSession.isPreMarket,
+          isAfterHours: usSession.isAfterHours,
+          phase: usSession.phase,
+          etTimeString: usSession.etTimeString,
+          istTimeString: usSession.istTimeString,
+          sessionText: usSession.sessionText,
+        },
+        items,
+        fetchedAtMs: Date.now(),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        source: "TradingView",
+        session: {
+          isRegularOpen: usSession.isRegularOpen,
+          isPreMarket: usSession.isPreMarket,
+          isAfterHours: usSession.isAfterHours,
+          phase: usSession.phase,
+          etTimeString: usSession.etTimeString,
+          istTimeString: usSession.istTimeString,
+          sessionText: usSession.sessionText,
+        },
+        items: [],
+        fetchedAtMs: Date.now(),
+        error: err instanceof Error ? err.message : "TradingView scanner unreachable",
+      };
+    }
   });

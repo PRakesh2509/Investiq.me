@@ -36,6 +36,9 @@ export function OptionCalculator({
     isTp1Hit,
   } = calc;
 
+  const sym = data.currency || "₹";
+  const fmtLocale = sym === "$" ? "en-US" : "en-IN";
+
   return (
     <div className="rounded-2xl border border-border bg-surface/60 p-4 shadow-lg backdrop-blur text-xs space-y-4">
       <div className="flex items-center justify-between border-b border-border pb-2.5">
@@ -53,7 +56,7 @@ export function OptionCalculator({
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-            TRADING CAPITAL (₹):
+            TRADING CAPITAL ({sym}):
           </label>
           <input
             type="number"
@@ -89,9 +92,9 @@ export function OptionCalculator({
       <div className="flex items-center justify-between rounded-xl border border-border bg-background/50 p-2.5 text-[11px] font-mono">
         <div>
           <p className="text-muted-foreground">
-            MAX BUDGET ({riskPct}% OF ₹{tradingCapital.toLocaleString("en-IN")}):
+            MAX BUDGET ({riskPct}% OF {sym}{tradingCapital.toLocaleString(fmtLocale)}):
           </p>
-          <p className="font-bold text-foreground">₹{maxBudget.toLocaleString("en-IN")}</p>
+          <p className="font-bold text-foreground">{sym}{maxBudget.toLocaleString(fmtLocale)}</p>
         </div>
         <div className="text-right">
           <p className="text-[10px] uppercase text-muted-foreground">RECOMMENDED:</p>
@@ -139,7 +142,7 @@ export function OptionCalculator({
 
         <div>
           <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-            OPTION PREMIUM (₹):
+            OPTION PREMIUM ({sym}):
           </label>
           <input
             type="number"
@@ -162,25 +165,25 @@ export function OptionCalculator({
         </div>
         <div>
           <p className="text-muted-foreground">CAPITAL INVESTED:</p>
-          <p className="font-bold text-foreground">₹{capitalInvested.toLocaleString("en-IN")}</p>
+          <p className="font-bold text-foreground">{sym}{capitalInvested.toLocaleString(fmtLocale)}</p>
         </div>
         <div>
           <p className="text-rose-400">MAX DOWNSIDE (-20% SL):</p>
           <p className="font-bold text-rose-400">
-            -₹{maxLoss.toLocaleString("en-IN")} ({lossPct}% capital)
+            -{sym}{maxLoss.toLocaleString(fmtLocale)} ({lossPct}% capital)
           </p>
         </div>
         <div>
           <p className="text-emerald-400">TP1 PROFIT (50% QTY):</p>
-          <p className="font-bold text-emerald-400">+₹{tp1Profit.toLocaleString("en-IN")}</p>
+          <p className="font-bold text-emerald-400">+{sym}{tp1Profit.toLocaleString(fmtLocale)}</p>
         </div>
         <div>
           <p className="text-emerald-400">TP2 PROFIT (75% QTY):</p>
-          <p className="font-bold text-emerald-400">+₹{tp2Profit.toLocaleString("en-IN")}</p>
+          <p className="font-bold text-emerald-400">+{sym}{tp2Profit.toLocaleString(fmtLocale)}</p>
         </div>
         <div>
           <p className="text-primary">TP3 HERO RUNNER (100%):</p>
-          <p className="font-bold text-primary">+₹{tp3Profit.toLocaleString("en-IN")}</p>
+          <p className="font-bold text-primary">+{sym}{tp3Profit.toLocaleString(fmtLocale)}</p>
         </div>
       </div>
 
@@ -197,12 +200,12 @@ export function OptionCalculator({
 
         <div className="grid grid-cols-2 gap-2 text-muted-foreground">
           <div>
-            PEAK WATERMARK: <strong className="text-foreground">₹{peakWatermark.toFixed(2)}</strong>
+            PEAK WATERMARK: <strong className="text-foreground">{sym}{peakWatermark.toFixed(2)}</strong>
           </div>
           <div>
             ACTIVE TRAILING SL:{" "}
             <strong className={isTp1Hit ? "text-emerald-400" : "text-rose-400"}>
-              ₹{trailingSl.toFixed(2)} {isTp1Hit ? "(Breakeven)" : "(-20%)"}
+              {sym}{trailingSl.toFixed(2)} {isTp1Hit ? "(Breakeven)" : "(-20%)"}
             </strong>
           </div>
         </div>

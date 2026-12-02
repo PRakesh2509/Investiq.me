@@ -465,6 +465,26 @@ export async function fetchAllSignals(options: FetchSignalsOptions = {}): Promis
         } catch (err) {
           console.warn("[signals-api] Failed to load US setups:", (err as Error)?.message);
         }
+
+        try {
+          const {
+            buildGlobalTradeSetupResult,
+            fetchAllGlobalTradingViewQuotes,
+            getUsMarketSessionInfo,
+          } = await import("./tradingview-global.server.ts");
+          const session = getUsMarketSessionInfo();
+          const tvQuotes = await fetchAllGlobalTradingViewQuotes();
+          for (const inst of ["S&P 500", "NASDAQ 100", "DOW JONES"] as const) {
+            const q = tvQuotes[inst];
+            if (!q) continue;
+            const tr = buildGlobalTradeSetupResult(q, inst, session);
+            if (!tr.setup) continue;
+            const sig = setupToExternalSignal(tr.setup);
+            if (sig) signalMap.set(sig.id, sig);
+          }
+        } catch (err) {
+          console.warn("[signals-api] Failed to load TradingView US setups:", (err as Error)?.message);
+        }
       })(),
     );
   }

@@ -9,3 +9,6 @@ export const getTerminalMarketData = createRpcFn<typeof Server.getTerminalMarket
 export const getTerminalBars = createRpcFn<typeof Server.getTerminalBars>(
   "terminal-workstation/getTerminalBars",
 );
+export const getGlobalTradingViewBoard = createRpcFn<typeof Server.getGlobalTradingViewBoard>(
+  "terminal-workstation/getGlobalTradingViewBoard",
+);

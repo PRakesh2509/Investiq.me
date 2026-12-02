@@ -13,6 +13,8 @@ type AlertResponse = {
   gainers?: number;
   scanned?: number;
   categories?: string[];
+  topPick?: string | null;
+  setups?: unknown[];
 };
 
 interface AlertAction {
@@ -62,6 +64,14 @@ const ALERT_ACTIONS: AlertAction[] = [
     body: (chatIds) => ({ chatIds }),
     success: (j, chatIds) =>
       `Fund digest sent — ${j.categories?.length ?? 0} categories, ${j.delivered ?? chatIds.length} deliveries`,
+    failPrefix: "Alert failed",
+  },
+  {
+    label: "Send US Market alert now",
+    endpoint: "/api/public/hooks/us-market-alert",
+    body: (chatIds) => ({ force: true, chatIds }),
+    success: (j, chatIds) =>
+      `US Market alert sent — ${j.setups?.length ?? 3} indices (${j.topPick ?? "SPX"}) to ${j.delivered ?? chatIds.length} chat(s)`,
     failPrefix: "Alert failed",
   },
 ];

@@ -228,6 +228,12 @@ function authHeaders(creds: DhanCredentials): Record<string, string> {
 
 let dhanAuthFailureReason: string | null = null;
 let lastTelegramTokenWarningMs = 0;
+let lastTelegramPlanWarningMs = 0;
+
+/** Returns true when DhanHQ specifically reports that Market Data / Option Chain APIs require a paid Data APIs Plan on a Free Plan token. */
+export function isDhanDataPlanError(reason: string | null | undefined): boolean {
+  return /data\s*apis?\s*plan|current\s*plan\s*:\s*free/i.test(reason ?? "");
+}
 
 export function markDhanAuthFailure(reason: string) {
   dhanAuthFailureReason = reason;
@@ -243,22 +249,34 @@ export function getDhanAuthFailure(): string | null {
 }
 
 export async function sendTelegramTokenExpiredWarning(reason?: string) {
+  const isPlanRestriction = isDhanDataPlanError(reason);
   const now = Date.now();
-  if (now - lastTelegramTokenWarningMs < 60 * 60 * 1000) return; // throttle 1 hr
-  lastTelegramTokenWarningMs = now;
+
+  if (isPlanRestriction) {
+    // Do NOT send a misleading "Access Token Expired" message when the token itself is valid on Free Plan.
+    if (now - lastTelegramPlanWarningMs < 12 * 60 * 60 * 1000) return; // throttle 12 hrs
+    lastTelegramPlanWarningMs = now;
+  } else {
+    if (now - lastTelegramTokenWarningMs < 60 * 60 * 1000) return; // throttle 1 hr
+    lastTelegramTokenWarningMs = now;
+  }
+
   try {
     const { getBotToken, resolveChatIds, sendMessage } = await import("./telegram.server.ts");
     const botToken = getBotToken();
     if (!botToken) return;
     const chatIds = resolveChatIds();
+    const message = isPlanRestriction
+      ? `ℹ️ <b>InvestIQ DhanHQ Account Notice: Free Plan Active</b>\n\n` +
+        `Your DhanHQ Access Token is <b>VALID</b>, but DhanHQ returned: <i>${reason}</i>.\n\n` +
+        `• Live NSE Spot &amp; Option Chain feeds require enabling DhanHQ's <b>Data APIs Plan</b> on web.dhan.co (Trading Auth is already active).\n` +
+        `• Global US markets (<b>S&amp;P 500, NASDAQ 100, DOW JONES</b>) run live directly via <b>TradingView</b> and are unaffected.`
+      : `🚨 <b>InvestIQ System Alert: DhanHQ Access Token Expired</b>\n\n` +
+        `DhanHQ rejected market feed authentication: <i>${reason || "Client ID or user generated access token is invalid or expired."}</i>\n\n` +
+        `Daily token renewal is required (every 24 hours). Please log into Dhan Web, generate a fresh token, and update it in InvestIQ Admin Settings / Dhan Connect to resume live market feeds.`;
+
     for (const cid of chatIds) {
-      await sendMessage(
-        botToken,
-        cid,
-        `🚨 <b>InvestIQ System Alert: DhanHQ Access Token Expired</b>\n\n` +
-          `DhanHQ rejected market feed authentication: <i>${reason || "Client ID or user generated access token is invalid or expired."}</i>\n\n` +
-          `Daily token renewal is required (every 24 hours). Please log into Dhan Web, generate a fresh token, and update it in InvestIQ Admin Settings / Dhan Connect to resume live market feeds.`,
-      );
+      await sendMessage(botToken, cid, message);
     }
   } catch {
     // ignore

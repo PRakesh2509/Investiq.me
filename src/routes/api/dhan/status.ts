@@ -39,9 +39,11 @@ export const Route = defineApiRoute("/api/dhan/status")({
                   : "env_or_runtime",
             feedSource: connected
               ? "DhanHQ Live Direct Feed v2"
-              : tokenStatus.configured
-                ? "DhanHQ Auth / Data API Issue"
-                : "DhanHQ Not Connected",
+              : tokenStatus.statusCode === "DATA_PLAN_REQUIRED"
+                ? "DhanHQ Free Plan (Data APIs Plan Required for NSE Feed)"
+                : tokenStatus.configured
+                  ? "DhanHQ Auth / Data API Issue"
+                  : "DhanHQ Not Connected",
           },
           { headers: { "cache-control": "no-store" } },
         );

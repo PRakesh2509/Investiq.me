@@ -68,14 +68,17 @@ describe("Strict Data-Source Lock: Dhan Only (Zero Yahoo Finance)", () => {
     }
   });
 
-  test("Panel 2 - Global Index Tab (S&P 500) returns explicit disabled DHAN_UNAVAILABLE without fetching US data", async () => {
+  test("Panel 2 - Global Index Tab (S&P 500) uses TradingView without any Yahoo Finance calls", async () => {
     installFirewall();
     try {
       const snap = await getTerminalSnapshot("S&P 500");
-      assert.strictEqual(snap.ok, false);
-      assert.strictEqual(snap.grade, "DHAN_UNAVAILABLE");
-      assert.strictEqual(snap.rationale, "Not available: Dhan covers Indian markets only.");
-      assert.strictEqual(snap.dataSource, "Not available: Dhan covers Indian markets only.");
+      assert.strictEqual(snap.tag, "SPX");
+      assert.ok(snap.dataSource.includes("TradingView"), `Expected TradingView dataSource, got: ${snap.dataSource}`);
+      if (snap.ok) {
+        assert.ok(snap.spotPrice > 0, "Expected live TradingView SPX spotPrice > 0");
+      } else {
+        assert.strictEqual(snap.grade, "TV_UNAVAILABLE");
+      }
     } finally {
       uninstallFirewall();
     }

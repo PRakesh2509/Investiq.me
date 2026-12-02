@@ -8,6 +8,11 @@ import {
 import { getTerminalSnapshot } from "@/lib/rpc/terminal-workstation.server";
 import { WORKSTATION_INSTRUMENTS } from "@/lib/workstation-config";
 import { analyzeInstrument, buildSignalsPayload } from "@/lib/trade-analysis.server";
+import {
+  buildGlobalTradeSetupResult,
+  fetchSingleGlobalTradingViewQuote,
+  getUsMarketSessionInfo,
+} from "@/lib/tradingview-global.server";
 
 const GLOBAL_INSTRUMENTS = ["S&P 500", "NASDAQ 100", "DOW JONES"];
 
@@ -54,27 +59,27 @@ export const Route = defineApiRoute("/api/v1/global/signals")({
           ) || "S&P 500";
 
         const cfg = WORKSTATION_INSTRUMENTS[instrument] ?? WORKSTATION_INSTRUMENTS["S&P 500"];
-        const [quote, analysis] = await Promise.all([
+        const [quote, tvQuote, analysis] = await Promise.all([
           getTerminalSnapshot(instrument),
+          fetchSingleGlobalTradingViewQuote(instrument).catch(() => null),
           analyzeInstrument(instrument, "GLOBAL_US"),
         ]);
 
-        // Whole data layer down (no real quote and no engine data): 503. Everything else,
-        // including "no trade right now", is a valid 200 response with an empty setups list.
-        if (
-          !quote.ok &&
-          analysis.result.status === "DATA_UNAVAILABLE" &&
-          !analysis.state?.fnoSnapshot
-        ) {
+        const tvResult = tvQuote
+          ? buildGlobalTradeSetupResult(tvQuote, instrument, getUsMarketSessionInfo())
+          : analysis.result;
+
+        // Whole data layer down (no TradingView quote and no fallback engine data): 503.
+        if (!quote.ok && !tvQuote && analysis.result.status === "DATA_UNAVAILABLE") {
           return jsonResponse(
             {
               ok: false,
-              error: "Market data is currently unavailable.",
+              error: "TradingView global market data is currently unavailable.",
               instrument,
-              status: analysis.result.status,
-              reason: analysis.result.reason,
+              status: tvResult.status,
+              reason: tvResult.reason,
               setups: [],
-              dataQuality: analysis.result.dataQuality,
+              dataQuality: tvResult.dataQuality,
               timestamp: new Date().toISOString(),
             },
             503,
@@ -88,8 +93,8 @@ export const Route = defineApiRoute("/api/v1/global/signals")({
             instrument,
             quote,
             config: cfg,
-            result: analysis.result,
-            state: analysis.state,
+            result: tvResult,
+            state: tvQuote ? null : analysis.state,
             macro: analysis.macro,
           }),
           200,

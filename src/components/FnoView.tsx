@@ -44,6 +44,10 @@ export default function FnoView({
             setDhanOfflineMsg("DhanHQ API key is not connected in Admin Panel -> API Keys.");
           } else if (d.statusCode === "TOKEN_EXPIRED") {
             setDhanOfflineMsg("DhanHQ Access Token has expired — renew it in Admin Panel.");
+          } else if (d.statusCode === "DATA_PLAN_REQUIRED") {
+            setDhanOfflineMsg(
+              `DhanHQ Token Valid (Free Plan): NSE live feeds require Dhan's Data APIs Plan (${d.authError ?? "Free Plan"}).`,
+            );
           } else if (d.statusCode === "AUTH_REJECTED") {
             setDhanOfflineMsg(`Dhan Data API error: ${d.authError ?? "HTTP 401"}.`);
           } else {

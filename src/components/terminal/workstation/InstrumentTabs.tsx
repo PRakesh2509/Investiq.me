@@ -16,6 +16,7 @@ export function InstrumentTabs({
         {NSE_TABS.map((t) => (
           <button
             key={t}
+            type="button"
             onClick={() => setInstrument(t)}
             className={`rounded-lg px-3 py-1 font-medium transition ${
               instrument === t
@@ -29,22 +30,23 @@ export function InstrumentTabs({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 sm:border-t-0 sm:pt-0">
-        <span className="font-mono text-[11px] font-bold uppercase text-muted-foreground">
-          GLOBAL:
+        <span className="font-mono text-[11px] font-bold uppercase text-cyan-400">
+          GLOBAL (TRADINGVIEW LIVE):
         </span>
         {GLOBAL_TABS.map((t) => (
           <button
             key={t}
-            disabled
-            title="Not available: Dhan covers Indian markets only."
-            className="cursor-not-allowed rounded-lg border border-border/40 bg-surface/20 px-3 py-1 font-medium text-muted-foreground/40 opacity-60 line-through transition"
+            type="button"
+            onClick={() => setInstrument(t)}
+            className={`rounded-lg px-3 py-1 font-medium transition ${
+              instrument === t
+                ? "bg-cyan-500 text-slate-950 font-bold shadow-glow"
+                : "border border-border/60 bg-background/50 text-foreground/80 hover:border-cyan-500/50 hover:bg-cyan-500/10 hover:text-cyan-300"
+            }`}
           >
             {t}
           </button>
         ))}
-        <span className="font-mono text-[10px] italic text-amber-500/80">
-          (Not available: Dhan covers Indian markets only.)
-        </span>
       </div>
     </div>
   );

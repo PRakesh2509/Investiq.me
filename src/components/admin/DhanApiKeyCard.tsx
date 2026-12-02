@@ -28,7 +28,12 @@ interface DhanStatusState {
   latencyMs: number | null;
   lastTestedAt: string | null;
   errorMessage: string | null;
-  statusCode?: "NOT_CONNECTED" | "CONNECTED" | "TOKEN_EXPIRED" | "AUTH_REJECTED";
+  statusCode?:
+    | "NOT_CONNECTED"
+    | "CONNECTED"
+    | "TOKEN_EXPIRED"
+    | "AUTH_REJECTED"
+    | "DATA_PLAN_REQUIRED";
   validUntil?: string | null;
   hoursRemaining?: number;
 }
@@ -79,9 +84,11 @@ export function DhanApiKeyCard() {
           errorMessage:
             ts?.statusCode === "TOKEN_EXPIRED"
               ? `Dhan token expired (${ts.validUntil ?? "24h cycle"}).`
-              : ts?.statusCode === "AUTH_REJECTED"
-                ? ts.authError || "Dhan Data API rejected token."
-                : null,
+              : ts?.statusCode === "DATA_PLAN_REQUIRED"
+                ? `DhanHQ Trading auth passed, but Live NSE Market Data requires Dhan's Data APIs Plan (${ts.authError ?? "Current plan: Free Plan"}).`
+                : ts?.statusCode === "AUTH_REJECTED"
+                  ? ts.authError || "Dhan Data API rejected token."
+                  : null,
         }));
         if (data.clientId) {
           setClientId(data.clientId);

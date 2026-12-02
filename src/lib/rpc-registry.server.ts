@@ -49,5 +49,6 @@ export const RPC_REGISTRY: Record<string, ServerFnExecutable<any, any>> = {
   "sheets/readPublicSheet": m10.readPublicSheet,
   "terminal-workstation/getTerminalMarketData": m11.getTerminalMarketData,
   "terminal-workstation/getTerminalBars": m11.getTerminalBars,
+  "terminal-workstation/getGlobalTradingViewBoard": m11.getGlobalTradingViewBoard,
   "terminal/getBars": m12.getBars,
 };

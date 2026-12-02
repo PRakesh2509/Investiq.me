@@ -57,6 +57,10 @@ export default function OptionChain() {
             setDhanStatusMsg("DhanHQ API key is not connected in Admin Panel -> API Keys.");
           } else if (d.statusCode === "TOKEN_EXPIRED") {
             setDhanStatusMsg(`DhanHQ token expired (${d.validUntil ?? "24h cycle"}).`);
+          } else if (d.statusCode === "DATA_PLAN_REQUIRED") {
+            setDhanStatusMsg(
+              `DhanHQ Token is valid (Free Plan) — NSE market data requires Dhan's Data APIs Plan (${d.authError ?? "Current plan: Free Plan"}).`,
+            );
           } else if (d.statusCode === "AUTH_REJECTED") {
             setDhanStatusMsg(`Dhan Data API rejected token (${d.authError ?? "HTTP 401"}).`);
           } else {
