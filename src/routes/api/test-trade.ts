@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 import { hookFailure, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 
 /**
@@ -17,7 +17,7 @@ const ALLOWED: Record<string, string> = {
   SENSEX: "BSE_INDEX|SENSEX",
 };
 
-export const Route = createFileRoute("/api/test-trade")({
+export const Route = defineApiRoute("/api/test-trade")({
   server: {
     handlers: {
       POST: async ({ request }) => {

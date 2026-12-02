@@ -1,11 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 
 /**
  * Health check endpoint.
  * Public, no authentication required.
  * Returns: {"ok": true}
  */
-export const Route = createFileRoute("/api/health")({
+export const Route = defineApiRoute("/api/health")({
   server: {
     handlers: {
       OPTIONS: async () => {

@@ -1,6 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { getTerminalSnapshot, WORKSTATION_INSTRUMENTS } from "../terminal-workstation.functions.ts";
+import { getTerminalSnapshot } from "../rpc/terminal-workstation.server.ts";
+import { WORKSTATION_INSTRUMENTS } from "../workstation-config.ts";
 import { getDhanOptionChain, getDhanChartCandles } from "../dhan.server.ts";
 import { fetchDhanQuote, fetchDhanQuotes } from "../dhan-quotes.server.ts";
 import { fetchMacroBackdrop } from "../trade-analysis.server.ts";

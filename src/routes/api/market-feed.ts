@@ -1,9 +1,9 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 
 /**
  * Server feed endpoint for DhanHQ market data ticks (100% Dhan-backed).
  */
-export const Route = createFileRoute("/api/market-feed")({
+export const Route = defineApiRoute("/api/market-feed")({
   server: {
     handlers: {
       GET: async ({ request }) => {

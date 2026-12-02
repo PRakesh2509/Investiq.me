@@ -5,7 +5,7 @@
  * and best-effort only (Workers isolates are ephemeral).
  */
 
-import { sensibullContinuousEngine } from "./sensibull-continuous-engine.server.ts";
+import { investiqContinuousEngine } from "./investiq-continuous-engine.server.ts";
 import { fetchDhanQuote } from "./dhan-quotes.server.ts";
 import {
   WORKSTATION_INSTRUMENTS,
@@ -165,7 +165,7 @@ export async function fetchMacroBackdrop(
 // ---------------------------------------------------------------------------------------------
 
 const defaultDeps: TradeAnalysisDeps = {
-  loadEngineState: (instrument) => sensibullContinuousEngine.ensureFresh(instrument),
+  loadEngineState: (instrument) => investiqContinuousEngine.ensureFresh(instrument),
   loadMacro: async (market) => {
     try {
       return await macroCache.getOrCompute(market, () => fetchMacroBackdrop(market));
@@ -304,7 +304,7 @@ export interface SignalsPayloadArgs {
     TerminalWorkstationData,
     "ok" | "spotPrice" | "change" | "changePct" | "dataSource" | "freshnessStatus" | "asOf"
   > &
-  Partial<Pick<TerminalWorkstationData, "dataQualityNotes">>;
+    Partial<Pick<TerminalWorkstationData, "dataQualityNotes">>;
   config: { currency: string; lotSize: number };
   result: TradeSetupResult;
   state: SetupEngineInput | null;
@@ -323,57 +323,57 @@ export function buildSignalsPayload(a: SignalsPayloadArgs) {
 
   const chartAnalysis = setup
     ? {
-      timeframe: setup.chartTechnicals.timeframe,
-      trend: setup.chartTechnicals.trend,
-      ema20: setup.chartTechnicals.ema20,
-      ema50: setup.chartTechnicals.ema50,
-      ema200: setup.chartTechnicals.ema200,
-      vwap: setup.chartTechnicals.vwap,
-      supertrend: setup.chartTechnicals.supertrend,
-      rsi14: setup.chartTechnicals.rsi14,
-      atr14: setup.chartTechnicals.atr14,
-      supportLevels: [setup.chartTechnicals.support1, setup.chartTechnicals.support2],
-      resistanceLevels: [setup.chartTechnicals.resistance1, setup.chartTechnicals.resistance2],
-      chartPattern: setup.chartTechnicals.chartPattern,
-      keyObservation: setup.chartTechnicals.keyObservation,
-    }
+        timeframe: setup.chartTechnicals.timeframe,
+        trend: setup.chartTechnicals.trend,
+        ema20: setup.chartTechnicals.ema20,
+        ema50: setup.chartTechnicals.ema50,
+        ema200: setup.chartTechnicals.ema200,
+        vwap: setup.chartTechnicals.vwap,
+        supertrend: setup.chartTechnicals.supertrend,
+        rsi14: setup.chartTechnicals.rsi14,
+        atr14: setup.chartTechnicals.atr14,
+        supportLevels: [setup.chartTechnicals.support1, setup.chartTechnicals.support2],
+        resistanceLevels: [setup.chartTechnicals.resistance1, setup.chartTechnicals.resistance2],
+        chartPattern: setup.chartTechnicals.chartPattern,
+        keyObservation: setup.chartTechnicals.keyObservation,
+      }
     : tech?.available
       ? {
-        timeframe: `5-min candles (${snap?.barsSource ?? "n/a"})`,
-        trend: tech.trend,
-        ema9: tech.ema9,
-        ema21: tech.ema21,
-        vwap: tech.vwap,
-        supertrendBullish: tech.supertrendBullish,
-        rsi14: tech.rsi14,
-        supportLevels: [tech.pivotSupport],
-        resistanceLevels: [tech.pivotResistance],
-      }
+          timeframe: `5-min candles (${snap?.barsSource ?? "n/a"})`,
+          trend: tech.trend,
+          ema9: tech.ema9,
+          ema21: tech.ema21,
+          vwap: tech.vwap,
+          supertrendBullish: tech.supertrendBullish,
+          rsi14: tech.rsi14,
+          supportLevels: [tech.pivotSupport],
+          resistanceLevels: [tech.pivotResistance],
+        }
       : null;
 
   const strikesUsable = snap !== null && !snap.isSimulated;
   const clean = a.instrument.replace(/[^A-Z0-9]/g, "");
   const optionStrikes = strikesUsable
     ? snap.rows.map((r) => ({
-      strike: r.strike,
-      isAtm: r.isAtm,
-      call: {
-        contract: `${clean} ${r.strike} ${a.market === "GLOBAL_US" ? "CALL" : "CE"}`,
-        ltp: r.call.ltp,
-        bid: r.call.bid,
-        ask: r.call.ask,
-        openInterest: r.call.openInterest,
-        iv: r.call.impliedVolatility,
-      },
-      put: {
-        contract: `${clean} ${r.strike} ${a.market === "GLOBAL_US" ? "PUT" : "PE"}`,
-        ltp: r.put.ltp,
-        bid: r.put.bid,
-        ask: r.put.ask,
-        openInterest: r.put.openInterest,
-        iv: r.put.impliedVolatility,
-      },
-    }))
+        strike: r.strike,
+        isAtm: r.isAtm,
+        call: {
+          contract: `${clean} ${r.strike} ${a.market === "GLOBAL_US" ? "CALL" : "CE"}`,
+          ltp: r.call.ltp,
+          bid: r.call.bid,
+          ask: r.call.ask,
+          openInterest: r.call.openInterest,
+          iv: r.call.impliedVolatility,
+        },
+        put: {
+          contract: `${clean} ${r.strike} ${a.market === "GLOBAL_US" ? "PUT" : "PE"}`,
+          ltp: r.put.ltp,
+          bid: r.put.bid,
+          ask: r.put.ask,
+          openInterest: r.put.openInterest,
+          iv: r.put.impliedVolatility,
+        },
+      }))
     : [];
 
   return {
@@ -409,24 +409,24 @@ export function buildSignalsPayload(a: SignalsPayloadArgs) {
     },
     bestProfitTradeSetup: setup
       ? {
-        tradeId: setup.tradeId,
-        action: setup.action,
-        optionType: setup.optionType,
-        recommendedContract: setup.contract,
-        strategy: setup.strategy,
-        spotEntryTrigger: setup.spotEntryTrigger,
-        premiumEntryRange: setup.premiumEntryRange,
-        entryPrice: setup.entryPrice,
-        stopLossPrice: setup.stopLossPrice,
-        target1: setup.target1,
-        target2: setup.target2,
-        target3: setup.target3,
-        riskRewardRatio: setup.riskRewardRatio,
-        expectedProfitPctT2: setup.expectedProfitPctT2,
-        rationale: setup.bestProfitRationale,
-        calculation: setup.calculation,
-        generatedAt: setup.generatedAt,
-      }
+          tradeId: setup.tradeId,
+          action: setup.action,
+          optionType: setup.optionType,
+          recommendedContract: setup.contract,
+          strategy: setup.strategy,
+          spotEntryTrigger: setup.spotEntryTrigger,
+          premiumEntryRange: setup.premiumEntryRange,
+          entryPrice: setup.entryPrice,
+          stopLossPrice: setup.stopLossPrice,
+          target1: setup.target1,
+          target2: setup.target2,
+          target3: setup.target3,
+          riskRewardRatio: setup.riskRewardRatio,
+          expectedProfitPctT2: setup.expectedProfitPctT2,
+          rationale: setup.bestProfitRationale,
+          calculation: setup.calculation,
+          generatedAt: setup.generatedAt,
+        }
       : null,
     optionStrikes,
     ...(strikesUsable

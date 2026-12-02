@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { getBotToken, resolveChatIds, sendMessage } from "@/lib/telegram.server";
 
@@ -31,7 +31,7 @@ function marketOpen() {
   return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
 }
 
-export const Route = createFileRoute("/api/public/hooks/ai-trade-alert")({
+export const Route = defineApiRoute("/api/public/hooks/ai-trade-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

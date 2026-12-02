@@ -38,3 +38,10 @@ dist-ssr
 
 # Lockfile: bun.lock is canonical (Lovable uses bun). Do not commit npm lockfiles.
 package-lock.json
+
+# Python Quantitative Backend
+quant-backend/.venv/
+quant-backend/**/__pycache__/
+quant-backend/.pytest_cache/
+__pycache__/
+*.pyc

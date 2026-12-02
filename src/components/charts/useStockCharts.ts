@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import {
   getDhanFundamentals,
   getDhanFinancials,
@@ -32,11 +31,11 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
   const [news, setNews] = useState<News | null>(null);
   const [holdings, setHoldings] = useState<Holdings | null>(null);
 
-  const fetchLiveChart = useServerFn(getLiveStockChart);
-  const fetchFund = useServerFn(getDhanFundamentals);
-  const fetchFin = useServerFn(getDhanFinancials);
-  const fetchNews = useServerFn(getDhanNews);
-  const fetchHoldings = useServerFn(getDhanHoldings);
+  const fetchLiveChart = getLiveStockChart;
+  const fetchFund = getDhanFundamentals;
+  const fetchFin = getDhanFinancials;
+  const fetchNews = getDhanNews;
+  const fetchHoldings = getDhanHoldings;
 
   // Ignore responses that belong to a previous symbol/range selection.
   const requestId = useRef(0);

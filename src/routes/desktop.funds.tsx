@@ -1,7 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -14,25 +12,6 @@ import {
 import { Loader2, Star, TrendingUp, TrendingDown } from "lucide-react";
 import { FUNDS, FUND_CATEGORIES, riskColor, type FundCategory, type FundStatic } from "@/lib/funds";
 import { getFundData, parseMfApiResponse, type FundLiveData } from "@/lib/funds.functions";
-
-export const Route = createFileRoute("/desktop/funds")({
-  head: () => ({
-    meta: [
-      { title: "Mutual Funds — InvestIQ" },
-      {
-        name: "description",
-        content:
-          "Every mutual fund we track with live NAV, historical charts, expense ratios and returns.",
-      },
-      { property: "og:title", content: "Mutual Funds — InvestIQ" },
-      {
-        property: "og:description",
-        content: "Live NAV & performance for India's top mutual funds across 7 categories.",
-      },
-    ],
-  }),
-  component: FundsPage,
-});
 
 type Interval = "1M" | "3M" | "1Y" | "3Y" | "5Y" | "10Y" | "ALL";
 const INTERVALS: Interval[] = ["1M", "3M", "1Y", "3Y", "5Y", "10Y", "ALL"];
@@ -51,7 +30,10 @@ function parseDdMmYyyy(s: string): number {
   return new Date(`${y}-${m}-${d}`).getTime();
 }
 
-function FundsPage() {
+export default function FundsPage() {
+  useEffect(() => {
+    document.title = "Mutual Funds — InvestIQ";
+  }, []);
   const [cat, setCat] = useState<FundCategory>("index");
   const list = FUNDS[cat];
   const [selected, setSelected] = useState<FundStatic>(list[0]);
@@ -63,7 +45,7 @@ function FundsPage() {
     setSelected(FUNDS[c][0]);
   };
 
-  const fetchFund = useServerFn(getFundData);
+  const fetchFund = getFundData;
   const { data, isFetching } = useQuery<FundLiveData>({
     queryKey: ["fund", selected.schemeCode],
     queryFn: async () => {

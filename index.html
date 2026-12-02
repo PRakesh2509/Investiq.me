@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" class="dark" suppressHydrationWarning>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1280" />
+    <meta name="theme-color" content="#070b12" />
+    <title>InvestIQ — Deep Research for Indian Stocks</title>
+    <meta
+      name="description"
+      content="InvestIQ delivers AI-driven equity research, live prices, risk scoring, and F&O signals for Indian and US markets."
+    />
+    <meta property="og:title" content="InvestIQ — Deep Research for Indian Stocks" />
+    <meta
+      property="og:description"
+      content="AI-driven equity research, live prices, risk scoring, and F&O signals for Indian and US markets."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Hanken+Grotesk:wght@400;500;600;700&display=swap"
+    />
+    <link rel="icon" href="/favicon.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/favicon.png" />
+    <script>
+      (function () {
+        try {
+          var k = "investiq_theme";
+          var s = localStorage.getItem(k);
+          var t =
+            s === "light" || s === "dark"
+              ? s
+              : window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark";
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.classList.toggle("dark", t === "dark");
+        } catch (e) {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

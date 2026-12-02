@@ -65,34 +65,108 @@ export const DHAN_INDEX_MAP: Record<string, DhanInstrumentTarget> = {
 };
 
 let runtimeCreds: DhanCredentials | null = null;
+let dhanExplicitlyDisconnected = false;
+
+export function extractDhanJwtClaims(token: string): {
+  exp?: number;
+  iat?: number;
+  dhanClientId?: string;
+} | null {
+  try {
+    const clean = sanitizeDhanToken(token);
+    const parts = clean.split(".");
+    if (parts.length !== 3) return null;
+    let b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    const rawJson =
+      typeof Buffer !== "undefined" ? Buffer.from(b64, "base64").toString("utf8") : atob(b64);
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    return {
+      exp: typeof parsed.exp === "number" ? parsed.exp : undefined,
+      iat: typeof parsed.iat === "number" ? parsed.iat : undefined,
+      dhanClientId:
+        typeof parsed.dhanClientId === "string"
+          ? parsed.dhanClientId.trim()
+          : typeof parsed.sub === "string" && /^\d{6,}$/.test(parsed.sub.trim())
+            ? parsed.sub.trim()
+            : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function setDhanRuntimeCredentials(creds: DhanCredentials | null) {
+  const prevToken = runtimeCreds?.accessToken;
   runtimeCreds = creds;
-  (
-    globalThis as unknown as { __DHAN_CREDENTIALS__?: DhanCredentials | null }
-  ).__DHAN_CREDENTIALS__ = creds;
+  dhanExplicitlyDisconnected = creds === null;
+  const g = globalThis as unknown as {
+    __DHAN_CREDENTIALS__?: DhanCredentials | null;
+    __DHAN_DISCONNECTED__?: boolean;
+  };
+  g.__DHAN_CREDENTIALS__ = creds;
+  g.__DHAN_DISCONNECTED__ = creds === null;
+  if (creds === null || (prevToken && creds.accessToken !== prevToken)) {
+    clearDhanAuthFailure();
+    quoteCache.clear();
+    candleCache.clear();
+    chainCache.clear();
+    expiryCache.clear();
+  }
 }
 
 export function getDhanCredentials(): DhanCredentials | null {
+  const g = globalThis as unknown as {
+    __DHAN_CREDENTIALS__?: DhanCredentials | null;
+    __DHAN_DISCONNECTED__?: boolean;
+  };
+  if (dhanExplicitlyDisconnected || g.__DHAN_DISCONNECTED__) {
+    return null;
+  }
   if (runtimeCreds?.clientId && runtimeCreds?.accessToken) {
     return runtimeCreds;
   }
-  const g = (globalThis as unknown as { __DHAN_CREDENTIALS__?: DhanCredentials | null })
-    .__DHAN_CREDENTIALS__;
-  if (g?.clientId && g?.accessToken) {
-    return g;
+  if (g.__DHAN_CREDENTIALS__?.clientId && g.__DHAN_CREDENTIALS__?.accessToken) {
+    return g.__DHAN_CREDENTIALS__;
   }
+  const accessToken = sanitizeDhanToken(
+    readEnv("DHAN_ACCESS_TOKEN") ||
+      (typeof process !== "undefined" ? (process.env?.DHAN_ACCESS_TOKEN ?? "").trim() : ""),
+  );
+  if (!accessToken) {
+    return null;
+  }
+  const claims = extractDhanJwtClaims(accessToken);
   const clientId =
     readEnv("DHAN_CLIENT_ID") ||
     (typeof process !== "undefined" ? (process.env?.DHAN_CLIENT_ID ?? "").trim() : "") ||
+    claims?.dhanClientId ||
     "1114340693";
-  const accessToken =
-    readEnv("DHAN_ACCESS_TOKEN") ||
-    (typeof process !== "undefined" ? (process.env?.DHAN_ACCESS_TOKEN ?? "").trim() : "");
-  if (clientId && accessToken) {
-    return { clientId, accessToken };
+  return { clientId, accessToken };
+}
+
+export async function ensureDhanCredentialsLoaded(force = false): Promise<DhanCredentials | null> {
+  try {
+    const { loadDhanCredentialsFromDb } = await import("./dhan-credentials-db.server.ts");
+    const dbRes = await loadDhanCredentialsFromDb(force);
+    if (dbRes.state === "disconnected") {
+      setDhanRuntimeCredentials(null);
+      return null;
+    }
+    if (dbRes.state === "active") {
+      if (
+        !runtimeCreds ||
+        runtimeCreds.accessToken !== dbRes.creds.accessToken ||
+        runtimeCreds.clientId !== dbRes.creds.clientId
+      ) {
+        setDhanRuntimeCredentials(dbRes.creds);
+      }
+      return dbRes.creds;
+    }
+  } catch {
+    // Database unavailable or unit-test runtime; rely on isolate runtime/env creds cleanly.
   }
-  return null;
+  return getDhanCredentials();
 }
 
 /** Normalises a user-facing symbol ("RELIANCE.NS", "nifty 50") to its Dhan lookup key. */
@@ -200,7 +274,10 @@ async function dhanPost(path: string, creds: DhanCredentials, body: unknown, tim
   );
   if (res.status === 401 || (res.json as Record<string, unknown>)?.errorCode === "DH-901") {
     markDhanAuthFailure(
-      String((res.json as Record<string, unknown>)?.errorMessage || "Dhan access token expired or invalid"),
+      String(
+        (res.json as Record<string, unknown>)?.errorMessage ||
+          "Dhan access token expired or invalid",
+      ),
     );
   } else if (res.ok) {
     clearDhanAuthFailure();
@@ -216,7 +293,10 @@ async function dhanGet(path: string, creds: DhanCredentials, timeoutMs = 6000) {
   );
   if (res.status === 401 || (res.json as Record<string, unknown>)?.errorCode === "DH-901") {
     markDhanAuthFailure(
-      String((res.json as Record<string, unknown>)?.errorMessage || "Dhan access token expired or invalid"),
+      String(
+        (res.json as Record<string, unknown>)?.errorMessage ||
+          "Dhan access token expired or invalid",
+      ),
     );
   } else if (res.ok) {
     clearDhanAuthFailure();
@@ -233,11 +313,21 @@ const QUOTE_TTL_MS = 3_000;
 const CHAIN_TTL_MS = 10_000; // Dhan rate-limits the option chain to ~1 request / 3s per underlying
 const EXPIRY_TTL_MS = 10 * 60_000;
 
-export async function testDhanConnection(
-  creds: DhanCredentials,
-): Promise<{ ok: boolean; status?: number; message?: string }> {
+export async function testDhanConnection(creds: DhanCredentials): Promise<{
+  ok: boolean;
+  status?: number;
+  message?: string;
+  tradingOk?: boolean;
+  dataApiOk?: boolean;
+  effectiveClientId?: string;
+}> {
   const cleanToken = sanitizeDhanToken(creds.accessToken);
-  const cleanClientId = (creds.clientId || "").trim();
+  const claims = extractDhanJwtClaims(cleanToken);
+  const rawCid = (creds.clientId || "").trim();
+  const cleanClientId =
+    !rawCid || (rawCid === "1114340693" && claims?.dhanClientId && claims.dhanClientId !== rawCid)
+      ? claims?.dhanClientId || rawCid || "1114340693"
+      : rawCid;
   const sanitizedCreds = { clientId: cleanClientId, accessToken: cleanToken };
 
   if (!cleanToken) {
@@ -245,58 +335,76 @@ export async function testDhanConnection(
   }
 
   try {
-    // 1. Try fundlimit (universal account verification supported on all Dhan accounts)
-    const fundRes = await fetchJsonWithRetry(
-      `${DHAN_BASE}/v2/fundlimit`,
-      {
-        method: "GET",
-        headers: authHeaders(sanitizedCreds),
-      },
-      { timeoutMs: 5000, retries: 0 },
-    );
+    // 1. Verify account auth via GET /v2/fundlimit AND Data API via POST /v2/marketfeed/ltp
+    const [fundRes, ltpRes] = await Promise.all([
+      fetchJsonWithRetry(
+        `${DHAN_BASE}/v2/fundlimit`,
+        { method: "GET", headers: authHeaders(sanitizedCreds) },
+        { timeoutMs: 5000, retries: 0 },
+      ),
+      fetchJsonWithRetry(
+        `${DHAN_BASE}/v2/marketfeed/ltp`,
+        {
+          method: "POST",
+          headers: authHeaders(sanitizedCreds),
+          body: JSON.stringify({ IDX_I: [13], NSE_EQ: [2885] }),
+        },
+        { timeoutMs: 5000, retries: 0 },
+      ),
+    ]);
 
-    if (fundRes.ok) {
-      return { ok: true, status: 200, message: "DhanHQ API authenticated successfully" };
+    const dataApiOk = ltpRes.ok && parseDhanMarketFeed(ltpRes.json).length > 0;
+    if (fundRes.ok && dataApiOk) {
+      return {
+        ok: true,
+        status: 200,
+        tradingOk: true,
+        dataApiOk: true,
+        effectiveClientId: cleanClientId,
+        message: "DhanHQ Trading & Live Market Data APIs authenticated successfully",
+      };
     }
 
-    // 2. Try marketfeed LTP as second verification
-    const ltpRes = await fetchJsonWithRetry(
-      `${DHAN_BASE}/v2/marketfeed/ltp`,
-      {
-        method: "POST",
-        headers: authHeaders(sanitizedCreds),
-        body: JSON.stringify({ NSE_EQ: [2885] }), // RELIANCE
-      },
-      { timeoutMs: 5000, retries: 0 },
-    );
-
-    if (ltpRes.ok && parseDhanMarketFeed(ltpRes.json).length > 0) {
-      return { ok: true, status: 200, message: "DhanHQ API authenticated successfully" };
+    if (fundRes.ok && !dataApiOk) {
+      const ltpErr = (ltpRes.json || {}) as Record<string, unknown>;
+      const reason = String(
+        ltpErr.errorMessage || ltpErr.remarks || ltpErr.message || `HTTP ${ltpRes.status}`,
+      );
+      return {
+        ok: false,
+        status: ltpRes.status || 401,
+        tradingOk: true,
+        dataApiOk: false,
+        effectiveClientId: cleanClientId,
+        message: `Trading auth passed, but Live Market Data API rejected request (${reason}). Verify Data API access and Client ID ${cleanClientId} on web.dhan.co.`,
+      };
     }
 
     const errStatus = fundRes.status !== 200 ? fundRes.status : ltpRes.status;
-    const errPayload = (fundRes.json || ltpRes.json) as any;
-    const remarks =
-      errPayload?.remarks ||
-      errPayload?.message ||
-      errPayload?.error ||
-      (errStatus === 401
-        ? "Invalid credentials or expired token (Dhan tokens expire every 24 hours)"
-        : `DhanHQ returned HTTP status ${errStatus}`);
+    const errPayload = (fundRes.json || ltpRes.json) as Record<string, unknown> | undefined;
+    const remarks = String(
+      errPayload?.errorMessage ||
+        errPayload?.remarks ||
+        errPayload?.message ||
+        errPayload?.error ||
+        (errStatus === 401
+          ? "Invalid credentials or expired token (Dhan tokens expire every 24 hours)"
+          : `DhanHQ returned HTTP status ${errStatus}`),
+    );
 
     return {
       ok: false,
       status: errStatus,
+      tradingOk: false,
+      dataApiOk: false,
+      effectiveClientId: cleanClientId,
       message: remarks,
     };
   } catch (err) {
     return {
       ok: false,
       status: 500,
-      message: safeErrorMessage(err, "Failed to reach DhanHQ servers", [
-        cleanToken,
-        cleanClientId,
-      ]),
+      message: safeErrorMessage(err, "Failed to reach DhanHQ servers", [cleanToken, cleanClientId]),
     };
   }
 }
@@ -369,7 +477,7 @@ async function fetchMarketFeed(
   kind: "ltp" | "ohlc",
   symbols: string[],
 ): Promise<{ rows: DhanQuoteRow[]; idToSym: Map<string, string> } | null> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   if (!creds) return null;
   const buckets = bucketSymbols(symbols);
   if (!buckets) return null;
@@ -459,7 +567,7 @@ export async function getDhanChartCandles(
   range: string = "1d",
   intervalMinutes?: number,
 ): Promise<DhanCandle[] | null> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   if (!creds) return null;
 
   const target = getDhanInstrument(symbol);
@@ -680,7 +788,7 @@ const EMPTY_SUMMARY: DhanPortfolioSummary = {
  * GET https://api.dhan.co/v2/holdings (or /holdings)
  */
 export async function getDhanRawHoldings(): Promise<DhanRawHolding[] | null> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   if (!creds) return null;
 
   try {
@@ -705,7 +813,7 @@ export async function getDhanEnrichedHoldings(): Promise<{
   summary: DhanPortfolioSummary;
   message?: string;
 }> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   const mock = allowMockData();
   const envClientId = process.env.DHAN_CLIENT_ID?.trim() || "";
 
@@ -820,7 +928,7 @@ function asRecordArray(json: unknown): JsonObject[] {
  * GET https://api.dhan.co/v2/positions
  */
 export async function getDhanPositions(): Promise<JsonObject[] | null> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   if (!creds) return null;
 
   try {
@@ -838,7 +946,7 @@ export async function getDhanPositions(): Promise<JsonObject[] | null> {
  * GET https://api.dhan.co/v2/fundlimit
  */
 export async function getDhanFundLimits(): Promise<JsonObject | null> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   if (!creds) return null;
 
   try {
@@ -896,7 +1004,7 @@ export async function getDhanQuote(symbol: string): Promise<{
  * POST https://api.dhan.co/v2/optionchain/expirylist
  */
 export async function getDhanExpiryList(underlying: string): Promise<string[] | null> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   if (!creds) return null;
   const target = getDhanInstrument(underlying);
   if (!target) return null;
@@ -930,7 +1038,7 @@ export async function getDhanOptionChain(
   underlying: string,
   expiryDate?: string,
 ): Promise<(ParsedDhanChain & { expiry: string }) | null> {
-  const creds = getDhanCredentials();
+  const creds = await ensureDhanCredentialsLoaded();
   if (!creds) return null;
 
   const target = getDhanInstrument(underlying);

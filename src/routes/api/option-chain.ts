@@ -1,6 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 
-export const Route = createFileRoute("/api/option-chain")({
+export const Route = defineApiRoute("/api/option-chain")({
   server: {
     handlers: {
       GET: async ({ request }) => {

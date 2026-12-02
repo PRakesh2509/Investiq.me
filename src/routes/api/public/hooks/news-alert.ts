@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
@@ -215,7 +215,7 @@ function isMarketHours(): boolean {
   return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
 }
 
-export const Route = createFileRoute("/api/public/hooks/news-alert")({
+export const Route = defineApiRoute("/api/public/hooks/news-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

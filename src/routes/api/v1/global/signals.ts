@@ -1,16 +1,17 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import {
   extractApiKey,
   validateGlobalKey,
   jsonResponse,
   optionsResponse,
 } from "@/lib/api-auth.server";
-import { getTerminalSnapshot, WORKSTATION_INSTRUMENTS } from "@/lib/terminal-workstation.functions";
+import { getTerminalSnapshot } from "@/lib/rpc/terminal-workstation.server";
+import { WORKSTATION_INSTRUMENTS } from "@/lib/workstation-config";
 import { analyzeInstrument, buildSignalsPayload } from "@/lib/trade-analysis.server";
 
 const GLOBAL_INSTRUMENTS = ["S&P 500", "NASDAQ 100", "DOW JONES"];
 
-export const Route = createFileRoute("/api/v1/global/signals")({
+export const Route = defineApiRoute("/api/v1/global/signals")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => optionsResponse(request),

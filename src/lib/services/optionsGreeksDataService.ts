@@ -1,20 +1,17 @@
 /**
  * Options Greeks Data Service (`optionsGreeksDataService`)
  *
- * Implements Phase 1 & 2: Strike-wise Options Greeks ingestion & synchronization.
- * Integrates with Sensibull live feed (when partner credentials configured) or
- * Calibrated Greeks Engine (Black-Scholes with Indian volatility skew).
+ * Implements Strike-wise Options Greeks ingestion & synchronization using InvestIQ's
+ * own proprietary Generalized BSM / Black-76 algorithm over authorized DhanHQ live market feeds.
  * Tracks Greeks velocity (consecutive snapshot differentials).
- *
- * Integrity rules:
- * - Anything not served by the direct Sensibull API is a locally computed (simulated)
- *   Black-Scholes surface and is flagged `isSimulated`.
- * - Velocity is only reported against a recent previous snapshot; module memory on
- *   Workers is ephemeral so a stale baseline is discarded rather than compared.
  */
 
-import { fetchSensibullGreeksChartData, type SensibullGreekPoint } from "../sensibull.server.ts";
-import type { ProviderStatusInfo } from "../options-data-provider.server.ts";
+import {
+  fetchProprietaryGreeksChartData,
+  type InvestiqGreekPoint,
+} from "../investiq-greeks.server.ts";
+import type { ProprietaryGreeksConfig } from "../greeks-service.ts";
+import { getDhanProviderStatus, type ProviderStatusInfo } from "../options-data-provider.server.ts";
 import { TtlSingleFlightCache } from "./ttlSingleFlightCache.ts";
 import { DataUnavailableError } from "./dataUnavailableError.ts";
 
@@ -33,20 +30,15 @@ export interface SynchronizedGreeksSnapshot {
   expiryDate: string;
   atmStrike: number;
   daysToExpiry: number;
-  provider:
-    | "Sensibull Direct API"
-    | "Sensibull Greeks Engine (Calibrated Live Feed)"
-    | "CBOE / CME Global Feed";
+  provider: "InvestIQ Proprietary Greeks Engine" | "CBOE / CME Global Feed";
   authorizationStatus: ProviderStatusInfo;
-  isDirectSensibullAuthorized: boolean;
-  /** True when the Greeks surface is computed locally instead of coming from a live feed. */
+  isProprietaryModel: boolean;
+  /** True when the Greeks surface is simulated (ALLOW_MOCK_DATA=true). */
   isSimulated: boolean;
-  dataSource: "LIVE_SENSIBULL" | "BROKER_CHAIN" | "SIMULATED_BLACK_SCHOLES";
-  /** Provider freshness verdict (e.g. LIVE, DELAYED, STALE, MARKET_CLOSED) when reported. */
+  dataSource: "INVESTIQ_PROPRIETARY_BSM" | "BROKER_CHAIN" | "SIMULATED_BLACK_SCHOLES";
   freshnessStatus?: string;
-  points: SensibullGreekPoint[];
+  points: InvestiqGreekPoint[];
   velocity: GreeksVelocityPoint[];
-  /** False when no recent previous snapshot existed, so velocity values are zero placeholders. */
   velocityAvailable: boolean;
   summary: {
     atmCallDelta: number;
@@ -56,28 +48,28 @@ export interface SynchronizedGreeksSnapshot {
     maxThetaBurn: number;
     maxThetaStrike: number;
     atmIv: number;
+    atmVanna: number;
+    atmCharm: number;
+    atmVolga: number;
   };
+  algorithmConfig: ProprietaryGreeksConfig;
   timestamp: string;
 }
 
-type RawGreeks = Awaited<ReturnType<typeof fetchSensibullGreeksChartData>>;
+type RawGreeks = Awaited<ReturnType<typeof fetchProprietaryGreeksChartData>>;
 
-/** Velocity is only meaningful against a baseline captured within this window. */
 const VELOCITY_BASELINE_MAX_AGE_MS = 60_000;
 
 export class OptionsGreeksDataService {
-  // Bounded best-effort memory of the previous snapshot per instrument.
   private readonly lastSnapshots = new TtlSingleFlightCache<RawGreeks>({
     ttlMs: VELOCITY_BASELINE_MAX_AGE_MS,
     maxEntries: 32,
   });
 
-  /**
-   * Retrieve and synchronize Greeks chart data for an underlying instrument
-   */
   public async getGreeksSnapshot(
     instrument: string = "NIFTY 50",
     customExpiry?: string,
+    configOverrides?: Partial<ProprietaryGreeksConfig>,
   ): Promise<SynchronizedGreeksSnapshot> {
     const isGlobal =
       ["S&P 500", "NASDAQ 100", "DOW JONES", "SP500", "NASDAQ100", "DOWJONES"].includes(
@@ -88,38 +80,32 @@ export class OptionsGreeksDataService {
       instrument.includes("NASDAQ") ||
       instrument.includes("DOW");
 
-    const rawGreeks = await fetchSensibullGreeksChartData(instrument, customExpiry);
+    const rawGreeks = await fetchProprietaryGreeksChartData(
+      instrument,
+      customExpiry,
+      configOverrides,
+    );
     if (rawGreeks.unavailable || rawGreeks.points.length === 0) {
       throw new DataUnavailableError(
         `Greeks unavailable for ${instrument}`,
         rawGreeks.dataQualityNotes ?? [],
       );
     }
-    const isDirect = rawGreeks.provider === "Sensibull Direct API";
-    // The provider layer flags model-generated curves; older shapes fall back to the status.
-    const simulated = rawGreeks.isSimulated ?? rawGreeks.dataSourceStatus === "CALIBRATED_ENGINE";
-    let authStatus: ProviderStatusInfo;
-    if (rawGreeks.sensibullStatus) {
-      authStatus = rawGreeks.sensibullStatus;
-    } else if (isGlobal) {
-      authStatus = {
-        providerName: "CBOE / CME" as const,
-        isAuthorized: !simulated,
-        status: simulated ? ("CONFIG_MISSING" as const) : ("GLOBAL_FEED" as const),
-        reason: simulated
-          ? "No live CBOE / CME Greeks feed available; Greeks are model-generated."
-          : "Greeks derived from the delayed CBOE / CME option chain.",
-        documentationUrl: "https://www.cboe.com",
-        canStreamLiveData: false,
-      };
-    } else {
-      authStatus = (
-        await import("../options-data-provider.server.ts")
-      ).getSensibullAuthorizationStatus();
-    }
+    const simulated = Boolean(rawGreeks.isSimulated);
+    const authStatus: ProviderStatusInfo = isGlobal
+      ? {
+          providerName: "CBOE / CME",
+          isAuthorized: !simulated,
+          status: simulated ? "CONFIG_MISSING" : "GLOBAL_FEED",
+          reason: simulated
+            ? "No live CBOE / CME Greeks feed available; Greeks are model-generated."
+            : "Greeks derived from the delayed CBOE / CME option chain.",
+          documentationUrl: "https://www.cboe.com",
+          canStreamLiveData: false,
+        }
+      : (rawGreeks.engineStatus ?? getDhanProviderStatus());
 
-    // Compute velocity only against a recent previous snapshot of the same expiry.
-    const key = `${instrument}_${customExpiry ?? "DEFAULT"}`;
+    const key = `${instrument}_${customExpiry ?? "DEFAULT"}_${rawGreeks.algorithmConfig.model}_${rawGreeks.algorithmConfig.ivMode}`;
     const prevEntry = this.lastSnapshots.peek(key);
     const prev =
       prevEntry &&
@@ -150,7 +136,6 @@ export class OptionsGreeksDataService {
       };
     });
 
-    // Save for next comparison
     this.lastSnapshots.set(key, rawGreeks);
 
     return {
@@ -161,18 +146,15 @@ export class OptionsGreeksDataService {
       daysToExpiry: rawGreeks.daysToExpiry,
       provider: rawGreeks.provider,
       authorizationStatus: authStatus,
-      isDirectSensibullAuthorized: !isGlobal && isDirect && authStatus.isAuthorized,
+      isProprietaryModel: true,
       isSimulated: simulated,
-      dataSource: simulated
-        ? "SIMULATED_BLACK_SCHOLES"
-        : isDirect
-          ? "LIVE_SENSIBULL"
-          : "BROKER_CHAIN",
+      dataSource: simulated ? "SIMULATED_BLACK_SCHOLES" : "INVESTIQ_PROPRIETARY_BSM",
       freshnessStatus: rawGreeks.freshnessStatus,
       points: rawGreeks.points,
       velocity,
       velocityAvailable: prev !== undefined,
       summary: rawGreeks.summary,
+      algorithmConfig: rawGreeks.algorithmConfig,
       timestamp: rawGreeks.timestamp,
     };
   }

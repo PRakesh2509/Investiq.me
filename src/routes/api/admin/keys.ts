@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../lib/api-route.ts";
 import {
   KEY_PREFIX,
   MIN_MANAGED_KEY_LENGTH,
@@ -18,7 +18,7 @@ function parseScope(value: unknown): KeyScope | null {
   return value === "nse" || value === "global" ? value : null;
 }
 
-export const Route = createFileRoute("/api/admin/keys")({
+export const Route = defineApiRoute("/api/admin/keys")({
   server: {
     handlers: {
       /** GET: metadata only. Plaintext keys are never stored or returned. */

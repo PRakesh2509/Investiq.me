@@ -1,4 +1,4 @@
-import { createFileRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
+import { Link, Outlet, useLocation, useNavigate } from "react-router";
 import {
   BarChart3,
   LayoutDashboard,
@@ -21,15 +21,11 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { FnoTransitionOverlay } from "@/components/fno/FnoTransitionOverlay";
 const logoAsset = { url: "/investiq-logo.png" };
 
-export const Route = createFileRoute("/desktop")({
-  component: DesktopLayout,
-});
-
 const nav = [
   { to: "/desktop", label: "Home", icon: LayoutDashboard, exact: true },
   { to: "/desktop/charts", label: "Stocks", icon: LineChart },
   { to: "/desktop/terminal", label: "F&O LIVE", icon: CandlestickChart },
-
+  { to: "/desktop/option-chain", label: "Geek View · OC", icon: BarChart3 },
   { to: "/desktop/funds", label: "Mutual Funds", icon: Wallet },
   { to: "/desktop/ipos", label: "IPO Tracker", icon: CalendarClock },
 ];
@@ -49,7 +45,7 @@ function resolveSearch(input: string): string | null {
   return q.replace(/\.NS$/, "").replace(/[^A-Z0-9&-]/g, "") || null;
 }
 
-function DesktopLayout() {
+export default function DesktopLayout() {
   const loc = useLocation();
   const navigate = useNavigate();
   const { isAdmin, loginDetailed } = useAdmin();
@@ -79,7 +75,7 @@ function DesktopLayout() {
     }
     setQuery("");
     setShowSuggest(false);
-    navigate({ to: "/desktop/charts", search: { symbol: sym } });
+    navigate(`/desktop/charts?symbol=${encodeURIComponent(sym)}`);
   };
 
   const handleFooterClick = () => {
@@ -87,7 +83,7 @@ function DesktopLayout() {
     clicks.current = [...clicks.current.filter((t) => now - t < 800), now];
     if (clicks.current.length >= 3) {
       clicks.current = [];
-      if (isAdmin) navigate({ to: "/desktop/admin" });
+      if (isAdmin) navigate("/desktop/admin");
       else setModal(true);
     }
   };
@@ -103,7 +99,7 @@ function DesktopLayout() {
         setModal(false);
         setU("");
         setP("");
-        navigate({ to: "/desktop/admin" });
+        navigate("/desktop/admin");
       } else if (result.status === 401) {
         setP("");
         toast.error("Invalid credentials");
@@ -239,7 +235,7 @@ function DesktopLayout() {
               return (
                 <Link
                   key={n.to}
-                  to={n.to as "/desktop"}
+                  to={n.to}
                   title={n.label}
                   onClick={(e) => {
                     if (n.to === "/desktop/terminal" && loc.pathname !== "/desktop/terminal") {
@@ -366,7 +362,7 @@ function DesktopLayout() {
         <FnoTransitionOverlay
           onComplete={() => {
             setShowFnoTransition(false);
-            navigate({ to: "/desktop/terminal" });
+            navigate("/desktop/terminal");
           }}
         />
       )}

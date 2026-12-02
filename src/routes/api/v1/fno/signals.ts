@@ -1,16 +1,17 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import {
   extractApiKey,
   validateNseFnoKey,
   jsonResponse,
   optionsResponse,
 } from "@/lib/api-auth.server";
-import { getTerminalSnapshot, WORKSTATION_INSTRUMENTS } from "@/lib/terminal-workstation.functions";
+import { getTerminalSnapshot } from "@/lib/rpc/terminal-workstation.server";
+import { WORKSTATION_INSTRUMENTS } from "@/lib/workstation-config";
 import { analyzeInstrument, buildSignalsPayload } from "@/lib/trade-analysis.server";
 
 const NSE_INSTRUMENTS = ["NIFTY 50", "BANK NIFTY", "FIN NIFTY", "SENSEX", "MIDCAP NIFTY"];
 
-export const Route = createFileRoute("/api/v1/fno/signals")({
+export const Route = defineApiRoute("/api/v1/fno/signals")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => optionsResponse(request),

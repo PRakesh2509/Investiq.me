@@ -1,5 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { sensibullContinuousEngine } from "@/lib/sensibull-continuous-engine.server";
+import { defineApiRoute } from "../../../lib/api-route.ts";
+import { investiqContinuousEngine } from "@/lib/investiq-continuous-engine.server";
 import {
   badRequest,
   okJson,
@@ -7,7 +7,7 @@ import {
   serverError,
 } from "@/lib/services/fnoApiHelpers";
 
-export const Route = createFileRoute("/api/fno/continuous-backend")({
+export const Route = defineApiRoute("/api/fno/continuous-backend")({
   server: {
     handlers: {
       GET: async ({ request }) => {
@@ -18,7 +18,7 @@ export const Route = createFileRoute("/api/fno/continuous-backend")({
 
           // On-demand evaluation: served from a short TTL cache and shared across concurrent
           // callers (single-flight). No background daemon runs on Workers.
-          const state = await sensibullContinuousEngine.getState(inst.value);
+          const state = await investiqContinuousEngine.getState(inst.value);
 
           if (state.status === "ERROR") {
             return okJson(
@@ -44,7 +44,7 @@ export const Route = createFileRoute("/api/fno/continuous-backend")({
 
           return okJson({
             ok: true,
-            engine: "SensibullContinuousEngine (on-demand, TTL-cached)",
+            engine: "InvestiqContinuousEngine (on-demand, TTL-cached)",
             cadence: `computed on demand; cached for ${state.ttlMs}ms with single-flight de-duplication`,
             instrument: state.instrument,
             status: state.status,

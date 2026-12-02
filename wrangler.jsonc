@@ -15,6 +15,10 @@
   "observability": {
     "enabled": true
   },
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/_rpc/*"]
+  },
   // Cron Triggers run in UTC. Keep in sync with src/lib/cron-schedule.ts (unit-tested).
   // IST = UTC+5:30:
   //   30 3  * * 1-5     09:00 IST  pre-market top gainers (Mon-Fri)

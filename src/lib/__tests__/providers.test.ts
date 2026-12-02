@@ -24,7 +24,6 @@ import {
   parseDhanMarketFeed,
   parseDhanOptionChain,
   parseOccSymbol,
-  parseSensibullPartnerGreeks,
 } from "../provider-parsers.ts";
 
 describe("TtlCache", () => {
@@ -369,25 +368,5 @@ describe("global (CBOE) chain parsing", () => {
       parseCboeChainText("{}", (a) => a[0]),
       null,
     );
-  });
-});
-
-describe("Sensibull partner payload", () => {
-  test("maps aliases and sorts by strike", () => {
-    const rows = parseSensibullPartnerGreeks({
-      data: [
-        { strike: 200, ce_delta: 0.4, pe_delta: -0.6, gamma: 0.01, call_iv: 12 },
-        { strike: 100, call_delta: 0.9, put_delta: -0.1 },
-        { strike: 0 },
-        "junk",
-      ],
-    });
-    assert.deepEqual(
-      rows.map((r) => r.strike),
-      [100, 200],
-    );
-    assert.equal(rows[1].callDelta, 0.4);
-    assert.equal(rows[1].putGamma, 0.01);
-    assert.deepEqual(parseSensibullPartnerGreeks(null), []);
   });
 });

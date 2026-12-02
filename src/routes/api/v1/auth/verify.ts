@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import {
   extractApiKey,
   validateAnyKey,
@@ -6,7 +6,7 @@ import {
   optionsResponse,
 } from "@/lib/api-auth.server";
 
-export const Route = createFileRoute("/api/v1/auth/verify")({
+export const Route = defineApiRoute("/api/v1/auth/verify")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => optionsResponse(request),

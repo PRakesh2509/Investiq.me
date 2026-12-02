@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../lib/api-route.ts";
 import { optionsGreeksDataService } from "@/lib/services/optionsGreeksDataService";
 import {
   badRequest,
@@ -8,7 +8,7 @@ import {
   serverError,
 } from "@/lib/services/fnoApiHelpers";
 
-export const Route = createFileRoute("/api/fno/greeks")({
+export const Route = defineApiRoute("/api/fno/greeks")({
   server: {
     handlers: {
       GET: async ({ request }) => {

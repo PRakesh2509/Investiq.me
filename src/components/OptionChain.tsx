@@ -1,5 +1,6 @@
+import { Link } from "react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Radio, KeyRound, Send } from "lucide-react";
+import { AlertTriangle, Radio, KeyRound, PlugZap, Send } from "lucide-react";
 import type { AiTradePlan } from "@/lib/ai-trades";
 import { DataQualityBadges } from "./DataQualityBadges";
 import { adminPost, ADMIN_REQUIRED_HINT } from "./adminFetch";
@@ -8,6 +9,7 @@ import { ChainControls } from "./option-chain/ChainControls";
 import { ChainTable } from "./option-chain/ChainTable";
 import { ComparePanel } from "./option-chain/ComparePanel";
 import { AiTradesPanel } from "./option-chain/AiTradesPanel";
+import { LiveGeekViewPanel } from "./option-chain/LiveGeekViewPanel";
 import {
   REFRESH_MS,
   compact,
@@ -33,6 +35,37 @@ export default function OptionChain() {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<string[] | null>(null);
   const [tokenExpired, setTokenExpired] = useState(false);
+  const [dhanConnected, setDhanConnected] = useState<boolean | null>(null);
+  const [dhanStatusMsg, setDhanStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    void fetch("/api/dhan/status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          d: {
+            connected?: boolean;
+            configured?: boolean;
+            statusCode?: string;
+            authError?: string | null;
+            validUntil?: string | null;
+          } | null,
+        ) => {
+          if (!d) return;
+          setDhanConnected(Boolean(d.connected));
+          if (!d.configured) {
+            setDhanStatusMsg("DhanHQ API key is not connected in Admin Panel -> API Keys.");
+          } else if (d.statusCode === "TOKEN_EXPIRED") {
+            setDhanStatusMsg(`DhanHQ token expired (${d.validUntil ?? "24h cycle"}).`);
+          } else if (d.statusCode === "AUTH_REJECTED") {
+            setDhanStatusMsg(`Dhan Data API rejected token (${d.authError ?? "HTTP 401"}).`);
+          } else {
+            setDhanStatusMsg(null);
+          }
+        },
+      )
+      .catch(() => {});
+  }, []);
 
   /* filters */
   const [view, setView] = useState<View>("both");
@@ -385,41 +418,60 @@ export default function OptionChain() {
     );
   };
 
-  if (tokenExpired && !missing?.length) {
-    return (
-      <div className="rounded-2xl border border-danger/40 bg-danger/5 p-8 text-center">
-        <KeyRound className="mx-auto h-8 w-8 text-danger" />
-        <h2 className="mt-3 font-display text-xl font-semibold">Upstox access token expired</h2>
-        <p className="mx-auto mt-2 max-w-lg text-sm text-muted-foreground">
-          UPSTOX_ACCESS_TOKEN has expired. Update the environment variable on the server and
-          redeploy.
-        </p>
-      </div>
-    );
-  }
-
-  if (missing?.length) {
-    return (
-      <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-6">
-        <div className="flex items-center gap-2 font-semibold text-destructive">
-          <AlertTriangle className="h-4 w-4" /> Upstox configuration incomplete
-        </div>
-        <p className="mt-2 text-sm text-muted-foreground">
-          The following environment variable(s) are missing on the server:
-        </p>
-        <ul className="mt-2 space-y-1 text-sm">
-          {missing.map((m) => (
-            <li key={m} className="font-mono text-destructive">
-              {m}
-            </li>
-          ))}
-        </ul>
-      </div>
-    );
-  }
-
   const showCall = view !== "PE";
   const showPut = view !== "CE";
+
+  if ((tokenExpired && !missing?.length) || missing?.length) {
+    return (
+      <div className="space-y-5">
+        {dhanConnected === false && dhanStatusMsg && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
+            <span className="inline-flex items-center gap-2 font-medium">
+              <PlugZap className="h-4 w-4 text-rose-400 shrink-0" />
+              {dhanStatusMsg}
+            </span>
+            <Link
+              to="/desktop/admin"
+              className="rounded-lg bg-rose-500 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-600"
+            >
+              Configure in Admin Panel
+            </Link>
+          </div>
+        )}
+        <LiveGeekViewPanel
+          underlyingLabel={selected?.label ?? "NIFTY"}
+          expiry={expiry || undefined}
+          optionFilter={view === "both" ? "ALL" : view}
+          strikeWindow={range}
+        />
+        {tokenExpired && !missing?.length ? (
+          <div className="rounded-2xl border border-danger/40 bg-danger/5 p-6 text-center">
+            <KeyRound className="mx-auto h-7 w-7 text-danger" />
+            <h2 className="mt-2 font-display text-lg font-semibold">
+              Upstox option chain token expired
+            </h2>
+            <p className="mx-auto mt-1 max-w-lg text-xs text-muted-foreground">
+              UPSTOX_ACCESS_TOKEN has expired. Live DhanHQ 12-Panel Geek View remains active above.
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-5">
+            <div className="flex items-center gap-2 font-semibold text-destructive text-sm">
+              <AlertTriangle className="h-4 w-4" /> Secondary Upstox chain not configured (DhanHQ
+              Geek View active above)
+            </div>
+            <ul className="mt-2 space-y-1 text-xs">
+              {missing?.map((m) => (
+                <li key={m} className="font-mono text-destructive">
+                  {m}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -498,6 +550,13 @@ export default function OptionChain() {
       />
 
       <ComparePanel compareRows={compareRows} onClear={() => setCompare([])} />
+
+      <LiveGeekViewPanel
+        underlyingLabel={selected?.label ?? "NIFTY"}
+        expiry={expiry || undefined}
+        optionFilter={view === "both" ? "ALL" : view}
+        strikeWindow={range}
+      />
 
       <ChainTable
         canSend={canSend}

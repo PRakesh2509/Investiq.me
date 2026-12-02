@@ -1,6 +1,5 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { Link, useParams } from "react-router";
 import { useEffect, useMemo, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import {
   Area,
   AreaChart,
@@ -15,10 +14,6 @@ import { FUNDS } from "@/lib/funds";
 import { getDhanNews } from "@/lib/dhan.functions";
 import { ChevronLeft, RefreshCw } from "lucide-react";
 
-export const Route = createFileRoute("/desktop/fund/$code")({
-  component: FundDetail,
-});
-
 const RANGES = [
   { id: "1mo", label: "1M", days: 30 },
   { id: "3mo", label: "3M", days: 90 },
@@ -29,18 +24,16 @@ const RANGES = [
   { id: "all", label: "ALL", days: 99999 },
 ];
 
-function FundDetail() {
-  const { code } = Route.useParams();
-  const fetchFund = useServerFn(getFundData);
-  const fetchNews = useServerFn(getDhanNews);
+export default function FundDetail() {
+  const { code = "" } = useParams<{ code: string }>();
+  const fetchFund = getFundData;
+  const fetchNews = getDhanNews;
   const [hist, setHist] = useState<{ date: string; nav: number }[]>([]);
   const [schemeName, setSchemeName] = useState<string>("");
   const [fundHouse, setFundHouse] = useState<string>("");
   const [range, setRange] = useState(RANGES[3]);
   const [loading, setLoading] = useState(false);
-  const [news, setNews] = useState<Awaited<
-    ReturnType<ReturnType<typeof useServerFn<typeof getDhanNews>>>
-  > | null>(null);
+  const [news, setNews] = useState<Awaited<ReturnType<typeof getDhanNews>> | null>(null);
   const [tab, setTab] = useState<"overview" | "news">("overview");
 
   const meta = useMemo(() => {

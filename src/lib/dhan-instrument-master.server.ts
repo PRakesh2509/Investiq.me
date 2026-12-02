@@ -248,7 +248,10 @@ export function parseDhanScripMasterCsv(csvText: string): void {
  * Resolves instrument details dynamically from Dhan scrip master or indices.
  */
 export function resolveDhanInstrument(input: string): InstrumentLookup {
-  const clean = input.toUpperCase().replace(/\.NS$|\.BO$/i, "").trim();
+  const clean = input
+    .toUpperCase()
+    .replace(/\.NS$|\.BO$/i, "")
+    .trim();
 
   // 1. Check index specs
   if (INDEX_SPECS[clean]) {
@@ -380,6 +383,8 @@ export function getDhanTokenStatus(): {
   lastRefreshed: string | null;
   isExpired: boolean;
   hoursRemaining: number;
+  statusCode: "NOT_CONNECTED" | "CONNECTED" | "TOKEN_EXPIRED" | "AUTH_REJECTED";
+  authError: string | null;
 } {
   const creds = getDhanCredentials();
   if (!creds || !creds.accessToken) {
@@ -387,8 +392,10 @@ export function getDhanTokenStatus(): {
       configured: false,
       validUntil: null,
       lastRefreshed: null,
-      isExpired: true,
+      isExpired: false,
       hoursRemaining: 0,
+      statusCode: "NOT_CONNECTED",
+      authError: null,
     };
   }
 
@@ -404,17 +411,20 @@ export function getDhanTokenStatus(): {
         const now = Date.now();
         const diffMs = expMs - now;
         const hoursRemaining = Math.max(0, +(diffMs / (1000 * 60 * 60)).toFixed(1));
-        const isExpired = diffMs <= 0 || Boolean(authFailure);
+        const clockExpired = diffMs <= 0;
         const validUntil = new Date(expMs).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
-        const iatMs = typeof payload.iat === "number" ? payload.iat * 1000 : expMs - 24 * 60 * 60 * 1000;
+        const iatMs =
+          typeof payload.iat === "number" ? payload.iat * 1000 : expMs - 24 * 60 * 60 * 1000;
         const lastRefreshed = new Date(iatMs).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
 
         return {
           configured: true,
           validUntil: `${validUntil} IST`,
           lastRefreshed: `${lastRefreshed} IST`,
-          isExpired,
-          hoursRemaining: isExpired ? 0 : hoursRemaining,
+          isExpired: clockExpired,
+          hoursRemaining: clockExpired ? 0 : hoursRemaining,
+          statusCode: clockExpired ? "TOKEN_EXPIRED" : authFailure ? "AUTH_REJECTED" : "CONNECTED",
+          authError: authFailure,
         };
       }
     }
@@ -427,7 +437,8 @@ export function getDhanTokenStatus(): {
     validUntil: authFailure ? "Token Rejected / Expired by DhanHQ" : "Daily Renewal Required",
     lastRefreshed: "Current session",
     isExpired: Boolean(authFailure),
-    hoursRemaining: authFailure ? 0 : 0,
+    hoursRemaining: 0,
+    statusCode: authFailure ? "AUTH_REJECTED" : "CONNECTED",
+    authError: authFailure,
   };
 }
-

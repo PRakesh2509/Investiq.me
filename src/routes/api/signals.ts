@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 import { corsHeaders, optionsResponse } from "../../lib/api-auth.server.ts";
 import {
   checkSignalsRateLimit,
@@ -27,7 +27,7 @@ import {
  *      "signals": [ ... ]
  *    }
  */
-export const Route = createFileRoute("/api/signals")({
+export const Route = defineApiRoute("/api/signals")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => optionsResponse(request),

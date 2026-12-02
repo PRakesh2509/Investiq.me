@@ -116,8 +116,9 @@ describe("Phase 1 & 2: Options Greeks Ingestion & Velocity Tracking (optionsGree
     assert.equal(snapshot.instrument, "NIFTY 50");
     assert.ok(snapshot.underlyingPrice > 10000);
     assert.ok(snapshot.points.length >= 21);
-    assert.ok(snapshot.summary.atmCallDelta >= 0.4 && snapshot.summary.atmCallDelta <= 0.6);
-    assert.ok(snapshot.provider.includes("Sensibull"));
+    assert.ok(snapshot.summary.atmCallDelta >= 0.4 && snapshot.summary.atmCallDelta <= 0.65);
+    assert.equal(snapshot.provider, "InvestIQ Proprietary Greeks Engine");
+    assert.equal(snapshot.isProprietaryModel, true);
   });
 
   test("Tracks Greeks velocity between consecutive snapshots", async () => {

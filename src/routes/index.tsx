@@ -1,6 +1,5 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { ArrowRight, BarChart3, Bitcoin, Brain, DollarSign, Search, Sparkles } from "lucide-react";
 import { DisclaimerModal, useDisclaimerAcknowledged } from "@/components/DisclaimerModal";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -8,10 +7,6 @@ import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
 import { getDhanQuotes } from "@/lib/dhan.functions";
 import { formatINR } from "@/lib/market-data";
 const logoAsset = { url: "/investiq-logo.png" };
-
-export const Route = createFileRoute("/")({
-  component: LandingPage,
-});
 
 type LiveQuote = {
   symbol: string;
@@ -84,14 +79,14 @@ function deltaText(changePct: number) {
   return `${changePct > 0 ? "+" : ""}${changePct.toFixed(2)}%`;
 }
 
-function LandingPage() {
+export default function LandingPage() {
   const navigate = useNavigate();
   const { acknowledged, accept } = useDisclaimerAcknowledged();
   const [showDisclaimer, setShowDisclaimer] = useState(false);
   const [query, setQuery] = useState("");
   const [showSuggest, setShowSuggest] = useState(false);
   const [quotes, setQuotes] = useState<LiveQuote[]>([]);
-  const fetchQuotes = useServerFn(getDhanQuotes);
+  const fetchQuotes = getDhanQuotes;
   const market = useMarketStatus();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -162,7 +157,8 @@ function LandingPage() {
 
   const go = (path: string, search?: Record<string, string>) => {
     if (acknowledged) {
-      navigate({ to: path as "/desktop", search: search as never });
+      const qs = search ? `?${new URLSearchParams(search).toString()}` : "";
+      navigate(`${path}${qs}`);
     } else {
       setShowDisclaimer(true);
     }
@@ -539,7 +535,7 @@ function LandingPage() {
         onAccept={() => {
           accept();
           setShowDisclaimer(false);
-          navigate({ to: "/desktop" });
+          navigate("/desktop");
         }}
         onCancel={() => setShowDisclaimer(false)}
       />

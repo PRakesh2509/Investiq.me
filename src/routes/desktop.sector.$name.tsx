@@ -1,22 +1,17 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { Link, useParams } from "react-router";
 import { useEffect, useMemo, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
 import { getDhanQuotes } from "@/lib/dhan.functions";
 import { formatINR } from "@/lib/market-data";
 import { PremiumLoader } from "@/components/PremiumLoader";
 import { ArrowDownRight, ArrowUpRight, ChevronLeft, RefreshCw } from "lucide-react";
 
-export const Route = createFileRoute("/desktop/sector/$name")({
-  component: SectorPage,
-});
-
 type Q = { symbol: string; name: string; price: number; changePct: number; volume: number };
 
-function SectorPage() {
-  const { name } = Route.useParams();
+export default function SectorPage() {
+  const { name = "" } = useParams<{ name: string }>();
   const sector = decodeURIComponent(name);
-  const fetchQuotes = useServerFn(getDhanQuotes);
+  const fetchQuotes = getDhanQuotes;
   const [quotes, setQuotes] = useState<Q[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,8 +202,7 @@ function StockList({ title, rows, up }: { title: string; rows: Q[]; up?: boolean
           {rows.map((s) => (
             <li key={s.symbol}>
               <Link
-                to="/desktop/charts"
-                search={{ symbol: s.symbol }}
+                to={`/desktop/charts?symbol=${encodeURIComponent(s.symbol)}`}
                 className="flex items-center justify-between rounded-lg border border-border bg-background/40 px-3 py-2 transition hover:bg-accent"
               >
                 <div>

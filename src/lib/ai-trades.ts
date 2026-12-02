@@ -15,7 +15,7 @@ export type PremiumTrade = {
   bias: "BULLISH" | "BEARISH" | "NEUTRAL";
   rationale: string[];
   invalidation: string;
-  // Sensibull Greeks View & Market Metrics
+  // InvestIQ Proprietary Greeks View & Market Metrics
   delta?: number;
   gamma?: number;
   theta?: number;

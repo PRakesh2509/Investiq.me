@@ -1,8 +1,6 @@
-import { createServerFn } from "@tanstack/react-start";
-import type { IPO } from "./ipos";
-import type { IpoResearch } from "./ipo-research";
-import { researchIpo } from "./ipo-research.server";
+import { createRpcFn } from "./rpc-client";
+import type * as Server from "./rpc/ipo-research.server";
 
-export const getIpoResearch = createServerFn({ method: "POST" })
-  .validator((input: { ipo: IPO }) => input)
-  .handler(async ({ data }): Promise<IpoResearch> => researchIpo(data.ipo));
+export const getIpoResearch = createRpcFn<typeof Server.getIpoResearch>(
+  "ipo-research/getIpoResearch",
+);

@@ -1,6 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { ipoStatusLabel } from "@/lib/ipos";
-import { getLiveIpos } from "@/lib/ipos.functions";
+import { getLiveIpos } from "@/lib/rpc/ipos.server";
 import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
 import { sma as smaSeries, rsi as rsiSeries } from "@/lib/indicators";
 import { appUrl } from "@/lib/app-url";
@@ -326,7 +326,7 @@ async function handleIpos(token: string, chatId: number) {
 
 async function handleFno(token: string, chatId: number, symbolArg?: string) {
   const sym = (symbolArg?.trim().toUpperCase() || "NIFTY").includes("BANK") ? "BANKNIFTY" : "NIFTY";
-  await sendMessage(token, chatId, `🔍 <i>Analyzing Sensibull Greeks View & option chain for ${sym}...</i>`);
+  await sendMessage(token, chatId, `🔍 <i>Analyzing InvestIQ Proprietary Greeks & option chain for ${sym}...</i>`);
 
   try {
     const quote = await fetchDhanQuote(sym);
@@ -424,7 +424,7 @@ async function handleHelp(token: string, chatId: number) {
   const help = [
     "🤖 <b>InvestIQ Bot Commands</b>",
     "",
-    "<code>/fno</code> — best Grade A+ F&O setup with Sensibull Greeks View",
+    "<code>/fno</code> — best Grade A+ F&O setup with InvestIQ Proprietary Greeks",
     "<code>/fno banknifty</code> — Bank Nifty F&O setup",
     "<code>/search INFY</code> — full stock analysis",
     "Or just send the ticker: <code>TCS</code>",
@@ -465,7 +465,7 @@ async function handleTradeSignal(token: string, update: Record<string, unknown>)
   return Response.json({ ok: true, sent: 1, skipped: 0, errors: [] });
 }
 
-export const Route = createFileRoute("/api/public/hooks/telegram-bot")({
+export const Route = defineApiRoute("/api/public/hooks/telegram-bot")({
   server: {
     handlers: {
       POST: async ({ request }) => {

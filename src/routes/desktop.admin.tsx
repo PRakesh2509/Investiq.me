@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { Link } from "react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Lock, LogOut } from "lucide-react";
@@ -9,10 +9,6 @@ import { SheetsSection } from "@/components/admin/SheetsSection";
 import { StocksSection } from "@/components/admin/StocksSection";
 import { TelegramSection } from "@/components/admin/TelegramSection";
 import { ADMIN_TABS, type AdminTab } from "@/components/admin/tabs";
-
-export const Route = createFileRoute("/desktop/admin")({
-  component: AdminPanel,
-});
 
 function AdminLoginForm() {
   const { loginDetailed } = useAdmin();
@@ -105,7 +101,7 @@ function AdminLoginForm() {
   );
 }
 
-function AdminPanel() {
+export default function AdminPanel() {
   const { isAdmin, sessionReady, logout } = useAdmin();
   const [tab, setTab] = useState<AdminTab>("apikeys");
 

@@ -28,6 +28,9 @@ interface DhanStatusState {
   latencyMs: number | null;
   lastTestedAt: string | null;
   errorMessage: string | null;
+  statusCode?: "NOT_CONNECTED" | "CONNECTED" | "TOKEN_EXPIRED" | "AUTH_REJECTED";
+  validUntil?: string | null;
+  hoursRemaining?: number;
 }
 
 export function DhanApiKeyCard() {
@@ -60,15 +63,25 @@ export function DhanApiKeyCard() {
       if (!res.ok) return;
       const data = await res.json();
       if (data.ok) {
+        const ts = data.tokenStatus;
         setStatus((prev) => ({
           ...prev,
           loading: false,
           configured: data.configured,
           verified: data.verified ?? data.configured,
-          clientId: data.clientId || "1114340693",
-          maskedClientId: data.maskedClientId || "111****693",
+          clientId: data.clientId || "",
+          maskedClientId: data.maskedClientId || "Not Set",
           hasToken: data.hasToken,
           feedSource: data.feedSource,
+          statusCode: ts?.statusCode,
+          validUntil: ts?.validUntil ?? null,
+          hoursRemaining: ts?.hoursRemaining ?? 0,
+          errorMessage:
+            ts?.statusCode === "TOKEN_EXPIRED"
+              ? `Dhan token expired (${ts.validUntil ?? "24h cycle"}).`
+              : ts?.statusCode === "AUTH_REJECTED"
+                ? ts.authError || "Dhan Data API rejected token."
+                : null,
         }));
         if (data.clientId) {
           setClientId(data.clientId);
@@ -163,21 +176,32 @@ export function DhanApiKeyCard() {
       });
       const data = await res.json();
       if (data.ok && data.verified) {
+        const effClientId = data.clientId || clientId.trim();
+        setClientId(effClientId);
         updateSettings({
-          dhanClientId: clientId.trim(),
+          dhanClientId: effClientId,
           dhanAccessToken: tokenToSave,
         });
+        const ts = data.tokenStatus;
         setStatus((prev) => ({
           ...prev,
           configured: true,
           verified: true,
           hasToken: true,
+          clientId: effClientId,
           feedSource: data.feedSource || "DhanHQ Live Direct Feed v2",
+          statusCode: ts?.statusCode || "CONNECTED",
+          validUntil: ts?.validUntil ?? null,
+          hoursRemaining: ts?.hoursRemaining ?? 0,
           latencyMs: data.latencyMs ?? null,
           lastTestedAt: new Date().toLocaleTimeString(),
           errorMessage: null,
         }));
-        toast.success(data.message || "DhanHQ access token verified and activated!");
+        if (data.savedToDb === false && data.dbNote) {
+          toast.warning(`Token active in memory; DB sync note: ${data.dbNote}`);
+        } else {
+          toast.success(data.message || "DhanHQ access token verified and activated!");
+        }
       } else {
         setStatus((prev) => ({
           ...prev,
@@ -246,17 +270,13 @@ export function DhanApiKeyCard() {
                   isLive
                     ? "bg-amber-400 opacity-75"
                     : isError
-                    ? "bg-rose-500 opacity-75"
-                    : "bg-muted-foreground opacity-30"
+                      ? "bg-rose-500 opacity-75"
+                      : "bg-muted-foreground opacity-30"
                 }`}
               />
               <span
                 className={`relative inline-flex h-2 w-2 rounded-full ${
-                  isLive
-                    ? "bg-amber-500"
-                    : isError
-                    ? "bg-rose-500"
-                    : "bg-muted-foreground"
+                  isLive ? "bg-amber-500" : isError ? "bg-rose-500" : "bg-muted-foreground"
                 }`}
               />
             </span>
@@ -265,15 +285,17 @@ export function DhanApiKeyCard() {
                 isLive
                   ? "text-amber-400 font-semibold"
                   : isError
-                  ? "text-rose-400 font-semibold"
-                  : "text-muted-foreground"
+                    ? "text-rose-400 font-semibold"
+                    : "text-muted-foreground"
               }
             >
               {isLive
-                ? "LIVE FEED ACTIVE (v2)"
+                ? `LIVE FEED ACTIVE (v2)${status.hoursRemaining ? ` · ${status.hoursRemaining}h left` : ""}`
                 : isError
-                ? "TOKEN EXPIRED / AUTH FAILED (401)"
-                : "NOT CONFIGURED / NSE FALLBACK"}
+                  ? status.statusCode === "AUTH_REJECTED"
+                    ? "DATA API REJECTED"
+                    : "TOKEN EXPIRED / AUTH FAILED"
+                  : "NOT CONNECTED / API KEY NOT SET"}
             </span>
           </span>
         </div>
@@ -393,13 +415,17 @@ export function DhanApiKeyCard() {
           </span>
           <span className="text-xs font-medium mt-0.5 block">
             {isLive ? (
-              <span className="text-emerald-400 font-semibold">Active &amp; Verified</span>
+              <span className="text-emerald-400 font-semibold">
+                Active &amp; Verified{status.validUntil ? ` (${status.validUntil})` : ""}
+              </span>
             ) : isError ? (
-              <span className="text-rose-400 font-semibold">Invalid / Expired (401)</span>
+              <span className="text-rose-400 font-semibold">
+                {status.statusCode === "AUTH_REJECTED" ? "Data API Rejected" : "Invalid / Expired"}
+              </span>
             ) : status.hasToken ? (
               <span className="text-amber-400 font-semibold">Configured (Unverified)</span>
             ) : (
-              <span className="text-muted-foreground">Not Set</span>
+              <span className="text-rose-400 font-semibold">Not Connected</span>
             )}
           </span>
         </div>

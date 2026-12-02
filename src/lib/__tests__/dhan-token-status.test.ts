@@ -1,0 +1,88 @@
+import { afterEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { decryptCredential, encryptCredential } from "../dhan-credentials-db.server.ts";
+import {
+  clearDhanAuthFailure,
+  extractDhanJwtClaims,
+  getDhanCredentials,
+  markDhanAuthFailure,
+  setDhanRuntimeCredentials,
+} from "../dhan.server.ts";
+import { getDhanTokenStatus } from "../dhan-instrument-master.server.ts";
+
+function makeJwt(payload: Record<string, unknown>): string {
+  const b64u = (obj: unknown) => Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
+  return `${b64u({ alg: "HS256", typ: "JWT" })}.${b64u(payload)}.sig`;
+}
+
+describe("Dhan Credentials Persistence & Status State Machine", () => {
+  afterEach(() => {
+    clearDhanAuthFailure();
+    setDhanRuntimeCredentials(null);
+    // Reset disconnect flag cleanly for subsequent test suites
+    delete (globalThis as unknown as { __DHAN_DISCONNECTED__?: boolean }).__DHAN_DISCONNECTED__;
+    delete (globalThis as unknown as { __DHAN_CREDENTIALS__?: unknown }).__DHAN_CREDENTIALS__;
+  });
+
+  it("encrypts and decrypts Dhan tokens with AES-GCM and rejects tampered ciphertext", async () => {
+    const secret = "test-admin-secret-32-chars-minimum-ok";
+    const token = "eyJ.secret.dhan.jwt.value";
+    const enc = await encryptCredential(token, secret);
+    assert.ok(enc.startsWith("v1:"));
+    assert.equal(enc.includes(token), false);
+
+    const dec = await decryptCredential(enc, secret);
+    assert.equal(dec, token);
+
+    const wrongSecret = await decryptCredential(enc, "wrong-secret");
+    assert.equal(wrongSecret, null);
+
+    const tampered = `${enc.slice(0, -4)}AAAA`;
+    assert.equal(await decryptCredential(tampered, secret), null);
+  });
+
+  it("distinguishes NOT_CONNECTED, CONNECTED, AUTH_REJECTED, and TOKEN_EXPIRED", () => {
+    // 1. Explicitly disconnected / not connected must NEVER report isExpired: true
+    setDhanRuntimeCredentials(null);
+    assert.equal(getDhanCredentials(), null);
+    const notConn = getDhanTokenStatus();
+    assert.equal(notConn.configured, false);
+    assert.equal(notConn.isExpired, false);
+    assert.equal(notConn.statusCode, "NOT_CONNECTED");
+
+    // 2. Valid future JWT -> CONNECTED
+    const futureExp = Math.floor(Date.now() / 1000) + 12 * 3600;
+    const validJwt = makeJwt({
+      dhanClientId: "1234567890",
+      exp: futureExp,
+      iat: futureExp - 86400,
+    });
+    assert.equal(extractDhanJwtClaims(validJwt)?.dhanClientId, "1234567890");
+
+    setDhanRuntimeCredentials({ clientId: "1234567890", accessToken: validJwt });
+    const okStatus = getDhanTokenStatus();
+    assert.equal(okStatus.configured, true);
+    assert.equal(okStatus.isExpired, false);
+    assert.equal(okStatus.statusCode, "CONNECTED");
+    assert.ok(okStatus.hoursRemaining > 10);
+
+    // 3. Valid future JWT rejected by Data API -> AUTH_REJECTED (not false clock expiration)
+    markDhanAuthFailure("Data API subscription required");
+    const rejStatus = getDhanTokenStatus();
+    assert.equal(rejStatus.configured, true);
+    assert.equal(rejStatus.isExpired, false);
+    assert.equal(rejStatus.statusCode, "AUTH_REJECTED");
+    assert.equal(rejStatus.authError, "Data API subscription required");
+
+    // 4. Expired JWT -> TOKEN_EXPIRED
+    clearDhanAuthFailure();
+    const pastExp = Math.floor(Date.now() / 1000) - 3600;
+    const expiredJwt = makeJwt({ dhanClientId: "1234567890", exp: pastExp });
+    setDhanRuntimeCredentials({ clientId: "1234567890", accessToken: expiredJwt });
+    const expStatus = getDhanTokenStatus();
+    assert.equal(expStatus.configured, true);
+    assert.equal(expStatus.isExpired, true);
+    assert.equal(expStatus.statusCode, "TOKEN_EXPIRED");
+    assert.equal(expStatus.hoursRemaining, 0);
+  });
+});

@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link } from "react-router";
 import { Loader2, TrendingDown, TrendingUp } from "lucide-react";
 import type { ListedIpo } from "@/lib/listed-ipos.functions";
 import { fmtDate, inr } from "./format";
@@ -77,8 +77,7 @@ export function ListedIposPanel({
                 >
                   <td className="px-4 py-3">
                     <Link
-                      to="/desktop/charts"
-                      search={{ symbol: r.symbol }}
+                      to={`/desktop/charts?symbol=${encodeURIComponent(r.symbol)}`}
                       className="flex items-center gap-2 hover:opacity-80 transition cursor-pointer"
                     >
                       <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">

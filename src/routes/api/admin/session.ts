@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../lib/api-route.ts";
 import {
   ADMIN_NOT_CONFIGURED_MESSAGE,
   LOGIN_FAILURE_DELAY_MS,
@@ -17,7 +17,7 @@ import {
 
 const MAX_BODY_CHARS = 4096;
 
-export const Route = createFileRoute("/api/admin/session")({
+export const Route = defineApiRoute("/api/admin/session")({
   server: {
     handlers: {
       /** GET: report whether the caller currently holds a valid admin session. Never 401. */

@@ -29,7 +29,7 @@
 import { tradingSessionService, NSE_HOLIDAYS_2026 } from "./services/tradingSessionService.ts";
 import type { TradingSessionInfo } from "./services/tradingSessionService.ts";
 import { ema, rsi, supertrend } from "./indicators.ts";
-import type { BackendContinuousState } from "./sensibull-continuous-engine.server.ts";
+import type { BackendContinuousState } from "./investiq-continuous-engine.server.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Types

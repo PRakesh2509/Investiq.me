@@ -1,65 +1,194 @@
 import "./lib/error-capture";
 
+import { defineHandler } from "nitro/h3";
+import type { ApiRouteDefinition, HttpMethod } from "./lib/api-route";
+import { RPC_REGISTRY } from "./lib/rpc-registry.server";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
-type ServerEntry = {
-  fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
-};
+import { Route as AdminDhanRoute } from "./routes/api/admin/dhan";
+import { Route as AdminKeysRoute } from "./routes/api/admin/keys";
+import { Route as AdminSessionRoute } from "./routes/api/admin/session";
+import { Route as AiTradesRoute } from "./routes/api/ai-trades";
+import { Route as DhanStatusRoute } from "./routes/api/dhan/status";
+import { Route as ExpiriesRoute } from "./routes/api/expiries";
+import { Route as FnoAlertRoute } from "./routes/api/fno-alert";
+import { Route as FnoAnalysisRoute } from "./routes/api/fno/analysis";
+import { Route as FnoCandidateHistoryRoute } from "./routes/api/fno/candidate-history";
+import { Route as FnoContinuousBackendRoute } from "./routes/api/fno/continuous-backend";
+import { Route as FnoDataStatusRoute } from "./routes/api/fno/data-status";
+import { Route as FnoGreeksRoute } from "./routes/api/fno/greeks";
+import { Route as FnoMarketSnapshotRoute } from "./routes/api/fno/market-snapshot";
+import { Route as FnoTradeCandidatesRoute } from "./routes/api/fno/trade-candidates";
+import { Route as HealthRoute } from "./routes/api/health";
+import { Route as MarketFeedRoute } from "./routes/api/market-feed";
+import { Route as OptionAlertRoute } from "./routes/api/option-alert";
+import { Route as OptionChainRoute } from "./routes/api/option-chain";
+import { Route as HookAiTradeAlertRoute } from "./routes/api/public/hooks/ai-trade-alert";
+import { Route as HookFundsAlertRoute } from "./routes/api/public/hooks/funds-alert";
+import { Route as HookIpoAlertRoute } from "./routes/api/public/hooks/ipo-alert";
+import { Route as HookNewsAlertRoute } from "./routes/api/public/hooks/news-alert";
+import { Route as HookPostmarketAlertRoute } from "./routes/api/public/hooks/postmarket-alert";
+import { Route as HookPremarketAlertRoute } from "./routes/api/public/hooks/premarket-alert";
+import { Route as HookRsiAlertRoute } from "./routes/api/public/hooks/rsi-alert";
+import { Route as HookTelegramBotRoute } from "./routes/api/public/hooks/telegram-bot";
+import { Route as PublicOptionChainRoute } from "./routes/api/public/option-chain";
+import { Route as QuantGeekViewRoute } from "./routes/api/quant/geek-view";
+import { Route as QuantHealthRoute } from "./routes/api/quant/health";
+import { Route as QuantTerminalRoute } from "./routes/api/quant/terminal";
+import { Route as SearchRoute } from "./routes/api/search";
+import { Route as SignalsRoute } from "./routes/api/signals";
+import { Route as TestTradeRoute } from "./routes/api/test-trade";
+import { Route as V1AuthVerifyRoute } from "./routes/api/v1/auth/verify";
+import { Route as V1FnoSignalsRoute } from "./routes/api/v1/fno/signals";
+import { Route as V1GlobalSignalsRoute } from "./routes/api/v1/global/signals";
+import { Route as V1TradesAutoRoute } from "./routes/api/v1/trades/auto";
+import { Route as V1TradesDispatchExternalRoute } from "./routes/api/v1/trades/dispatch-external";
+import { Route as V1TradesOrderRoute } from "./routes/api/v1/trades/order";
 
-let serverEntryPromise: Promise<ServerEntry> | undefined;
+const ALL_API_ROUTES: ApiRouteDefinition[] = [
+  AdminDhanRoute,
+  AdminKeysRoute,
+  AdminSessionRoute,
+  AiTradesRoute,
+  DhanStatusRoute,
+  ExpiriesRoute,
+  FnoAlertRoute,
+  FnoAnalysisRoute,
+  FnoCandidateHistoryRoute,
+  FnoContinuousBackendRoute,
+  FnoDataStatusRoute,
+  FnoGreeksRoute,
+  FnoMarketSnapshotRoute,
+  FnoTradeCandidatesRoute,
+  HealthRoute,
+  MarketFeedRoute,
+  OptionAlertRoute,
+  OptionChainRoute,
+  HookAiTradeAlertRoute,
+  HookFundsAlertRoute,
+  HookIpoAlertRoute,
+  HookNewsAlertRoute,
+  HookPostmarketAlertRoute,
+  HookPremarketAlertRoute,
+  HookRsiAlertRoute,
+  HookTelegramBotRoute,
+  PublicOptionChainRoute,
+  QuantGeekViewRoute,
+  QuantHealthRoute,
+  QuantTerminalRoute,
+  SearchRoute,
+  SignalsRoute,
+  TestTradeRoute,
+  V1AuthVerifyRoute,
+  V1FnoSignalsRoute,
+  V1GlobalSignalsRoute,
+  V1TradesAutoRoute,
+  V1TradesDispatchExternalRoute,
+  V1TradesOrderRoute,
+];
 
-async function getServerEntry(): Promise<ServerEntry> {
-  if (!serverEntryPromise) {
-    serverEntryPromise = import("@tanstack/react-start/server-entry")
-      .then((m) => (m.default ?? m) as ServerEntry)
-      .catch((error) => {
-        // Do not cache a failed import, otherwise every later request in this isolate fails.
-        serverEntryPromise = undefined;
-        throw error;
-      });
+const API_ROUTE_MAP = new Map<string, ApiRouteDefinition>();
+for (const r of ALL_API_ROUTES) {
+  API_ROUTE_MAP.set(r.path.replace(/\/+$/, ""), r);
+}
+
+async function handleApiRequest(request: Request, pathname: string): Promise<Response> {
+  const normalized = pathname.replace(/\/+$/, "");
+  const route = API_ROUTE_MAP.get(normalized);
+  if (!route) {
+    return Response.json(
+      { ok: false, error: `API route not found: ${normalized}` },
+      { status: 404 },
+    );
   }
-  return serverEntryPromise;
-}
 
-// h3 swallows in-handler throws into a normal 500 Response with body
-// {"unhandled":true,"message":"HTTPError"} — try/catch alone never fires for those.
-async function normalizeCatastrophicSsrResponse(response: Response): Promise<Response> {
-  if (response.status < 500) return response;
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json")) return response;
-
-  const body = await response.clone().text();
-  if (!isH3SwallowedErrorBody(body)) return response;
-
-  console.error(consumeLastCapturedError() ?? new Error(`h3 swallowed SSR error: ${body}`));
-  return new Response(renderErrorPage(), {
-    status: 500,
-    headers: { "content-type": "text/html; charset=utf-8" },
-  });
-}
-
-function isH3SwallowedErrorBody(body: string): boolean {
-  try {
-    const payload = JSON.parse(body) as { unhandled?: unknown; message?: unknown };
-    return payload.unhandled === true && payload.message === "HTTPError";
-  } catch {
-    return false;
+  const method = request.method.toUpperCase() as HttpMethod;
+  const handlers = route.options.server.handlers;
+  const handler = handlers[method] ?? (method === "HEAD" ? handlers.GET : undefined);
+  if (!handler) {
+    return Response.json({ ok: false, error: `Method ${method} not allowed` }, { status: 405 });
   }
+
+  return handler({ request });
 }
 
-export default {
-  async fetch(request: Request, env: unknown, ctx: unknown) {
+async function handleRpcRequest(request: Request, pathname: string): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204 });
+  }
+  if (request.method !== "POST") {
+    return Response.json({ ok: false, error: "Method not allowed" }, { status: 405 });
+  }
+
+  const rpcId = pathname.slice("/_rpc/".length);
+  const fn = RPC_REGISTRY[rpcId];
+  if (!fn) {
+    return Response.json({ ok: false, error: `RPC not found: ${rpcId}` }, { status: 404 });
+  }
+
+  let parsedBody: unknown = undefined;
+  const text = await request.text();
+  if (text && text.trim().length > 0) {
     try {
-      const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
-    } catch (error) {
-      console.error(error);
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      const json = JSON.parse(text);
+      parsedBody = json === null ? undefined : json;
+    } catch {
+      return Response.json({ ok: false, error: "Invalid JSON payload" }, { status: 400 });
     }
-  },
-};
+  }
+
+  try {
+    const result = await fn.execute(parsedBody, request);
+    return Response.json(result);
+  } catch (err) {
+    const status =
+      typeof err === "object" && err !== null && "statusCode" in err
+        ? Number((err as { statusCode: unknown }).statusCode) || 500
+        : 500;
+    const message = err instanceof Error ? err.message : "RPC execution failed";
+    if (status >= 500) console.error(`[RPC ${rpcId}]`, err);
+    return Response.json({ ok: false, error: message }, { status });
+  }
+}
+
+export async function handleServerRequest(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+
+  try {
+    if (pathname.startsWith("/_rpc/")) {
+      return await handleRpcRequest(request, pathname);
+    }
+    if (pathname.startsWith("/api/")) {
+      return await handleApiRequest(request, pathname);
+    }
+    return new Response(renderErrorPage(), {
+      status: 404,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  } catch (error) {
+    console.error(consumeLastCapturedError() ?? error);
+    if (pathname.startsWith("/api/") || pathname.startsWith("/_rpc/")) {
+      const message = error instanceof Error ? error.message : "Internal server error";
+      return Response.json({ ok: false, error: message }, { status: 500 });
+    }
+    return new Response(renderErrorPage(), {
+      status: 500,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
+}
+
+export default defineHandler((event) => {
+  const cfEnv = event as unknown as {
+    runtime?: { cloudflare?: { env?: Record<string, unknown> } };
+    context?: { cloudflare?: { env?: Record<string, unknown> } };
+  };
+  const envObj = cfEnv.runtime?.cloudflare?.env ?? cfEnv.context?.cloudflare?.env;
+  if (envObj && typeof envObj === "object") {
+    const g = globalThis as unknown as { __env__?: Record<string, unknown> };
+    g.__env__ = { ...g.__env__, ...envObj };
+  }
+  return handleServerRequest(event.req);
+});

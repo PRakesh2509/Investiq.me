@@ -1,5 +1,3 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, useEffect } from "react";
 import { AlertTriangle, Loader2, RefreshCw, Search, ShieldCheck, Filter } from "lucide-react";
@@ -13,28 +11,6 @@ import { TrackApplicationModal } from "@/components/TrackApplicationModal";
 import { IpoCard } from "@/components/ipos/IpoCard";
 import { AppliedIposPanel } from "@/components/ipos/AppliedIposPanel";
 import { ListedIposPanel } from "@/components/ipos/ListedIposPanel";
-
-export const Route = createFileRoute("/desktop/ipos")({
-  head: () => ({
-    meta: [
-      { title: "IPO Research Desk — InvestIQ" },
-      {
-        name: "description",
-        content:
-          "Institutional-grade Indian IPO analysis engine. Real verified DRHP/RHP data, 5-factor AI score, GMP tracking, Mainboard & SME categorization.",
-      },
-      { property: "og:title", content: "IPO Research Desk — InvestIQ" },
-      {
-        property: "og:description",
-        content:
-          "Institutional-grade Mainboard & SME IPO analysis engine with 5-factor AI scoring, verifiable financial statements and real-time subscription.",
-      },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary_large_image" },
-    ],
-  }),
-  component: IPOTracker,
-});
 
 // Strict tab order as requested: Open IPO's, Applied IPO's, Closed IPO's, Upcoming IPO's (plus Listed IPO's)
 type TabId = "open" | "applied" | "closed" | "upcoming" | "listed";
@@ -52,8 +28,12 @@ const CATEGORIES: CategoryFilter[] = ["ALL", "MAINBOARD", "SME"];
 
 type SortOption = "score" | "gmp" | "subscription" | "size" | "date";
 
-function IPOTracker() {
-  const fetchIpos = useServerFn(getLiveIpos);
+export default function IPOTracker() {
+  useEffect(() => {
+    document.title = "IPO Research Desk — InvestIQ";
+  }, []);
+
+  const fetchIpos = getLiveIpos;
   const { data, isLoading, isFetching, refetch, error } = useQuery({
     queryKey: ["live-ipos"],
     queryFn: () => fetchIpos(),
@@ -61,7 +41,7 @@ function IPOTracker() {
     staleTime: 30_000,
   });
 
-  const fetchListed = useServerFn(getListedIpos);
+  const fetchListed = getListedIpos;
   const listedQ = useQuery({
     queryKey: ["listed-ipos"],
     queryFn: () => fetchListed(),

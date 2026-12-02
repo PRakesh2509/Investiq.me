@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import {
   getTerminalBars,
   getTerminalMarketData,
@@ -19,9 +18,9 @@ import type { WorkstationData } from "./types";
  * kept (flagged stale) or an explicit error is surfaced.
  */
 export function useWorkstationFeed(instrument: string, tf: TF) {
-  const fetchMarketData = useServerFn(getTerminalMarketData);
-  const fetchBars = useServerFn(getTerminalBars);
-  const fetchIntelligence = useServerFn(getFnoWorkstationIntelligence);
+  const fetchMarketData = getTerminalMarketData;
+  const fetchBars = getTerminalBars;
+  const fetchIntelligence = getFnoWorkstationIntelligence;
 
   const [data, setData] = useState<WorkstationData | null>(null);
   const [error, setError] = useState<string | null>(null);

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { NIFTY_UNIVERSE, sectorOf } from "@/lib/nifty-universe";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
@@ -62,7 +62,7 @@ function fmtVol(n: number): string {
 
 const sentPremarketDates = new Set<string>();
 
-export const Route = createFileRoute("/api/public/hooks/premarket-alert")({
+export const Route = defineApiRoute("/api/public/hooks/premarket-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

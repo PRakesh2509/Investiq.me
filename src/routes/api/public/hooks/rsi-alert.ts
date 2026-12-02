@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
 
@@ -46,7 +46,7 @@ async function readSheet(url: string, sheetName: string) {
 
 const sentRsiDates = new Set<string>();
 
-export const Route = createFileRoute("/api/public/hooks/rsi-alert")({
+export const Route = defineApiRoute("/api/public/hooks/rsi-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

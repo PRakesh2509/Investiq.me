@@ -15,7 +15,7 @@ import {
   parseNumberParam,
 } from "../services/fnoApiHelpers.ts";
 import { calculateTradeScore, type TradeScoringInput } from "../trade-scoring-service.ts";
-import { createContinuousEngine } from "../sensibull-continuous-engine.server.ts";
+import { createContinuousEngine } from "../investiq-continuous-engine.server.ts";
 import { makeGreeksSnapshot, makeSnapshot, makeUptrendBars } from "./fixtures/fno-fixtures.ts";
 
 // Wednesday 2026-10-21 11:00 IST (market open) and Saturday 2026-10-24 11:00 IST (closed).
@@ -393,7 +393,7 @@ describe("Continuous engine (on-demand, TTL cache, single-flight)", () => {
     assert.equal(s.status, "STREAMING_ACTIVE");
     assert.equal(s.dataQuality.technicals, "REAL");
     assert.equal(s.dataQuality.chain, "LIVE_BROKER");
-    assert.equal(s.dataQuality.greeks, "LIVE_SENSIBULL");
+    assert.equal(s.dataQuality.greeks, "INVESTIQ_PROPRIETARY_BSM");
 
     const states = Object.fromEntries(s.dataQuality.factors.map((f) => [f.id, f.state]));
     assert.equal(states.tech, "REAL");

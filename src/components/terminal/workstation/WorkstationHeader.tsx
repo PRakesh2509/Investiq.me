@@ -1,7 +1,16 @@
-import { Activity, Maximize2, Minimize2, Send } from "lucide-react";
+import { Activity, Maximize2, Minimize2, Send, PlugZap } from "lucide-react";
 import { DataQualityBadges } from "@/components/DataQualityBadges";
 import { useSecondsSince } from "./hooks";
 import type { WorkstationData } from "./types";
+
+export interface WorkstationDhanStatus {
+  connected: boolean;
+  configured: boolean;
+  statusCode?: "NOT_CONNECTED" | "CONNECTED" | "TOKEN_EXPIRED" | "AUTH_REJECTED";
+  validUntil?: string | null;
+  hoursRemaining?: number;
+  authError?: string | null;
+}
 
 function DataAge({ updatedAt }: { updatedAt: number | null }) {
   const age = useSecondsSince(updatedAt);
@@ -17,6 +26,8 @@ export function WorkstationHeader({
   onSendAlert,
   isFullscreen,
   onToggleFullscreen,
+  dhanStatus,
+  onOpenDhanModal,
 }: {
   data: WorkstationData | null;
   stale: boolean;
@@ -26,7 +37,25 @@ export function WorkstationHeader({
   onSendAlert: () => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  dhanStatus?: WorkstationDhanStatus | null;
+  onOpenDhanModal?: () => void;
 }) {
+  const tokenH =
+    dhanStatus ??
+    (data?.tokenStatus
+      ? {
+          connected: Boolean(
+            data.tokenStatus.configured &&
+            !data.tokenStatus.isExpired &&
+            data.tokenStatus.statusCode !== "AUTH_REJECTED",
+          ),
+          configured: data.tokenStatus.configured,
+          statusCode: data.tokenStatus.statusCode,
+          validUntil: data.tokenStatus.validUntil,
+          hoursRemaining: data.tokenStatus.hoursRemaining,
+          authError: data.tokenStatus.authError,
+        }
+      : null);
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface/60 p-4 shadow-sm backdrop-blur">
       <div className="flex items-center gap-3">
@@ -48,6 +77,30 @@ export function WorkstationHeader({
       </div>
 
       <div className="flex flex-wrap items-center gap-3 text-xs">
+        {tokenH && (
+          <button
+            type="button"
+            onClick={onOpenDhanModal}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-mono text-[11px] font-semibold transition ${
+              tokenH.connected
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
+                : !tokenH.configured
+                  ? "border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+                  : "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+            }`}
+            title="Click to configure or renew DhanHQ API credentials"
+          >
+            <PlugZap className="h-3.5 w-3.5" />
+            {tokenH.connected
+              ? `DHAN API CONNECTED${tokenH.hoursRemaining ? ` (${tokenH.hoursRemaining}h)` : ""}`
+              : !tokenH.configured
+                ? "DHAN API: NOT CONNECTED"
+                : tokenH.statusCode === "AUTH_REJECTED"
+                  ? "DHAN DATA API REJECTED"
+                  : "DHAN TOKEN EXPIRED"}
+          </button>
+        )}
+
         {/* Market Session Status (Requirement 2) */}
         <span
           className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-mono text-[11px] font-semibold ${

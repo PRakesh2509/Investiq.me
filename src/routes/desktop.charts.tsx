@@ -1,6 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { useSearchParams } from "react-router";
 import { useEffect, useMemo, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import {
   Area,
   AreaChart,
@@ -34,22 +33,20 @@ export interface DesktopChartsSearch {
   tab?: "overview" | "financials" | "news";
 }
 
-export const Route = createFileRoute("/desktop/charts")({
-  validateSearch: (s: Record<string, unknown>): DesktopChartsSearch => ({
-    symbol: typeof s.symbol === "string" ? s.symbol.toUpperCase() : undefined,
-    tab: typeof s.tab === "string" ? (s.tab as "overview" | "financials" | "news") : undefined,
-  }),
-  component: DesktopCharts,
-});
-function DesktopCharts() {
-  const search = Route.useSearch();
-  const [symbol, setSymbol] = useState(search.symbol || "RELIANCE");
+export default function DesktopCharts() {
+  const [searchParams] = useSearchParams();
+  const searchSymbol = searchParams.get("symbol")?.toUpperCase();
+  const rawTab = searchParams.get("tab");
+  const searchTab: Tab | undefined =
+    rawTab === "overview" || rawTab === "financials" || rawTab === "news" ? rawTab : undefined;
+
+  const [symbol, setSymbol] = useState(searchSymbol || "RELIANCE");
   const [interval, setInterval] = useState(INTERVALS[1]);
-  const [tab, setTab] = useState<Tab>(search.tab || "overview");
+  const [tab, setTab] = useState<Tab>(searchTab || "overview");
   useEffect(() => {
-    if (search.symbol) setSymbol(search.symbol);
-    if (search.tab) setTab(search.tab as Tab);
-  }, [search.symbol, search.tab]);
+    if (searchSymbol) setSymbol(searchSymbol);
+    if (searchTab) setTab(searchTab);
+  }, [searchSymbol, searchTab]);
   useEffect(() => {
     if (symbol) pushRecentViewed(symbol);
   }, [symbol]);
@@ -75,7 +72,7 @@ function DesktopCharts() {
     holdings,
     reload,
   } = useStockCharts(symbol, interval, live);
-  const fetchIndianQuotes = useServerFn(getIndianStockQuotes);
+  const fetchIndianQuotes = getIndianStockQuotes;
 
   // Quick live quotes for the active category pills
   useEffect(() => {

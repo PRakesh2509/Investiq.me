@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import {
   extractApiKey,
   generateId,
@@ -369,7 +369,7 @@ async function authorize(request: Request, mutating: boolean): Promise<Caller | 
   );
 }
 
-export const Route = createFileRoute("/api/v1/trades/dispatch-external")({
+export const Route = defineApiRoute("/api/v1/trades/dispatch-external")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => optionsResponse(request),

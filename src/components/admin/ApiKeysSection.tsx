@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { useAdmin } from "@/context/AdminContext";
 import { ApiKeyCard } from "./ApiKeyCard";
@@ -12,10 +13,20 @@ export function ApiKeysSection() {
   const { keyStatus, settings } = useAdmin();
   const { fresh, busy, rotate, revoke, dismiss } = useKeyActions();
   const { testingEndpoint, testResult, setTestResult, runLiveTest } = useApiKeyTester();
+  const [serverDhanConnected, setServerDhanConnected] = useState(false);
+
+  useEffect(() => {
+    void fetch("/api/dhan/status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { connected?: boolean; configured?: boolean } | null) => {
+        if (d) setServerDhanConnected(Boolean(d.connected || d.configured));
+      })
+      .catch(() => {});
+  }, [settings.dhanAccessToken]);
 
   const activeCount =
     [keyStatus.nse, keyStatus.global].filter((k) => k.configured).length +
-    (settings.dhanAccessToken ? 1 : 0);
+    (settings.dhanAccessToken || serverDhanConnected ? 1 : 0);
 
   return (
     <div className="space-y-6">

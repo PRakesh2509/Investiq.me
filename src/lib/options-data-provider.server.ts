@@ -1,28 +1,17 @@
 /**
  * Provider-Independent Options Data Provider Service (`optionsDataProvider`)
  *
- * Implements a unified, normalized options data layer over AUTHORIZED feeds only.
+ * Implements a unified, normalized options data layer over AUTHORIZED broker feeds only.
  *
  * PROVIDER ORDER (explicit, first success wins):
  *   Indian underlyings (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, stocks):
  *     1. DhanHQ API v2         (primary authorized broker feed)
  *     2. Upstox API v2         (secondary authorized broker feed)
  *   US underlyings (SPX, NDX):
- *     3. Global delayed feed   (CBOE delayed quotes; opt-in via ENABLE_GLOBAL_OPTIONS_FEED=true,
- *                               because it is a public-site endpoint with its own terms of use)
- *   If nothing answers:
- *     - the last real chain held in the module cache (<= 10 min old) is returned as STALE, else
- *     - when ALLOW_MOCK_DATA === "true" a clearly flagged model chain is generated
- *       (isSimulated: true), else
- *     - an empty, errored chain is returned (rows: [], unavailable: true) whose dataQualityNotes
- *       explain why. Nothing is ever fabricated silently.
+ *     3. Global delayed feed   (CBOE delayed quotes; opt-in via ENABLE_GLOBAL_OPTIONS_FEED=true)
  *
- * Sensibull Compliance Note:
- * Sensibull does not provide a public developer API or data export license for third-party web
- * apps. Logged-in session scraping, cookies/session tokens and reverse-engineered private
- * endpoints are NOT used anywhere in InvestIQ. The only Sensibull path is an authorized
- * enterprise-partner integration (SENSIBULL_PARTNER_API_KEY / SECRET / BASE_URL); without those the
- * integration reports "unauthorized/unavailable" with a reason.
+ * All Implied Volatilities and Options Greeks charts are computed by InvestIQ's own proprietary
+ * Generalized BSM-Dividend / Black-76 algorithm directly over DhanHQ quotes.
  */
 
 import {
@@ -129,12 +118,7 @@ export interface NormalizedOptionChain {
   totalPutVolume: number;
   rows: NormalizedOptionRow[];
   strikes: NormalizedOptionRow[];
-  provider:
-    | "DhanHQ v2"
-    | "Upstox v2"
-    | "Sensibull (Unauthorized/Unsupported)"
-    | "Internal Baseline"
-    | "CBOE / CME Global";
+  provider: "DhanHQ v2" | "Upstox v2" | "Internal Baseline" | "CBOE / CME Global";
   providerTimestamp: number;
   retrievedAt: number;
   freshnessStatus: FreshnessStatus;
@@ -147,14 +131,18 @@ export interface NormalizedOptionChain {
   unavailable?: boolean;
 }
 
-export type SensibullAuthReport = ProviderStatusInfo;
+export type ProprietaryEngineReport = ProviderStatusInfo;
 export type NormalizedOptionStrike = NormalizedOptionRow;
 
 export interface ProviderStatusInfo {
-  providerName: "Sensibull" | "DhanHQ" | "Upstox" | "CBOE / CME";
+  providerName: "InvestIQ Proprietary Engine" | "DhanHQ" | "Upstox" | "CBOE / CME";
   isAuthorized: boolean;
   status:
-    "ACTIVE" | "UNAUTHORIZED_OR_UNAVAILABLE" | "CONFIG_MISSING" | "TOKEN_EXPIRED" | "GLOBAL_FEED";
+    | "ACTIVE"
+    | "UNAUTHORIZED_OR_UNAVAILABLE"
+    | "CONFIG_MISSING"
+    | "TOKEN_EXPIRED"
+    | "GLOBAL_FEED";
   reason: string;
   documentationUrl: string;
   canStreamLiveData: boolean;
@@ -166,71 +154,30 @@ export const OPTION_CHAIN_PROVIDER_ORDER = {
   us: ["CBOE delayed quotes (opt-in: ENABLE_GLOBAL_OPTIONS_FEED=true)"],
 } as const;
 
-/* ----------------------------------------------------------------------------------------- */
-/* Sensibull (authorized partner credentials ONLY)                                           */
-/* ----------------------------------------------------------------------------------------- */
-
-export interface SensibullPartnerConfig {
-  apiKey: string;
-  apiSecret: string;
-  baseUrl: string;
-}
-
 /**
- * Returns the authorized partner configuration, or null. Cookies and session/access tokens are
- * deliberately NOT supported. `SENSIBULL_PARTNER_API_BASE_URL` is supplied with the partnership
- * agreement; there is no default endpoint.
+ * Status of InvestIQ's own Proprietary Greeks Engine (Generalized BSM-Dividend + Black-76).
+ * Backed solely by DhanHQ API v2 market quotes; zero third-party Greeks dependencies.
  */
-export function getSensibullPartnerConfig(): SensibullPartnerConfig | null {
-  const apiKey = process.env.SENSIBULL_PARTNER_API_KEY?.trim();
-  const apiSecret = process.env.SENSIBULL_PARTNER_SECRET?.trim();
-  const baseUrl = process.env.SENSIBULL_PARTNER_API_BASE_URL?.trim().replace(/\/+$/, "");
-  if (!apiKey || !apiSecret || !baseUrl) return null;
-  if (!/^https:\/\//i.test(baseUrl)) return null;
-  return { apiKey, apiSecret, baseUrl };
-}
-
-/**
- * Check authorization status for Sensibull integration.
- * We check only for authorized API partner credentials. Since Sensibull has no public
- * self-service developer API, we never scrape logged-in sessions or bypass authentication.
- */
-export function getSensibullAuthorizationStatus(): ProviderStatusInfo {
-  const partnerKey = process.env.SENSIBULL_PARTNER_API_KEY?.trim();
-  const partnerSecret = process.env.SENSIBULL_PARTNER_SECRET?.trim();
-
-  if (getSensibullPartnerConfig()) {
+export function getInvestiqGreeksEngineStatus(): ProviderStatusInfo {
+  const creds = getDhanCredentials();
+  if (creds?.clientId && creds?.accessToken) {
     return {
-      providerName: "Sensibull",
+      providerName: "InvestIQ Proprietary Engine",
       isAuthorized: true,
       status: "ACTIVE",
-      reason: "Sensibull enterprise partner credentials configured.",
-      documentationUrl: "https://sensibull.com",
+      reason:
+        "InvestIQ Proprietary BSM-Dividend + Black-76 Greeks Engine active over DhanHQ v2 live chain.",
+      documentationUrl: "https://www.investiqq.me/",
       canStreamLiveData: true,
     };
   }
-
-  if (partnerKey && partnerSecret) {
-    return {
-      providerName: "Sensibull",
-      isAuthorized: false,
-      status: "CONFIG_MISSING",
-      reason:
-        "Sensibull partner key/secret are set but SENSIBULL_PARTNER_API_BASE_URL (an https URL supplied with the partnership agreement) is missing.",
-      documentationUrl: "https://sensibull.com/terms-of-use",
-      canStreamLiveData: false,
-    };
-  }
-
   return {
-    providerName: "Sensibull",
+    providerName: "InvestIQ Proprietary Engine",
     isAuthorized: false,
-    status: "UNAUTHORIZED_OR_UNAVAILABLE",
+    status: "CONFIG_MISSING",
     reason:
-      "Sensibull does not provide a public developer API for third-party websites without a signed enterprise partnership agreement. " +
-      "Per InvestIQ safety policy and Sensibull Terms of Service, logged-in session scraping and reverse-engineering of private APIs are disabled. " +
-      "InvestIQ routes options data through authorized broker APIs (DhanHQ API v2, then Upstox API v2).",
-    documentationUrl: "https://sensibull.com/terms-of-use",
+      "InvestIQ Proprietary Greeks Engine is waiting for DhanHQ v2 credentials in Admin Panel -> API Keys.",
+    documentationUrl: "https://dhanhq.co/docs/v2/",
     canStreamLiveData: false,
   };
 }
@@ -982,7 +929,7 @@ export async function getNormalizedOptionChain(
 
 export const optionsDataProvider = {
   getOptionChain: getNormalizedOptionChain,
-  getSensibullStatus: getSensibullAuthorizationStatus,
+  getGreeksEngineStatus: getInvestiqGreeksEngineStatus,
   getDhanStatus: getDhanProviderStatus,
   getUpstoxStatus: getUpstoxProviderStatus,
 };

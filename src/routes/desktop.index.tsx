@@ -1,6 +1,5 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { formatINR } from "@/lib/market-data";
 import { NEWS } from "@/lib/desktop-data";
 import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
@@ -26,10 +25,6 @@ import {
 import { getDhanHoldings, getDhanQuotes } from "@/lib/dhan.functions";
 import { DhanConnectModal } from "@/components/DhanConnectModal";
 
-export const Route = createFileRoute("/desktop/")({
-  component: DesktopDashboard,
-});
-
 type LiveQuote = {
   symbol: string;
   name: string;
@@ -38,10 +33,10 @@ type LiveQuote = {
   volume: number;
 };
 
-function DesktopDashboard() {
-  const fetchQuotes = useServerFn(getDhanQuotes);
-  const fetchIndianQuotes = useServerFn(getIndianStockQuotes);
-  const fetchHoldings = useServerFn(getDhanHoldings);
+export default function DesktopDashboard() {
+  const fetchQuotes = getDhanQuotes;
+  const fetchIndianQuotes = getIndianStockQuotes;
+  const fetchHoldings = getDhanHoldings;
   const recent = useRecentViewed();
   const navigate = useNavigate();
   const [quotes, setQuotes] = useState<LiveQuote[]>([]);
@@ -64,7 +59,7 @@ function DesktopDashboard() {
     const s = (sym || heroQuery).trim().toUpperCase().replace(/\.NS$/, "");
     if (!s) return;
     setHeroQuery("");
-    navigate({ to: "/desktop/charts", search: { symbol: s } });
+    navigate(`/desktop/charts?symbol=${encodeURIComponent(s)}`);
   };
 
   const load = useCallback(async () => {
@@ -264,8 +259,7 @@ function DesktopDashboard() {
               return (
                 <Link
                   key={sym}
-                  to="/desktop/charts"
-                  search={{ symbol: sym }}
+                  to={`/desktop/charts?symbol=${encodeURIComponent(sym)}`}
                   className={`group relative rounded-xl border bg-background/50 p-3 transition hover:bg-accent ${
                     q
                       ? pos
@@ -412,8 +406,7 @@ function DesktopDashboard() {
               return (
                 <Link
                   key={h.symbol}
-                  to="/desktop/charts"
-                  search={{ symbol: h.symbol }}
+                  to={`/desktop/charts?symbol=${encodeURIComponent(h.symbol)}`}
                   className="group rounded-xl border border-border/70 bg-background/50 p-3 transition hover:border-emerald-500/50 hover:bg-accent"
                 >
                   <div className="flex items-start justify-between">
@@ -522,8 +515,7 @@ function DesktopDashboard() {
 
             {activeSector && (
               <Link
-                to="/desktop/sector/$name"
-                params={{ name: activeSector.sector }}
+                to={`/desktop/sector/${encodeURIComponent(activeSector.sector)}`}
                 className="hidden sm:inline-flex items-center gap-1 text-xs text-primary hover:underline font-medium ml-1"
               >
                 <span>{activeSector.sector} page</span>
@@ -613,8 +605,7 @@ function DesktopDashboard() {
                         {s.avgPct.toFixed(2)}%
                       </span>
                       <Link
-                        to="/desktop/sector/$name"
-                        params={{ name: s.sector }}
+                        to={`/desktop/sector/${encodeURIComponent(s.sector)}`}
                         onClick={(e) => e.stopPropagation()}
                         className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent/60 transition group-hover:translate-x-0.5"
                         title={`Open ${s.sector} sector details`}
@@ -666,8 +657,7 @@ function DesktopDashboard() {
                     </p>
                   </div>
                   <Link
-                    to="/desktop/sector/$name"
-                    params={{ name: activeSector.sector }}
+                    to={`/desktop/sector/${encodeURIComponent(activeSector.sector)}`}
                     className="inline-flex items-center gap-1 text-xs text-primary hover:underline font-medium"
                   >
                     <span>Full {activeSector.sector} sector view</span>
@@ -686,8 +676,7 @@ function DesktopDashboard() {
                       return (
                         <Link
                           key={s.symbol}
-                          to="/desktop/charts"
-                          search={{ symbol: s.symbol }}
+                          to={`/desktop/charts?symbol=${encodeURIComponent(s.symbol)}`}
                           className="group flex flex-col justify-between rounded-xl border border-border bg-background/50 p-3.5 transition hover:border-primary/60 hover:bg-accent hover:shadow-glow"
                         >
                           <div>
@@ -749,9 +738,7 @@ function DesktopDashboard() {
                 </p>
               </div>
               <Link
-                to="/desktop/charts"
-                search={{ symbol: n.stock }}
-
+                to={`/desktop/charts?symbol=${encodeURIComponent(n.stock)}`}
                 className="shrink-0 rounded-lg border border-border bg-background/50 px-3 py-1.5 text-xs hover:bg-accent"
               >
                 Chart
@@ -782,8 +769,7 @@ function MoverCard({ title, quotes, up }: { title: string; quotes: LiveQuote[]; 
           {quotes.map((s) => (
             <li key={s.symbol}>
               <Link
-                to="/desktop/charts"
-                search={{ symbol: s.symbol }}
+                to={`/desktop/charts?symbol=${encodeURIComponent(s.symbol)}`}
                 className="flex items-center justify-between rounded-lg border border-border bg-background/40 px-3 py-2 transition hover:border-primary/60 hover:bg-accent hover:shadow-glow"
               >
                 <div>

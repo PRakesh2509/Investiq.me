@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
 
@@ -93,7 +93,7 @@ function buildMessage(p: Payload) {
   return lines.join("\n");
 }
 
-export const Route = createFileRoute("/api/option-alert")({
+export const Route = defineApiRoute("/api/option-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

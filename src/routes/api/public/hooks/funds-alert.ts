@@ -1,6 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { FUNDS, FUND_CATEGORIES, type FundCategory, type FundStatic } from "@/lib/funds";
-import { getFundData } from "@/lib/funds.functions";
+import { getFundData } from "@/lib/rpc/funds.server";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
 
@@ -139,7 +139,7 @@ function weeklyMasterDigestMessage(
   ].join("\n");
 }
 
-export const Route = createFileRoute("/api/public/hooks/funds-alert")({
+export const Route = defineApiRoute("/api/public/hooks/funds-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

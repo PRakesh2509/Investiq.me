@@ -1,6 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 
-export const Route = createFileRoute("/api/expiries")({
+export const Route = defineApiRoute("/api/expiries")({
   server: {
     handlers: {
       GET: async ({ request }) => {

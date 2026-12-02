@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 import { hookFailure, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { parseChatIds } from "@/lib/telegram.server";
 
@@ -13,7 +13,7 @@ import { parseChatIds } from "@/lib/telegram.server";
 
 const ALLOWED = ["NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY"];
 
-export const Route = createFileRoute("/api/fno-alert")({
+export const Route = defineApiRoute("/api/fno-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import { useAdmin } from "@/context/AdminContext";
@@ -16,7 +15,7 @@ const colIndex = (letter: string) =>
 
 export function SheetsSection() {
   const { settings, updateSettings } = useAdmin();
-  const readSheet = useServerFn(readPublicSheet);
+  const readSheet = readPublicSheet;
   const [preview, setPreview] = useState<EtfRow[] | null>(null);
   const [headers, setHeaders] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);

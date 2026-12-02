@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../lib/api-route.ts";
 import { readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 
 /**
@@ -6,7 +6,7 @@ import { readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
  * Telegram. Secrets stay server-side. Triggers paid Gemini calls and Telegram
  * sends, so it requires CRON_SECRET (x-cron-secret or Authorization: Bearer) or an admin session.
  */
-export const Route = createFileRoute("/api/ai-trades")({
+export const Route = defineApiRoute("/api/ai-trades")({
   server: {
     handlers: {
       POST: async ({ request }) => {

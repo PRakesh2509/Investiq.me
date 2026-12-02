@@ -21,7 +21,7 @@ import {
   getIndianHighProfitTrades,
 } from "../trade-analysis.server.ts";
 import { tradeCandidateService, type FnoMarketSnapshot } from "../services/index.ts";
-import { createContinuousEngine } from "../sensibull-continuous-engine.server.ts";
+import { createContinuousEngine } from "../investiq-continuous-engine.server.ts";
 import type { WorkstationBar } from "../terminal-workstation.functions.ts";
 import { makeGreeksSnapshot, makeSnapshot } from "./fixtures/fno-fixtures.ts";
 

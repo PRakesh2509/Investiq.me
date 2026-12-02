@@ -1,8 +1,7 @@
-import { createServerFn } from "@tanstack/react-start";
-import { TtlCache, fetchWithRetry, safeErrorMessage } from "./provider-utils";
+import { createRpcFn } from "./rpc-client";
 import { parseMfApi } from "./provider-parsers";
+import type * as FundsServer from "./rpc/funds.server";
 
-// mfapi.in returns: { meta:{scheme_name, fund_house,...}, data:[{date:"dd-mm-yyyy", nav:"12.34"}, ...] }
 export interface NavPoint {
   date: string;
   nav: number;
@@ -13,18 +12,18 @@ export interface FundLiveData {
   schemeName?: string;
   fundHouse?: string;
   currentNav?: number;
-  currentDate?: string; // dd-mm-yyyy
+  currentDate?: string;
   prevNav?: number;
   changeAbs?: number;
   changePct?: number;
   return1m?: number;
   return3m?: number;
   return1y?: number;
-  return3y?: number; // annualized
-  return5y?: number; // annualized
-  return10y?: number; // annualized
-  returnAll?: number; // annualized since inception
-  history: NavPoint[]; // downsampled full history, oldest → newest
+  return3y?: number;
+  return5y?: number;
+  return10y?: number;
+  returnAll?: number;
+  history: NavPoint[];
   error?: string;
 }
 
@@ -55,7 +54,6 @@ export function parseMfApiResponse(json: unknown, schemeCode: string): FundLiveD
   const raw: Array<{ date: string; nav: string }> = payload?.data ?? [];
   if (raw.length === 0) throw new Error("No NAV data in response");
 
-  // Ascending order (mfapi returns newest first)
   const asc = raw
     .slice()
     .reverse()
@@ -78,7 +76,6 @@ export function parseMfApiResponse(json: unknown, schemeCode: string): FundLiveD
     (parseDdMmYyyy(latest.date).getTime() - parseDdMmYyyy(first.date).getTime()) /
     (365 * 86_400_000);
 
-  // Downsample: cap at ~1500 points
   const step = Math.max(1, Math.floor(asc.length / 1500));
   const history = asc.filter((_, i) => i % step === 0);
   if (history[history.length - 1]?.date !== latest.date) history.push(latest);
@@ -104,40 +101,4 @@ export function parseMfApiResponse(json: unknown, schemeCode: string): FundLiveD
   };
 }
 
-const fundCache = new TtlCache<FundLiveData>(100);
-const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
-
-export const getFundData = createServerFn({ method: "GET" })
-  .validator((d: unknown): { schemeCode: string } => {
-    const s = (d as { schemeCode?: unknown })?.schemeCode;
-    // AMFI scheme codes are numeric; reject anything else before it reaches a URL.
-    if (typeof s !== "string" || !/^d{3,8}$/.test(s)) throw new Error("schemeCode must be numeric");
-    return { schemeCode: s };
-  })
-  .handler(async ({ data }): Promise<FundLiveData> => {
-    const fresh = fundCache.get(data.schemeCode, CACHE_TTL_MS);
-    if (fresh) return fresh;
-
-    try {
-      const res = await fetchWithRetry(
-        `https://api.mfapi.in/mf/${data.schemeCode}`,
-        { headers: { "User-Agent": "Mozilla/5.0 InvestIQ" } },
-        { timeoutMs: 7000, retries: 2 },
-      );
-      if (!res.ok) throw new Error(`mfapi HTTP ${res.status}`);
-      const json: unknown = await res.json();
-      const parsed = parseMfApiResponse(json, data.schemeCode);
-      fundCache.set(data.schemeCode, parsed);
-      return parsed;
-    } catch (e) {
-      // Stale-if-error: serve the last real NAV data we have for this scheme.
-      const stale = fundCache.getStale(data.schemeCode);
-      if (stale) return stale.value;
-      return {
-        ok: false,
-        schemeCode: data.schemeCode,
-        history: [],
-        error: safeErrorMessage(e, "NAV fetch failed"),
-      };
-    }
-  });
+export const getFundData = createRpcFn<typeof FundsServer.getFundData>("funds/getFundData");

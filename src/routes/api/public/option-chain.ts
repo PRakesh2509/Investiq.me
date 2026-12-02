@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../lib/api-route.ts";
 
 /**
  * Public, API-key protected real-time option chain.
@@ -41,7 +41,7 @@ function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export const Route = createFileRoute("/api/public/option-chain")({
+export const Route = defineApiRoute("/api/public/option-chain")({
   server: {
     handlers: {
       OPTIONS: async () => new Response(null, { status: 204, headers: CORS }),

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import {
   extractApiKey,
   validateAnyKey,
@@ -162,7 +162,7 @@ function toPaperOrder(o: ReturnType<typeof buildAutoOrder>): PaperOrder {
   };
 }
 
-export const Route = createFileRoute("/api/v1/trades/auto")({
+export const Route = defineApiRoute("/api/v1/trades/auto")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => optionsResponse(request),

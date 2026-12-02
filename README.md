@@ -22,7 +22,7 @@ src/
                        alert, Telegram bot. All require authentication.
   components/          UI (terminal, option chain, tradingview widgets, shadcn/ui in ui/)
   context/             Client state: AdminContext, OnboardingContext
-  lib/                 Data engines and services (Dhan, Upstox, Groww, Sensibull, IPO,
+  lib/                 Data engines and services (Dhan, Upstox, Groww, InvestIQ Greeks, IPO,
                        funds, F&O engine, Greeks, scoring, backtest, regime detection)
     *.server.ts        Server-only modules (secrets, service-role Supabase, provider tokens).
                        Never import these from client code.
@@ -121,7 +121,6 @@ request time via `process.env` (available on Workers through the `nodejs_compat`
 | `DHAN_CLIENT_ID`, `DHAN_ACCESS_TOKEN`                                                                                      | **yes** | DhanHQ API                                                                   |
 | `UPSTOX_ACCESS_TOKEN`, `UPSTOX_CLIENT_ID`, `UPSTOX_CLIENT_SECRET`                                                          | **yes** | Upstox                                                                       |
 | `GROWW_API_KEY`, `GROWW_API_SECRET`                                                                                        | **yes** | Groww                                                                        |
-| `SENSIBULL_PARTNER_API_KEY`, `SENSIBULL_PARTNER_SECRET`, `SENSIBULL_PARTNER_API_BASE_URL`, `SENSIBULL_PARTNER_GREEKS_PATH` | **yes** | Sensibull authorised partner API only (no session cookies or tokens)         |
 | `ENABLE_GLOBAL_OPTIONS_FEED`                                                                                               | no      | `true` enables the delayed CBOE US options feed (check its terms first)      |
 | `ALLOW_RUNTIME_DHAN_CONNECT`                                                                                               | no      | Leave unset in production; `true` lets any visitor swap the Dhan credentials |
 | `RSI_SHEET_URL`, `RSI_SHEET_NAME`                                                                                          | no      | Google Sheet for the RSI alert                                               |
@@ -141,7 +140,7 @@ npx wrangler secret put TELEGRAM_CHAT_ID
 npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put NSE_FNO_API_KEY
 npx wrangler secret put GLOBAL_API_KEY
-# ...plus any provider keys you use (DHAN_*, UPSTOX_*, GROWW_*, SENSIBULL_*)
+# ...plus any provider keys you use (DHAN_*, UPSTOX_*, GROWW_*)
 ```
 
 Generate random secrets with `openssl rand -hex 32`. Non-secret values (`PROD_URL`,

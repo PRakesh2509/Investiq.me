@@ -1,9 +1,9 @@
+import { Link } from "react-router";
 import { useCallback, useEffect, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { getFnoSignals } from "@/lib/fno-engine.functions";
 import type { Signal } from "@/lib/fno-engine";
 import { SkeletonCard } from "@/components/Skeleton";
-import { RefreshCw, TrendingUp, TrendingDown } from "lucide-react";
+import { PlugZap, RefreshCw, TrendingUp, TrendingDown } from "lucide-react";
 
 const fmt = (n: number, cur: string) =>
   cur === "INR"
@@ -19,11 +19,40 @@ export default function FnoView({
   title: string;
   currency: string;
 }) {
-  const fetchFn = useServerFn(getFnoSignals);
+  const fetchFn = getFnoSignals;
   const [signals, setSignals] = useState<Signal[]>([]);
   const [loading, setLoading] = useState(true);
   const [ts, setTs] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
+  const [dhanOfflineMsg, setDhanOfflineMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (market !== "india") return;
+    void fetch("/api/dhan/status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          d: {
+            connected?: boolean;
+            configured?: boolean;
+            statusCode?: string;
+            authError?: string | null;
+          } | null,
+        ) => {
+          if (!d) return;
+          if (!d.configured) {
+            setDhanOfflineMsg("DhanHQ API key is not connected in Admin Panel -> API Keys.");
+          } else if (d.statusCode === "TOKEN_EXPIRED") {
+            setDhanOfflineMsg("DhanHQ Access Token has expired — renew it in Admin Panel.");
+          } else if (d.statusCode === "AUTH_REJECTED") {
+            setDhanOfflineMsg(`Dhan Data API error: ${d.authError ?? "HTTP 401"}.`);
+          } else {
+            setDhanOfflineMsg(null);
+          }
+        },
+      )
+      .catch(() => {});
+  }, [market]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -83,6 +112,24 @@ export default function FnoView({
         backtest window — <span className="font-semibold">not a promise of accuracy</span>. Use
         position sizing and a stop-loss.
       </div>
+
+      {dhanOfflineMsg && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-200"
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <PlugZap className="h-4 w-4 text-rose-400 shrink-0" />
+            {dhanOfflineMsg}
+          </span>
+          <Link
+            to="/desktop/admin"
+            className="rounded-lg bg-rose-500 px-3 py-1 font-semibold text-white hover:bg-rose-600"
+          >
+            Open Admin Panel
+          </Link>
+        </div>
+      )}
 
       {error && (
         <div

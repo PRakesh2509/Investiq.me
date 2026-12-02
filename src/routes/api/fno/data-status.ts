@@ -1,8 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../lib/api-route.ts";
 import { tradingSessionService } from "@/lib/services/tradingSessionService";
 import { fnoMarketDataService } from "@/lib/services/fnoMarketDataService";
 import {
-  getSensibullAuthorizationStatus,
+  getInvestiqGreeksEngineStatus,
   getDhanProviderStatus,
 } from "@/lib/options-data-provider.server";
 import {
@@ -12,7 +12,7 @@ import {
   serverError,
 } from "@/lib/services/fnoApiHelpers";
 
-export const Route = createFileRoute("/api/fno/data-status")({
+export const Route = defineApiRoute("/api/fno/data-status")({
   server: {
     handlers: {
       GET: async ({ request }) => {
@@ -22,7 +22,7 @@ export const Route = createFileRoute("/api/fno/data-status")({
           if (!inst.ok) return badRequest(inst.error);
 
           const session = tradingSessionService.getSessionInfo(undefined, inst.value);
-          const sensibull = getSensibullAuthorizationStatus();
+          const proprietaryGreeks = getInvestiqGreeksEngineStatus();
           const dhan = getDhanProviderStatus();
 
           // Real validation of the live snapshot (never a hand-built sample quote).
@@ -49,7 +49,7 @@ export const Route = createFileRoute("/api/fno/data-status")({
               session,
               providers: {
                 dhan,
-                sensibull,
+                proprietaryGreeks,
               },
               validation,
               dataQuality,

@@ -1,5 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { getLiveIpos } from "@/lib/ipos.functions";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
+import { getLiveIpos } from "@/lib/rpc/ipos.server";
 import { researchIpo } from "@/lib/ipo-research.server";
 import { formatResearchForTelegram } from "@/lib/ipo-research";
 import type { IPO } from "@/lib/ipos";
@@ -29,7 +29,7 @@ function selectTargets(ipos: IPO[]): IPO[] {
   return (interesting.length ? interesting : ipos).slice(0, 6);
 }
 
-export const Route = createFileRoute("/api/public/hooks/ipo-alert")({
+export const Route = defineApiRoute("/api/public/hooks/ipo-alert")({
   server: {
     handlers: {
       POST: async ({ request }) => {

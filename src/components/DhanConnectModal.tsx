@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { getDhanStatus, connectDhanAccount, disconnectDhanAccount } from "@/lib/dhan.functions";
 import { ExternalLink, ShieldCheck, Zap, X, RefreshCw, KeyRound, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
@@ -13,15 +12,22 @@ export function DhanConnectModal({
   onClose: () => void;
   onStatusChange?: (source: string) => void;
 }) {
-  const fetchStatus = useServerFn(getDhanStatus);
-  const connectFn = useServerFn(connectDhanAccount);
-  const disconnectFn = useServerFn(disconnectDhanAccount);
+  const fetchStatus = getDhanStatus;
+  const connectFn = connectDhanAccount;
+  const disconnectFn = disconnectDhanAccount;
 
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<{
     connected: boolean;
     clientId: string | null;
     feedSource: string;
+    tokenStatus?: {
+      configured: boolean;
+      statusCode?: string;
+      validUntil?: string | null;
+      hoursRemaining?: number;
+      authError?: string | null;
+    };
   }>({
     connected: false,
     clientId: null,
@@ -33,12 +39,23 @@ export function DhanConnectModal({
 
   const refreshStatus = async () => {
     try {
-      const res = await fetchStatus();
-      setStatus(res as any);
-      if ((res as any).configuredClientId) {
+      const [rpcRes, apiRes] = await Promise.allSettled([
+        fetchStatus(),
+        fetch("/api/dhan/status").then((r) => (r.ok ? r.json() : null)),
+      ]);
+      const res = rpcRes.status === "fulfilled" ? rpcRes.value : null;
+      const api = apiRes.status === "fulfilled" ? apiRes.value : null;
+      const merged = {
+        connected: Boolean(api?.connected ?? (res as any)?.connected),
+        clientId: api?.maskedClientId ?? (res as any)?.clientId ?? null,
+        feedSource: api?.feedSource ?? (res as any)?.feedSource ?? "DhanHQ Not Connected",
+        tokenStatus: api ?? (res as any)?.tokenStatus,
+      };
+      setStatus(merged);
+      if ((res as any)?.configuredClientId) {
         setClientId((prev) => prev || (res as any).configuredClientId);
       }
-      if (onStatusChange) onStatusChange(res.feedSource);
+      if (onStatusChange) onStatusChange(merged.feedSource);
     } catch {
       // Status is informational; keep the previous value when the request fails.
     }
@@ -134,24 +151,32 @@ export function DhanConnectModal({
                 }`}
               />
               <p className="text-xs font-semibold">
-                {status.connected ? "Connected to DhanHQ" : "NSE Fallback Feed Active"}
+                {status.connected
+                  ? "Connected to DhanHQ Live API"
+                  : status.tokenStatus?.statusCode === "AUTH_REJECTED"
+                    ? "Dhan Data API Rejected"
+                    : status.tokenStatus?.statusCode === "TOKEN_EXPIRED"
+                      ? "Dhan Token Expired"
+                      : "DhanHQ API Not Connected"}
               </p>
             </div>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
                 status.connected
                   ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                  : "border border-amber-500/30 bg-amber-500/10 text-amber-400"
+                  : "border border-rose-500/40 bg-rose-500/10 text-rose-300"
               }`}
             >
-              {status.connected ? "Direct Feed" : "Fallback"}
+              {status.connected ? "Direct Feed" : "Not Connected"}
             </span>
           </div>
 
           <p className="mt-2 text-xs text-muted-foreground">
             {status.connected
-              ? `Authorized for client ID: ${status.clientId}. Streaming live stock prices and historical data directly from Dhan colocation.`
-              : "Currently using parallel NSE real-time feeds. Enter your Dhan Client ID and Access Token to activate direct Dhan broker feeds."}
+              ? `Authorized for client ID: ${status.clientId}. Streaming live quotes, option chains, and BSM Greeks directly from DhanHQ.`
+              : status.tokenStatus?.authError
+                ? `Dhan Data API error: ${status.tokenStatus.authError}`
+                : "DhanHQ API credentials are not connected or expired. Enter your Dhan Client ID and 24-hr Access Token below (or in Admin Panel → API Keys)."}
           </p>
 
           {status.connected && (

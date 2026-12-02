@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { defineApiRoute } from "../../../../lib/api-route.ts";
 import {
   extractApiKey,
   validateAnyKey,
@@ -52,7 +52,7 @@ const positive = (v: unknown): number | null => {
 
 const normContract = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
-export const Route = createFileRoute("/api/v1/trades/order")({
+export const Route = defineApiRoute("/api/v1/trades/order")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => optionsResponse(request),

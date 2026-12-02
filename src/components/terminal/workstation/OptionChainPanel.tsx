@@ -73,10 +73,15 @@ export function OptionChainPanel({
           <p className="mt-0.5 font-bold text-foreground text-sm flex items-center gap-1">
             {data.pcr?.toFixed(2) ?? "1.00"}
             <span
-              className={`text-[10px] font-semibold ${(data.pcr ?? 1) >= 1 ? "text-emerald-400" : "text-rose-400"
-                }`}
+              className={`text-[10px] font-semibold ${
+                (data.pcr ?? 1) >= 1 ? "text-emerald-400" : "text-rose-400"
+              }`}
             >
-              {(data.pcr ?? 1) >= 1.2 ? "(Bullish Buildup)" : (data.pcr ?? 1) <= 0.8 ? "(Bearish Buildup)" : "(Neutral)"}
+              {(data.pcr ?? 1) >= 1.2
+                ? "(Bullish Buildup)"
+                : (data.pcr ?? 1) <= 0.8
+                  ? "(Bearish Buildup)"
+                  : "(Neutral)"}
             </span>
           </p>
         </div>
@@ -124,112 +129,129 @@ export function OptionChainPanel({
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60">
-            {(data.strikes ?? []).map((row) => (
-              <tr
-                key={row.strike}
-                className={`hover:bg-accent/30 transition ${row.isAtm ? "bg-primary/10 border-y border-primary/40 font-bold" : ""
-                  }`}
-              >
-                {/* CE Data */}
-                <td className="py-2 px-2 text-left text-muted-foreground">
-                  <div className="flex items-center gap-1">
-                    {(row.callOi ?? 0).toLocaleString("en-IN")}
-                    {row.isHighestCallOi && (
-                      <span className="rounded bg-rose-500/20 text-rose-400 border border-rose-500/40 px-1 py-0.2 text-[8px] font-bold">
-                        MAX OI
-                      </span>
-                    )}
-                  </div>
-                </td>
-                <td className="py-2 px-2 text-left text-[11px]">
-                  <span className={(row.callOiChg ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                    {(row.callOiChg ?? 0) >= 0 ? "+" : ""}
-                    {(row.callOiChg ?? 0).toLocaleString("en-IN")}
-                  </span>
-                </td>
-                <td className="py-2 px-2 text-left text-[10px] text-muted-foreground">
-                  {row.callIv ? `${row.callIv.toFixed(1)}%` : "—"}
-                </td>
-                <td className="py-2 px-2 text-left font-bold text-emerald-400">
-                  {curSymbol}
-                  {row.callLtp.toFixed(2)}
-                </td>
-                <td className="py-2 px-2">
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${row.callType === "ITM"
-                      ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                      : row.callType === "ATM"
-                        ? "bg-primary text-primary-foreground shadow-glow"
-                        : "bg-surface text-muted-foreground border border-border"
-                      }`}
-                  >
-                    {row.callType}
-                  </span>
-                </td>
-
-                {/* Strike Center */}
-                <td className="py-2 px-3 font-bold text-foreground text-sm">
-                  {row.strike} {row.isAtm ? "(ATM)" : ""}
-                </td>
-
-                {/* PE Data */}
-                <td className="py-2 px-2">
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${row.putType === "ITM"
-                      ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
-                      : row.putType === "ATM"
-                        ? "bg-primary text-primary-foreground shadow-glow"
-                        : "bg-surface text-muted-foreground border border-border"
-                      }`}
-                  >
-                    {row.putType}
-                  </span>
-                </td>
-                <td className="py-2 px-2 text-right font-bold text-rose-400">
-                  {curSymbol}
-                  {row.putLtp.toFixed(2)}
-                </td>
-                <td className="py-2 px-2 text-right text-[10px] text-muted-foreground">
-                  {row.putIv ? `${row.putIv.toFixed(1)}%` : "—"}
-                </td>
-                <td className="py-2 px-2 text-right text-[11px]">
-                  <span className={(row.putOiChg ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                    {(row.putOiChg ?? 0) >= 0 ? "+" : ""}
-                    {(row.putOiChg ?? 0).toLocaleString("en-IN")}
-                  </span>
-                </td>
-                <td className="py-2 px-2 text-right text-muted-foreground">
-                  <div className="flex items-center justify-end gap-1">
-                    {(row.putOi ?? 0).toLocaleString("en-IN")}
-                    {row.isHighestPutOi && (
-                      <span className="rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-1 py-0.2 text-[8px] font-bold">
-                        MAX OI
-                      </span>
-                    )}
-                  </div>
-                </td>
-
-                {/* Actions */}
-                <td className="py-2 px-2 text-right">
-                  <div className="inline-flex gap-1">
-                    <button
-                      onClick={() => onSelectStrike(row.strike, "CE", row.callLtp)}
-                      className="rounded bg-emerald-500/10 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-400 hover:bg-emerald-500/20 transition"
-                      title="Select Call Strike"
-                    >
-                      CE
-                    </button>
-                    <button
-                      onClick={() => onSelectStrike(row.strike, "PE", row.putLtp)}
-                      className="rounded bg-rose-500/10 border border-rose-500/30 px-1.5 py-0.5 text-[10px] font-bold text-rose-400 hover:bg-rose-500/20 transition"
-                      title="Select Put Strike"
-                    >
-                      PE
-                    </button>
-                  </div>
+            {(data.strikes ?? []).length === 0 ? (
+              <tr>
+                <td colSpan={12} className="py-8 text-center text-xs text-muted-foreground">
+                  No live option chain strikes available — connect your DhanHQ API key in{" "}
+                  <span className="font-semibold text-foreground">Admin Panel → API Keys</span> to
+                  stream live strikes &amp; Greeks.
                 </td>
               </tr>
-            ))}
+            ) : (
+              (data.strikes ?? []).map((row) => (
+                <tr
+                  key={row.strike}
+                  className={`hover:bg-accent/30 transition ${
+                    row.isAtm ? "bg-primary/10 border-y border-primary/40 font-bold" : ""
+                  }`}
+                >
+                  {/* CE Data */}
+                  <td className="py-2 px-2 text-left text-muted-foreground">
+                    <div className="flex items-center gap-1">
+                      {(row.callOi ?? 0).toLocaleString("en-IN")}
+                      {row.isHighestCallOi && (
+                        <span className="rounded bg-rose-500/20 text-rose-400 border border-rose-500/40 px-1 py-0.2 text-[8px] font-bold">
+                          MAX OI
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="py-2 px-2 text-left text-[11px]">
+                    <span
+                      className={(row.callOiChg ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}
+                    >
+                      {(row.callOiChg ?? 0) >= 0 ? "+" : ""}
+                      {(row.callOiChg ?? 0).toLocaleString("en-IN")}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 text-left text-[10px] text-muted-foreground">
+                    {row.callIv ? `${row.callIv.toFixed(1)}%` : "—"}
+                  </td>
+                  <td className="py-2 px-2 text-left font-bold text-emerald-400">
+                    {curSymbol}
+                    {row.callLtp.toFixed(2)}
+                  </td>
+                  <td className="py-2 px-2">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                        row.callType === "ITM"
+                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                          : row.callType === "ATM"
+                            ? "bg-primary text-primary-foreground shadow-glow"
+                            : "bg-surface text-muted-foreground border border-border"
+                      }`}
+                    >
+                      {row.callType}
+                    </span>
+                  </td>
+
+                  {/* Strike Center */}
+                  <td className="py-2 px-3 font-bold text-foreground text-sm">
+                    {row.strike} {row.isAtm ? "(ATM)" : ""}
+                  </td>
+
+                  {/* PE Data */}
+                  <td className="py-2 px-2">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                        row.putType === "ITM"
+                          ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
+                          : row.putType === "ATM"
+                            ? "bg-primary text-primary-foreground shadow-glow"
+                            : "bg-surface text-muted-foreground border border-border"
+                      }`}
+                    >
+                      {row.putType}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 text-right font-bold text-rose-400">
+                    {curSymbol}
+                    {row.putLtp.toFixed(2)}
+                  </td>
+                  <td className="py-2 px-2 text-right text-[10px] text-muted-foreground">
+                    {row.putIv ? `${row.putIv.toFixed(1)}%` : "—"}
+                  </td>
+                  <td className="py-2 px-2 text-right text-[11px]">
+                    <span
+                      className={(row.putOiChg ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}
+                    >
+                      {(row.putOiChg ?? 0) >= 0 ? "+" : ""}
+                      {(row.putOiChg ?? 0).toLocaleString("en-IN")}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 text-right text-muted-foreground">
+                    <div className="flex items-center justify-end gap-1">
+                      {(row.putOi ?? 0).toLocaleString("en-IN")}
+                      {row.isHighestPutOi && (
+                        <span className="rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-1 py-0.2 text-[8px] font-bold">
+                          MAX OI
+                        </span>
+                      )}
+                    </div>
+                  </td>
+
+                  {/* Actions */}
+                  <td className="py-2 px-2 text-right">
+                    <div className="inline-flex gap-1">
+                      <button
+                        onClick={() => onSelectStrike(row.strike, "CE", row.callLtp)}
+                        className="rounded bg-emerald-500/10 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-400 hover:bg-emerald-500/20 transition"
+                        title="Select Call Strike"
+                      >
+                        CE
+                      </button>
+                      <button
+                        onClick={() => onSelectStrike(row.strike, "PE", row.putLtp)}
+                        className="rounded bg-rose-500/10 border border-rose-500/30 px-1.5 py-0.5 text-[10px] font-bold text-rose-400 hover:bg-rose-500/20 transition"
+                        title="Select Put Strike"
+                      >
+                        PE
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
