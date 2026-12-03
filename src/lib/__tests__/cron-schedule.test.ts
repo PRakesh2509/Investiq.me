@@ -20,7 +20,11 @@ test("cron expressions in wrangler.jsonc match CRON_JOBS", () => {
   assert.deepEqual([...readWranglerCrons()].sort(), [...cronExpressions()].sort());
 });
 
-test("every cron expression is unique and maps to at least one existing hook path", () => {
+test("every cron expression is unique, within Workers Free 5-trigger limit, and maps to existing hooks", () => {
+  assert.ok(
+    CRON_JOBS.length <= 5,
+    `Cloudflare Workers Free allows <= 5 cron triggers (got ${CRON_JOBS.length})`,
+  );
   assert.equal(new Set(cronExpressions()).size, CRON_JOBS.length);
   for (const job of CRON_JOBS) {
     assert.ok(job.hooks.length > 0);
@@ -29,7 +33,7 @@ test("every cron expression is unique and maps to at least one existing hook pat
 });
 
 test("runCronHooks POSTs each hook with the secret header and survives failures", async () => {
-  const cron = "15 6 * * 1-5";
+  const cron = "30 3 * * 1-5";
   const seen: Array<{ url: string; method: string; secret: string | null }> = [];
   const results = await runCronHooks(cron, {
     secret: "s3cret",
@@ -56,7 +60,7 @@ test("runCronHooks POSTs each hook with the secret header and survives failures"
   );
 
   // Failure handling verification
-  const failedResults = await runCronHooks("0 4 * * 1", {
+  const failedResults = await runCronHooks("*/15 3-11 * * 1-5", {
     secret: "s3cret",
     urlFor: (path) => `https://example.test${path}`,
     log: { error() {}, warn() {}, info() {} },
@@ -64,10 +68,7 @@ test("runCronHooks POSTs each hook with the secret header and survives failures"
       throw new Error("hook network error");
     },
   });
-  assert.deepEqual(
-    failedResults.map((r) => r.ok),
-    [false],
-  );
+  assert.ok(failedResults.length >= 1 && failedResults.every((r) => !r.ok));
 });
 
 test("runCronHooks ignores unknown cron expressions", async () => {

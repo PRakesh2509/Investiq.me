@@ -60,6 +60,7 @@ export const Route = defineApiRoute("/api/public/hooks/rsi-alert")({
 
           const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
           const day = istNow.getUTCDay(); // 0 = Sun, 1 = Mon ...
+          const istMins = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
           const dateStr = istNow.toISOString().slice(0, 10);
 
           if (!force && (day === 0 || day === 6)) {
@@ -68,6 +69,15 @@ export const Route = defineApiRoute("/api/public/hooks/rsi-alert")({
               skipped: 1,
               errors: [],
               reason: "RSI alert runs on Mon-Fri only",
+            });
+          }
+
+          if (!force && (istMins < 11 * 60 + 35 || istMins > 11 * 60 + 55)) {
+            return hookResponse({
+              sent: 0,
+              skipped: 1,
+              errors: [],
+              reason: "Outside 11:45 AM IST RSI window",
             });
           }
 

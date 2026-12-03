@@ -38,9 +38,10 @@ function getIstTime() {
   if (target.getUTCDay() !== 4) {
     target.setUTCMonth(0, 1 + ((4 - target.getUTCDay() + 7) % 7));
   }
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
   const weekNumber = 1 + Math.ceil((firstThursday - target.valueOf()) / 604800000);
   const weekKey = `${d.getUTCFullYear()}-W${String(weekNumber).padStart(2, "0")}`;
-  return { day, weekKey };
+  return { day, mins, weekKey };
 }
 
 function fmtPct(v?: number): string {
@@ -156,10 +157,10 @@ export const Route = defineApiRoute("/api/public/hooks/funds-alert")({
             force?: boolean;
           }>(request);
           const force = !!body?.force;
-          const { day, weekKey } = getIstTime();
+          const { day, mins, weekKey } = getIstTime();
 
-          // Mutual Fund digest runs on Mondays 9:30 AM IST only (unless force=true for manual testing)
-          if (!force && day !== 1) {
+          // Mutual Fund digest runs on Mondays 9:30 AM IST only (skip afternoon 1:30 PM IST cron slot)
+          if (!force && (day !== 1 || mins >= 12 * 60)) {
             return hookResponse({
               sent: 0,
               skipped: 1,

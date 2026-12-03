@@ -28,39 +28,10 @@ export const CRON_JOBS: readonly CronJob[] = [
     hooks: [`${HOOK_BASE}/premarket-alert`],
   },
   {
-    cron: "0 4 * * 1",
-    description: "Mutual Fund digest - weekly, Monday 09:30 IST only",
-    hooks: [`${HOOK_BASE}/funds-alert`],
-  },
-  {
-    cron: "0 4 * * 1-5",
-    description: "IPO alerts (morning check) - 09:30 IST, Mon-Fri",
-    hooks: [`${HOOK_BASE}/ipo-alert`],
-  },
-  {
-    cron: "15 6 * * 1-5",
-    description: "Daily RSI alerts - 11:45 IST, Mon-Fri",
-    hooks: [`${HOOK_BASE}/rsi-alert`],
-  },
-  {
-    cron: "0 8 * * 1-5",
-    description: "IPO alerts (afternoon check) - 13:30 IST, Mon-Fri",
-    hooks: [`${HOOK_BASE}/ipo-alert`],
-  },
-  {
-    cron: "45 10 * * 1-5",
-    description: "Post-market summary - 16:15 IST, Mon-Fri",
-    hooks: [`${HOOK_BASE}/postmarket-alert`],
-  },
-  {
-    cron: "0 11 * * 1-5",
-    description: "Post-market sectors - 16:30 IST, Mon-Fri",
-    hooks: [`${HOOK_BASE}/postmarket-alert`],
-  },
-  {
-    cron: "15 11 * * 1-5",
-    description: "Post-market trending - 16:45 IST, Mon-Fri",
-    hooks: [`${HOOK_BASE}/postmarket-alert`],
+    // 09:30 IST & 13:30 IST Mon-Fri: ipo-alert checks new IPOs twice daily; funds-alert runs Mon 09:30 IST only.
+    cron: "0 4,8 * * 1-5",
+    description: "IPO alerts (09:30 & 13:30 IST) + Mutual Fund Monday digest (09:30 IST)",
+    hooks: [`${HOOK_BASE}/funds-alert`, `${HOOK_BASE}/ipo-alert`],
   },
   {
     // 03:00-10:50 UTC = 08:30-16:20 IST (covers NSE 09:15-15:30; hook skips outside hours)
@@ -69,15 +40,22 @@ export const CRON_JOBS: readonly CronJob[] = [
     hooks: [`${HOOK_BASE}/news-alert`],
   },
   {
-    // The hook itself returns {skipped:true} outside 09:15-15:30 IST.
-    cron: "*/15 3-10 * * 1-5",
-    description: "F&O sniper trade alerts - every 15 min during market hours, Mon-Fri",
-    hooks: [`${HOOK_BASE}/ai-trade-alert`],
+    // 03:00-11:45 UTC = 08:30-17:15 IST: dispatches F&O sniper (09:15-15:30), RSI (11:45), and post-market (16:15/16:30/16:45).
+    // Each hook self-gates to its exact IST window and skips immediately outside it.
+    cron: "*/15 3-11 * * 1-5",
+    description:
+      "NSE session dispatcher: F&O sniper, Daily RSI (11:45 IST), Post-market (16:15-16:45 IST)",
+    hooks: [
+      `${HOOK_BASE}/ai-trade-alert`,
+      `${HOOK_BASE}/rsi-alert`,
+      `${HOOK_BASE}/postmarket-alert`,
+    ],
   },
   {
     // The hook itself returns {skipped:true} outside 09:30-16:00 ET (US cash session).
     cron: "*/15 13-20 * * 1-5",
-    description: "US market TradingView best-trades alert - every 15 min during US session, Mon-Fri",
+    description:
+      "US market TradingView best-trades alert - every 15 min during US session, Mon-Fri",
     hooks: [`${HOOK_BASE}/us-market-alert`],
   },
 ];

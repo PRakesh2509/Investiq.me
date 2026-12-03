@@ -137,10 +137,15 @@ export const Route = defineApiRoute("/api/public/hooks/postmarket-alert")({
 
           const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
           const day = istNow.getUTCDay(); // 0 = Sun, 1 = Mon ...
+          const istMins = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
           const dateStr = istNow.toISOString().slice(0, 10);
 
           const url = new URL(request.url);
-          const body = await readJsonBody<{ section?: Section; chatIds?: string[]; force?: boolean }>(request);
+          const body = await readJsonBody<{
+            section?: Section;
+            chatIds?: string[];
+            force?: boolean;
+          }>(request);
           const force = !!body?.force;
 
           if (!force && (day === 0 || day === 6)) {
@@ -149,6 +154,15 @@ export const Route = defineApiRoute("/api/public/hooks/postmarket-alert")({
               skipped: 1,
               errors: [],
               reason: "Post-market alert runs on Mon-Fri only",
+            });
+          }
+
+          if (!force && (istMins < 16 * 60 + 10 || istMins > 16 * 60 + 55)) {
+            return hookResponse({
+              sent: 0,
+              skipped: 1,
+              errors: [],
+              reason: "Outside post-market 16:15-16:45 IST window",
             });
           }
 
