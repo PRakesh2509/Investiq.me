@@ -131,7 +131,7 @@ export const connectDhanAccount = createServerFn({ method: "POST" })
     } else {
       clearDhanAuthFailure();
     }
-    await Promise.all([
+    const [dbSave] = await Promise.all([
       saveDhanCredentialsToDb(effective),
       saved ? writeDhanEnvFile(effective) : Promise.resolve(false),
     ]);
@@ -140,6 +140,8 @@ export const connectDhanAccount = createServerFn({ method: "POST" })
       dataApiOk: Boolean(test.dataApiOk),
       planRestricted: Boolean(test.planRestricted),
       statusCode: test.planRestricted ? ("DATA_PLAN_REQUIRED" as const) : ("CONNECTED" as const),
+      savedToDb: dbSave.ok,
+      dbNote: dbSave.ok ? undefined : dbSave.reason,
       message: test.planRestricted
         ? "Trading token saved! DhanHQ Free Plan active — subscribe to Data APIs Plan on web.dhan.co for live NSE quotes & charts."
         : "DhanHQ account connected and synced! Direct live feed is now active.",

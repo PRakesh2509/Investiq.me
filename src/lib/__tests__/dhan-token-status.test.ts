@@ -138,4 +138,37 @@ describe("Dhan Credentials Persistence & Status State Machine", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("treats live marketfeed success as CONNECTED even if /v2/fundlimit returns 401/403 (data-scoped token)", async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const jwt = makeJwt({ clientId: "5544332211", exp });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/v2/fundlimit")) {
+        return new Response(JSON.stringify({ errorMessage: "Scope denied" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          status: "success",
+          data: { NSE_EQ: { "2885": { last_price: 1325.5 } } },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await testDhanConnection({ clientId: "", accessToken: jwt });
+      assert.equal(res.ok, true);
+      assert.equal(res.dataApiOk, true);
+      assert.equal(res.statusCode, "CONNECTED");
+      assert.equal(res.effectiveClientId, "5544332211");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

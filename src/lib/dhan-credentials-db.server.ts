@@ -112,7 +112,12 @@ export async function saveDhanCredentialsToDb(
       { onConflict: "provider" },
     );
     if (error) {
-      return { ok: false, reason: error.message };
+      const msg = error.message || "DB write failed";
+      const friendly =
+        error.code === "PGRST205" || /broker_credentials/i.test(msg)
+          ? "Supabase table public.broker_credentials does not exist yet — run supabase/migrations/20261202120000_broker_credentials.sql in Supabase SQL Editor."
+          : msg;
+      return { ok: false, reason: friendly };
     }
     cachedDbState = {
       result: { state: "active", creds: { ...creds } },
@@ -143,7 +148,12 @@ export async function clearDhanCredentialsInDb(): Promise<{ ok: boolean; reason?
       { onConflict: "provider" },
     );
     if (error) {
-      return { ok: false, reason: error.message };
+      const msg = error.message || "DB write failed";
+      const friendly =
+        error.code === "PGRST205" || /broker_credentials/i.test(msg)
+          ? "Supabase table public.broker_credentials does not exist yet — run supabase/migrations/20261202120000_broker_credentials.sql in Supabase SQL Editor."
+          : msg;
+      return { ok: false, reason: friendly };
     }
     cachedDbState = { result: { state: "disconnected" }, loadedAt: Date.now() };
     return { ok: true };

@@ -81,15 +81,20 @@ export function extractDhanJwtClaims(token: string): {
     const rawJson =
       typeof Buffer !== "undefined" ? Buffer.from(b64, "base64").toString("utf8") : atob(b64);
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    const rawCid =
+      typeof parsed.dhanClientId === "string"
+        ? parsed.dhanClientId.trim()
+        : typeof parsed.clientId === "string"
+          ? parsed.clientId.trim()
+          : typeof parsed.client_id === "string"
+            ? parsed.client_id.trim()
+            : typeof parsed.sub === "string" && /^\d{6,}$/.test(parsed.sub.trim())
+              ? parsed.sub.trim()
+              : undefined;
     return {
       exp: typeof parsed.exp === "number" ? parsed.exp : undefined,
       iat: typeof parsed.iat === "number" ? parsed.iat : undefined,
-      dhanClientId:
-        typeof parsed.dhanClientId === "string"
-          ? parsed.dhanClientId.trim()
-          : typeof parsed.sub === "string" && /^\d{6,}$/.test(parsed.sub.trim())
-            ? parsed.sub.trim()
-            : undefined,
+      dhanClientId: rawCid || undefined,
     };
   } catch {
     return null;
@@ -264,6 +269,29 @@ export function getDhanAuthFailure(): string | null {
   return dhanAuthFailureReason;
 }
 
+function extractDhanErrorReason(json: unknown, status: number): string {
+  const obj = typeof json === "object" && json !== null ? (json as Record<string, unknown>) : {};
+  const remarks = obj.remarks;
+  const nestedRemark =
+    typeof remarks === "object" && remarks !== null
+      ? ((remarks as Record<string, unknown>).error_message ??
+          (remarks as Record<string, unknown>).message ??
+          (remarks as Record<string, unknown>).error_code)
+      : typeof remarks === "string"
+        ? remarks
+        : undefined;
+  const msg =
+    obj.errorMessage ||
+    obj.internalErrorMessage ||
+    nestedRemark ||
+    obj.message ||
+    obj.error ||
+    (status === 401
+      ? "Client ID or user generated access token is invalid or expired"
+      : `DhanHQ returned HTTP status ${status}`);
+  return String(msg).trim();
+}
+
 export async function sendTelegramTokenExpiredWarning(reason?: string) {
   const isPlanRestriction = isDhanDataPlanError(reason);
   const now = Date.now();
@@ -281,6 +309,22 @@ export async function sendTelegramTokenExpiredWarning(reason?: string) {
     const { getBotToken, resolveChatIds, sendMessage } = await import("./telegram.server.ts");
     const botToken = getBotToken();
     if (!botToken) return;
+
+    // Cross-isolate dedupe (Cloudflare Workers resets module memory per isolate)
+    const istDateObj = new Date(now + 5.5 * 3600 * 1000);
+    const istDate = istDateObj.toISOString().slice(0, 10);
+    const block4h = Math.floor(istDateObj.getUTCHours() / 4);
+    const dedupeKey = isPlanRestriction
+      ? `DHAN_WARN_PLAN|${istDate}`
+      : `DHAN_WARN_AUTH|${istDate}_B${block4h}`;
+    const { claimOnce, releaseClaim } = await import("./hook-dedupe.server.ts");
+    const claim = await claimOnce(
+      "ai_trade_sent",
+      { trade_key: dedupeKey, sent_date: istDate },
+      `${dedupeKey}|${istDate}`,
+    );
+    if (claim === "duplicate") return;
+
     const chatIds = resolveChatIds();
     const message = isPlanRestriction
       ? `ℹ️ <b>InvestIQ DhanHQ Account Notice: Free Plan Active</b>\n\n` +
@@ -291,51 +335,81 @@ export async function sendTelegramTokenExpiredWarning(reason?: string) {
         `DhanHQ rejected market feed authentication: <i>${reason || "Client ID or user generated access token is invalid or expired."}</i>\n\n` +
         `Daily token renewal is required (every 24 hours). Please log into Dhan Web, generate a fresh token, and update it in InvestIQ Admin Settings / Dhan Connect to resume live market feeds.`;
 
+    let delivered = 0;
     for (const cid of chatIds) {
-      await sendMessage(botToken, cid, message);
+      const ok = await sendMessage(botToken, cid, message);
+      if (ok) delivered++;
+    }
+    if (delivered === 0) {
+      await releaseClaim(
+        "ai_trade_sent",
+        { trade_key: dedupeKey, sent_date: istDate },
+        `${dedupeKey}|${istDate}`,
+      );
     }
   } catch {
     // ignore
   }
 }
 
-/** Read-only POST (market-feed / charts / option chain): safe to retry. */
-async function dhanPost(path: string, creds: DhanCredentials, body: unknown, timeoutMs = 6000) {
-  const res = await fetchJsonWithRetry(
-    `${DHAN_BASE}${path}`,
-    { method: "POST", headers: authHeaders(creds), body: JSON.stringify(body) },
-    { timeoutMs, retries: 2, idempotent: true },
-  );
-  if (res.status === 401 || (res.json as Record<string, unknown>)?.errorCode === "DH-901") {
-    markDhanAuthFailure(
-      String(
-        (res.json as Record<string, unknown>)?.errorMessage ||
-          "Dhan access token expired or invalid",
-      ),
-    );
+function isDhanUnauthorized(res: { status: number; json: unknown }): boolean {
+  return res.status === 401 || (res.json as Record<string, unknown> | null)?.errorCode === "DH-901";
+}
+
+async function dhanFetchWithRefresh(
+  path: string,
+  creds: DhanCredentials,
+  buildInit: (activeCreds: DhanCredentials) => RequestInit,
+  retryOpts: { timeoutMs: number; retries: number; idempotent?: boolean },
+) {
+  let res = await fetchJsonWithRetry(`${DHAN_BASE}${path}`, buildInit(creds), retryOpts);
+  if (isDhanUnauthorized(res)) {
+    let reason = extractDhanErrorReason(res.json, res.status);
+    // If another Worker isolate saved a newer token in Supabase DB, refresh and retry once before alerting.
+    if (!isDhanDataPlanError(reason)) {
+      try {
+        const { invalidateDbCredentialCache } = await import("./dhan-credentials-db.server.ts");
+        invalidateDbCredentialCache();
+        const freshCreds = await ensureDhanCredentialsLoaded(true);
+        if (
+          freshCreds &&
+          (freshCreds.accessToken !== creds.accessToken || freshCreds.clientId !== creds.clientId)
+        ) {
+          res = await fetchJsonWithRetry(`${DHAN_BASE}${path}`, buildInit(freshCreds), retryOpts);
+          if (!isDhanUnauthorized(res)) {
+            if (res.ok) clearDhanAuthFailure();
+            return res;
+          }
+          reason = extractDhanErrorReason(res.json, res.status);
+        }
+      } catch {
+        // DB unavailable; proceed with observed error reason
+      }
+    }
+    markDhanAuthFailure(reason);
   } else if (res.ok) {
     clearDhanAuthFailure();
   }
   return res;
 }
 
+/** Read-only POST (market-feed / charts / option chain): safe to retry. */
+async function dhanPost(path: string, creds: DhanCredentials, body: unknown, timeoutMs = 6000) {
+  return dhanFetchWithRefresh(
+    path,
+    creds,
+    (active) => ({ method: "POST", headers: authHeaders(active), body: JSON.stringify(body) }),
+    { timeoutMs, retries: 2, idempotent: true },
+  );
+}
+
 async function dhanGet(path: string, creds: DhanCredentials, timeoutMs = 6000) {
-  const res = await fetchJsonWithRetry(
-    `${DHAN_BASE}${path}`,
-    { method: "GET", headers: authHeaders(creds) },
+  return dhanFetchWithRefresh(
+    path,
+    creds,
+    (active) => ({ method: "GET", headers: authHeaders(active) }),
     { timeoutMs, retries: 2 },
   );
-  if (res.status === 401 || (res.json as Record<string, unknown>)?.errorCode === "DH-901") {
-    markDhanAuthFailure(
-      String(
-        (res.json as Record<string, unknown>)?.errorMessage ||
-          "Dhan access token expired or invalid",
-      ),
-    );
-  } else if (res.ok) {
-    clearDhanAuthFailure();
-  }
-  return res;
 }
 
 const quoteCache = new TtlCache<DhanQuoteRow[]>(100);
@@ -384,25 +458,25 @@ export async function testDhanConnection(creds: DhanCredentials): Promise<{
       ),
     ]);
 
-    const dataApiOk = ltpRes.ok && parseDhanMarketFeed(ltpRes.json).length > 0;
-    if (fundRes.ok && dataApiOk) {
+    const ltpStatus = (ltpRes.json as Record<string, unknown> | undefined)?.status;
+    const dataApiOk = ltpRes.ok && (parseDhanMarketFeed(ltpRes.json).length > 0 || ltpStatus === "success");
+    if (dataApiOk) {
       return {
         ok: true,
         status: 200,
-        tradingOk: true,
+        tradingOk: fundRes.ok,
         dataApiOk: true,
         planRestricted: false,
         statusCode: "CONNECTED",
         effectiveClientId: cleanClientId,
-        message: "DhanHQ Trading & Live Market Data APIs authenticated successfully",
+        message: fundRes.ok
+          ? "DhanHQ Trading & Live Market Data APIs authenticated successfully"
+          : "DhanHQ Live Market Data API authenticated successfully",
       };
     }
 
     if (fundRes.ok && !dataApiOk) {
-      const ltpErr = (ltpRes.json || {}) as Record<string, unknown>;
-      const reason = String(
-        ltpErr.errorMessage || ltpErr.remarks || ltpErr.message || `HTTP ${ltpRes.status}`,
-      );
+      const reason = extractDhanErrorReason(ltpRes.json, ltpRes.status);
       const planRestricted = isDhanDataPlanError(reason);
       return {
         ok: planRestricted,
@@ -419,16 +493,8 @@ export async function testDhanConnection(creds: DhanCredentials): Promise<{
     }
 
     const errStatus = fundRes.status !== 200 ? fundRes.status : ltpRes.status;
-    const errPayload = (fundRes.json || ltpRes.json) as Record<string, unknown> | undefined;
-    const remarks = String(
-      errPayload?.errorMessage ||
-        errPayload?.remarks ||
-        errPayload?.message ||
-        errPayload?.error ||
-        (errStatus === 401
-          ? "Invalid credentials or expired token (Dhan tokens expire every 24 hours)"
-          : `DhanHQ returned HTTP status ${errStatus}`),
-    );
+    const errPayload = fundRes.status !== 200 ? fundRes.json : ltpRes.json;
+    const remarks = extractDhanErrorReason(errPayload, errStatus);
     const planRestricted = isDhanDataPlanError(remarks);
 
     return {
@@ -618,10 +684,14 @@ export async function getDhanChartCandles(
   const target = getDhanInstrument(symbol);
   if (!target) return null;
 
-  const isIntraday = range === "1d" || range === "5d" || range === "1w";
+  const isIntraday =
+    range === "1d" ||
+    range === "5d" ||
+    range === "1w" ||
+    (typeof intervalMinutes === "number" && intervalMinutes < 1440);
   const endpoint = isIntraday ? "/v2/charts/intraday" : "/v2/charts/historical";
 
-  const daysBack =
+  const rawDaysBack =
     range === "1d"
       ? 5
       : range === "5d" || range === "1w"
@@ -635,6 +705,7 @@ export async function getDhanChartCandles(
               : range === "1y"
                 ? 365
                 : 730;
+  const daysBack = isIntraday ? Math.min(rawDaysBack, 89) : rawDaysBack;
 
   let intervalStr = "5";
   if (isIntraday) {

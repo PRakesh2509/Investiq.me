@@ -29,11 +29,11 @@ interface DhanStatusState {
   lastTestedAt: string | null;
   errorMessage: string | null;
   statusCode?:
-  | "NOT_CONNECTED"
-  | "CONNECTED"
-  | "TOKEN_EXPIRED"
-  | "AUTH_REJECTED"
-  | "DATA_PLAN_REQUIRED";
+    | "NOT_CONNECTED"
+    | "CONNECTED"
+    | "TOKEN_EXPIRED"
+    | "AUTH_REJECTED"
+    | "DATA_PLAN_REQUIRED";
   validUntil?: string | null;
   hoursRemaining?: number;
 }
@@ -46,6 +46,7 @@ export function DhanApiKeyCard() {
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [dbSyncWarning, setDbSyncWarning] = useState<string | null>(null);
 
   const [status, setStatus] = useState<DhanStatusState>({
     loading: true,
@@ -159,9 +160,7 @@ export function DhanApiKeyCard() {
           errorMessage:
             data.message || "Trading token is valid, but live feeds require Dhan Data APIs Plan.",
         }));
-        toast.warning(
-          data.message || "Trading auth passed, but DhanHQ requires a Data APIs Plan.",
-        );
+        toast.warning(data.message || "Trading auth passed, but DhanHQ requires a Data APIs Plan.");
       } else {
         setStatus((prev) => ({
           ...prev,
@@ -212,22 +211,35 @@ export function DhanApiKeyCard() {
           verified: Boolean(data.verified && !isPlan),
           hasToken: true,
           clientId: effClientId,
-          feedSource: data.feedSource || (isPlan ? "DhanHQ Free Plan (Data APIs Required)" : "DhanHQ Live Direct Feed v2"),
+          feedSource:
+            data.feedSource ||
+            (isPlan ? "DhanHQ Free Plan (Data APIs Required)" : "DhanHQ Live Direct Feed v2"),
           statusCode: ts?.statusCode || (isPlan ? "DATA_PLAN_REQUIRED" : "CONNECTED"),
           validUntil: ts?.validUntil ?? null,
           hoursRemaining: ts?.hoursRemaining ?? 0,
           latencyMs: data.latencyMs ?? null,
           lastTestedAt: new Date().toLocaleTimeString(),
           errorMessage: isPlan
-            ? data.message || `DhanHQ Trading auth passed, but Live NSE Market Data requires Dhan's Data APIs Plan.`
+            ? data.message ||
+              `DhanHQ Trading auth passed, but Live NSE Market Data requires Dhan's Data APIs Plan.`
             : null,
         }));
-        if (isPlan) {
-          toast.warning(data.message || "Trading token saved (Free Plan — Data APIs Plan needed for live quotes).");
-        } else if (data.savedToDb === false && data.dbNote) {
-          toast.warning(`Token active in memory; DB sync note: ${data.dbNote}`);
+        if (data.savedToDb === false) {
+          const note =
+            data.dbNote ||
+            "SUPABASE_SERVICE_ROLE_KEY or public.broker_credentials table missing — Cloudflare Worker isolates & cron alerts cannot share runtime tokens.";
+          setDbSyncWarning(note);
+          toast.warning(`Token active in memory only: ${note}`);
         } else {
-          toast.success(data.message || "DhanHQ access token verified and activated!");
+          setDbSyncWarning(null);
+          if (isPlan) {
+            toast.warning(
+              data.message ||
+                "Trading token saved (Free Plan — Data APIs Plan needed for live quotes).",
+            );
+          } else {
+            toast.success(data.message || "DhanHQ access token verified and activated!");
+          }
         }
       } else {
         setStatus((prev) => ({
@@ -257,6 +269,7 @@ export function DhanApiKeyCard() {
       const data = await res.json();
       if (data.ok) {
         setAccessToken("");
+        setDbSyncWarning(null);
         updateSettings({ dhanAccessToken: "" });
         setStatus((prev) => ({
           ...prev,
@@ -293,16 +306,18 @@ export function DhanApiKeyCard() {
           <span className="inline-flex items-center gap-1.5 text-xs font-medium">
             <span className="relative flex h-2 w-2">
               <span
-                className={`absolute inline-flex h-full w-full animate-ping rounded-full ${isLive
+                className={`absolute inline-flex h-full w-full animate-ping rounded-full ${
+                  isLive
                     ? "bg-amber-400 opacity-75"
                     : isError
                       ? "bg-rose-500 opacity-75"
                       : "bg-muted-foreground opacity-30"
-                  }`}
+                }`}
               />
               <span
-                className={`relative inline-flex h-2 w-2 rounded-full ${isLive ? "bg-amber-500" : isError ? "bg-rose-500" : "bg-muted-foreground"
-                  }`}
+                className={`relative inline-flex h-2 w-2 rounded-full ${
+                  isLive ? "bg-amber-500" : isError ? "bg-rose-500" : "bg-muted-foreground"
+                }`}
               />
             </span>
             <span
@@ -484,13 +499,44 @@ export function DhanApiKeyCard() {
         </div>
       </div>
 
-      {/* Error Alert Banner when Token Fails */}
-      {status.errorMessage && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-300 flex items-start gap-2.5">
-          <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+      {/* DB Persistence Warning when Supabase broker_credentials sync failed */}
+      {dbSyncWarning && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3.5 text-xs text-amber-200 flex items-start gap-2.5">
+          <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <p className="font-semibold text-rose-200">DhanHQ Authentication Error</p>
-            <p className="text-rose-300/90 leading-relaxed">{status.errorMessage}</p>
+            <p className="font-semibold text-amber-100">
+              Cross-Worker Persistence Incomplete (Memory Only)
+            </p>
+            <p className="leading-relaxed">{dbSyncWarning}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Error / Plan Alert Banner */}
+      {status.errorMessage && (
+        <div
+          className={`rounded-xl border p-3.5 text-xs flex items-start gap-2.5 ${
+            status.statusCode === "DATA_PLAN_REQUIRED"
+              ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+          }`}
+        >
+          <AlertCircle
+            className={`h-4 w-4 shrink-0 mt-0.5 ${
+              status.statusCode === "DATA_PLAN_REQUIRED" ? "text-amber-400" : "text-rose-400"
+            }`}
+          />
+          <div className="space-y-1">
+            <p
+              className={`font-semibold ${
+                status.statusCode === "DATA_PLAN_REQUIRED" ? "text-amber-100" : "text-rose-200"
+              }`}
+            >
+              {status.statusCode === "DATA_PLAN_REQUIRED"
+                ? "DhanHQ Free Plan — Data APIs Plan Required"
+                : "DhanHQ Authentication Error"}
+            </p>
+            <p className="opacity-90 leading-relaxed">{status.errorMessage}</p>
             <p className="text-[11px] text-muted-foreground pt-0.5">
               Tip: DhanHQ access tokens expire every 24 hours. Log in to{" "}
               <a
@@ -501,7 +547,7 @@ export function DhanApiKeyCard() {
               >
                 Dhan Web &gt; My Profile &gt; DhanHQ APIs
               </a>{" "}
-              to generate a fresh daily token.
+              to generate a fresh daily token or manage your Data APIs Plan.
             </p>
           </div>
         </div>

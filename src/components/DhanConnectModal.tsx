@@ -36,6 +36,7 @@ export function DhanConnectModal({
   const [clientId, setClientId] = useState("");
   const [accessToken, setAccessToken] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [dbSyncWarning, setDbSyncWarning] = useState<string | null>(null);
 
   const refreshStatus = async () => {
     try {
@@ -91,14 +92,25 @@ export function DhanConnectModal({
       });
 
       if (res.ok) {
-        if ((res as { planRestricted?: boolean }).planRestricted) {
+        const meta = res as { planRestricted?: boolean; savedToDb?: boolean; dbNote?: string };
+        if (meta.planRestricted) {
           toast.warning(res.message);
         } else {
           toast.success(res.message);
         }
+        if (meta.savedToDb === false) {
+          setDbSyncWarning(
+            meta.dbNote ||
+              "Token saved in this server isolate only; configure SUPABASE_SERVICE_ROLE_KEY & broker_credentials table so all routes/crons receive updates.",
+          );
+        } else {
+          setDbSyncWarning(null);
+        }
         await refreshStatus();
         setAccessToken("");
-        setTimeout(() => onClose(), 900);
+        if (meta.savedToDb !== false) {
+          setTimeout(() => onClose(), 900);
+        }
       } else {
         setErrorMsg(res.message);
         toast.error(res.message);
@@ -260,6 +272,13 @@ export function DhanConnectModal({
             {errorMsg && (
               <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
                 {errorMsg}
+              </div>
+            )}
+
+            {dbSyncWarning && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-xs text-amber-200">
+                <p className="font-semibold">Multi-isolate DB sync inactive</p>
+                <p className="mt-0.5 leading-relaxed">{dbSyncWarning}</p>
               </div>
             )}
 
