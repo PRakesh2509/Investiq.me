@@ -3,11 +3,12 @@ import { z } from "zod";
 import {
   getDhanCredentials,
   ensureDhanCredentialsLoaded,
-  extractDhanJwtClaims,
+  resolveDhanClientId,
   testDhanConnection,
   persistDhanCredentials,
   setDhanRuntimeCredentials,
   clearDhanAuthFailure,
+  setDhanAuthFailureSilent,
   getDhanEnrichedHoldings,
   getDhanPositions,
   getDhanFundLimits,
@@ -94,7 +95,7 @@ export const connectDhanAccount = createServerFn({ method: "POST" })
   .validator((d) =>
     z
       .object({
-        clientId: z.string().trim().min(1, "Client ID is required").max(64),
+        clientId: z.string().trim().max(64).optional().default(""),
         accessToken: z.string().trim().min(1, "Access Token is required").max(4096),
       })
       .parse(d),
@@ -107,10 +108,8 @@ export const connectDhanAccount = createServerFn({ method: "POST" })
       };
     }
 
-    const claims = extractDhanJwtClaims(data.accessToken);
-    const rawCid = data.clientId.trim();
     const creds = {
-      clientId: rawCid === "1114340693" && claims?.dhanClientId ? claims.dhanClientId : rawCid,
+      clientId: resolveDhanClientId(data.clientId, data.accessToken),
       accessToken: data.accessToken.trim(),
     };
 
@@ -124,15 +123,26 @@ export const connectDhanAccount = createServerFn({ method: "POST" })
       accessToken: creds.accessToken,
     };
 
-    clearDhanAuthFailure();
     const saved = persistDhanCredentials(effective);
+    if (test.planRestricted) {
+      setDhanAuthFailureSilent(
+        test.message || "This API requires a Data APIs Plan. Current plan: Free Plan",
+      );
+    } else {
+      clearDhanAuthFailure();
+    }
     await Promise.all([
       saveDhanCredentialsToDb(effective),
       saved ? writeDhanEnvFile(effective) : Promise.resolve(false),
     ]);
     return {
       ok: true,
-      message: "DhanHQ account connected and synced! Direct live feed is now active.",
+      dataApiOk: Boolean(test.dataApiOk),
+      planRestricted: Boolean(test.planRestricted),
+      statusCode: test.planRestricted ? ("DATA_PLAN_REQUIRED" as const) : ("CONNECTED" as const),
+      message: test.planRestricted
+        ? "Trading token saved! DhanHQ Free Plan active — subscribe to Data APIs Plan on web.dhan.co for live NSE quotes & charts."
+        : "DhanHQ account connected and synced! Direct live feed is now active.",
       savedToEnv: saved,
     };
   });

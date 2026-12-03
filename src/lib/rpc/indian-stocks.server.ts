@@ -1,6 +1,7 @@
 import { createServerFn } from "../server-fn.server.ts";
 import { z } from "zod";
-import { getDhanChartCandles } from "../dhan.server.ts";
+import { ensureDhanCredentialsLoaded, getDhanChartCandles } from "../dhan.server.ts";
+import { getDhanTokenStatus } from "../dhan-instrument-master.server.ts";
 import { fetchDhanQuotes } from "../dhan-quotes.server.ts";
 import { NIFTY_UNIVERSE, NiftyStock } from "../nifty-universe";
 import {
@@ -13,6 +14,54 @@ import {
   parseSymbolList,
   type FreshnessStatus,
 } from "../provider-utils.ts";
+
+async function describeStockDhanFailure(subject: string) {
+  await ensureDhanCredentialsLoaded();
+  const ts = getDhanTokenStatus();
+  if (ts.statusCode === "NOT_CONNECTED") {
+    return {
+      statusCode: ts.statusCode,
+      authError: ts.authError,
+      validUntil: ts.validUntil,
+      feedSource: "DhanHQ API Not Connected",
+      error: `DhanHQ API is not connected. Click "Connect Dhan / Update Token" to add your Client ID & 24-hr Access Token.`,
+    };
+  }
+  if (ts.statusCode === "TOKEN_EXPIRED") {
+    return {
+      statusCode: ts.statusCode,
+      authError: ts.authError,
+      validUntil: ts.validUntil,
+      feedSource: "DhanHQ Token Expired",
+      error: `DhanHQ Access Token expired (${ts.validUntil ?? "24h expiry"}). Generate a fresh token on web.dhan.co and click "Connect Dhan / Update Token".`,
+    };
+  }
+  if (ts.statusCode === "DATA_PLAN_REQUIRED") {
+    return {
+      statusCode: ts.statusCode,
+      authError: ts.authError,
+      validUntil: ts.validUntil,
+      feedSource: "DhanHQ Free Plan (Data APIs Required)",
+      error: `Your DhanHQ trading token is valid, but live ${subject} require Dhan's Data APIs Plan (${ts.authError ?? "Current plan: Free Plan"}). Subscribe under web.dhan.co -> Profile -> Trading & Data APIs.`,
+    };
+  }
+  if (ts.statusCode === "AUTH_REJECTED") {
+    return {
+      statusCode: ts.statusCode,
+      authError: ts.authError,
+      validUntil: ts.validUntil,
+      feedSource: "DhanHQ Auth Rejected",
+      error: `DhanHQ rejected authentication for ${subject}: ${ts.authError ?? "Verify your Client ID and Access Token."}`,
+    };
+  }
+  return {
+    statusCode: ts.statusCode,
+    authError: ts.authError,
+    validUntil: ts.validUntil,
+    feedSource: "DhanHQ Live Feed Unavailable",
+    error: `Live price data for ${subject} was not returned by DhanHQ right now. Retry or try the 1D interval.`,
+  };
+}
 
 export interface LiveStockQuote {
   symbol: string;
@@ -54,15 +103,20 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
     const targetUniverse: NiftyStock[] = isUniverse
       ? NIFTY_UNIVERSE
       : rawSymbols.map((s) => {
-        const clean = s.replace(/\.NS$/i, "").toUpperCase();
-        const match = NIFTY_UNIVERSE.find((u) => u.symbol === clean);
-        return match ?? { symbol: clean, name: clean, sector: "Other" };
-      });
+          const clean = s.replace(/\.NS$/i, "").toUpperCase();
+          const match = NIFTY_UNIVERSE.find((u) => u.symbol === clean);
+          return match ?? { symbol: clean, name: clean, sector: "Other" };
+        });
 
     const now = Date.now();
     const marketOpen = isMarketOpenAt(new Date(now), false);
     const ttlMs = marketOpen ? 10_000 : 60_000;
-    const cacheKey = isUniverse ? "__UNIVERSE__" : targetUniverse.map((s) => s.symbol).sort().join(",");
+    const cacheKey = isUniverse
+      ? "__UNIVERSE__"
+      : targetUniverse
+          .map((s) => s.symbol)
+          .sort()
+          .join(",");
 
     const hit = quoteCache.get(cacheKey, ttlMs);
     if (hit) {
@@ -71,7 +125,9 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
         quotes: hit.quotes,
         feedSource: hit.feedSource,
         isSimulated: false,
-        freshnessStatus: marketOpen ? ("LIVE" as FreshnessStatus) : ("MARKET_CLOSED" as FreshnessStatus),
+        freshnessStatus: marketOpen
+          ? ("LIVE" as FreshnessStatus)
+          : ("MARKET_CLOSED" as FreshnessStatus),
       };
     }
 
@@ -112,7 +168,9 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
           ok: true,
           ...payload,
           isSimulated: false,
-          freshnessStatus: marketOpen ? ("LIVE" as FreshnessStatus) : ("MARKET_CLOSED" as FreshnessStatus),
+          freshnessStatus: marketOpen
+            ? ("LIVE" as FreshnessStatus)
+            : ("MARKET_CLOSED" as FreshnessStatus),
         };
       }
     } catch {
@@ -126,15 +184,20 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
         quotes: stale.value.quotes,
         feedSource: "DhanHQ Marketfeed (Cached)",
         isSimulated: false,
-        freshnessStatus: marketOpen ? ("STALE" as FreshnessStatus) : ("MARKET_CLOSED" as FreshnessStatus),
+        freshnessStatus: marketOpen
+          ? ("STALE" as FreshnessStatus)
+          : ("MARKET_CLOSED" as FreshnessStatus),
       };
     }
 
+    const diag = await describeStockDhanFailure("stock quotes");
     return {
       ok: false,
       quotes: [],
-      feedSource: "DhanHQ",
-      error: "Not available from Dhan",
+      feedSource: diag.feedSource,
+      statusCode: diag.statusCode,
+      authError: diag.authError,
+      error: diag.error,
     };
   });
 
@@ -179,9 +242,16 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
       points: StockChartPoint[];
       meta?: StockChartMeta;
       feedSource: string;
+      statusCode?: string;
+      authError?: string | null;
+      error?: string;
       isSimulated?: boolean;
     }> => {
-      const cleanSym = data.symbol.replace(/\.NS$/i, "").replace(/\.BO$/i, "").replace(/^\^/, "").toUpperCase();
+      const cleanSym = data.symbol
+        .replace(/\.NS$/i, "")
+        .replace(/\.BO$/i, "")
+        .replace(/^\^/, "")
+        .toUpperCase();
 
       try {
         const intervalMins =
@@ -203,26 +273,26 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
             const d = new Date(c.t);
             const t = is1d
               ? d.toLocaleTimeString("en-IN", {
-                timeZone: "Asia/Kolkata",
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: true,
-              })
-              : is5d
-                ? d.toLocaleString("en-IN", {
                   timeZone: "Asia/Kolkata",
-                  day: "2-digit",
-                  month: "short",
                   hour: "2-digit",
                   minute: "2-digit",
                   hour12: true,
                 })
+              : is5d
+                ? d.toLocaleString("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    day: "2-digit",
+                    month: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: true,
+                  })
                 : d.toLocaleString("en-IN", {
-                  timeZone: "Asia/Kolkata",
-                  day: "2-digit",
-                  month: "short",
-                  ...(data.range === "5y" || data.range === "max" ? { year: "numeric" } : {}),
-                });
+                    timeZone: "Asia/Kolkata",
+                    day: "2-digit",
+                    month: "short",
+                    ...(data.range === "5y" || data.range === "max" ? { year: "numeric" } : {}),
+                  });
             const fullTime =
               d.toLocaleString("en-IN", {
                 timeZone: "Asia/Kolkata",
@@ -253,16 +323,26 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
             previousClose: points[0]?.price ?? 0,
             currency: "INR",
           };
-          return { ok: true, points, meta: chartMeta, feedSource: "DhanHQ Historical", isSimulated: false };
+          return {
+            ok: true,
+            points,
+            meta: chartMeta,
+            feedSource: "DhanHQ Historical",
+            isSimulated: false,
+          };
         }
       } catch {
         // ignore
       }
 
+      const diag = await describeStockDhanFailure(`${cleanSym} chart candles`);
       return {
         ok: false,
         points: [],
-        feedSource: "DhanHQ",
+        feedSource: diag.feedSource,
+        statusCode: diag.statusCode,
+        authError: diag.authError,
+        error: diag.error,
         isSimulated: false,
       };
     },

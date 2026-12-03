@@ -65,6 +65,7 @@ export default function DesktopCharts() {
     error,
     feedSource,
     setFeedSource,
+    statusCode,
     isSimulated,
     fund,
     fin,
@@ -309,10 +310,16 @@ export default function DesktopCharts() {
             <button
               onClick={() => setDhanModalOpen(true)}
               title="Click to connect or manage DhanHQ API feed"
-              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/20 transition cursor-pointer"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition cursor-pointer ${
+                statusCode === "DATA_PLAN_REQUIRED"
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                  : error && data.length === 0
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
+              }`}
             >
               <Zap className="h-3 w-3" />
-              <span>{feedSource || "DhanHQ Live Feed"}</span>
+              <span>{feedSource || "Checking DhanHQ Feed..."}</span>
             </button>
             <DataQualityBadges
               flags={{
@@ -362,7 +369,9 @@ export default function DesktopCharts() {
           <div>
             <p className="text-xs uppercase tracking-wider text-muted-foreground">
               {fLive?.sector || meta.sector}
-              {fLive?.industry ? ` · ${fLive.industry}` : ""}
+              {fLive?.industry && fLive.industry !== "Not available from Dhan"
+                ? ` · ${fLive.industry}`
+                : ""}
             </p>
             <h2 className="mt-1 font-display text-2xl font-semibold">{fLive?.name || meta.name}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -462,13 +471,17 @@ export default function DesktopCharts() {
             {error && data.length === 0 ? (
               <div
                 role="alert"
-                className="mt-4 flex h-[400px] flex-col items-center justify-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-6 text-center text-sm text-destructive"
+                className={`mt-4 flex h-[400px] flex-col items-center justify-center gap-3 rounded-xl border p-6 text-center text-sm ${
+                  statusCode === "DATA_PLAN_REQUIRED"
+                    ? "border-amber-500/40 bg-amber-950/20 text-amber-200"
+                    : "border-destructive/40 bg-destructive/10 text-destructive"
+                }`}
               >
-                <span>{error}</span>
-                <div className="flex items-center gap-2">
+                <span className="max-w-xl leading-relaxed">{error}</span>
+                <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     onClick={() => void reload()}
-                    className="inline-flex items-center gap-2 rounded-lg border border-destructive/40 px-3 py-1.5 text-xs font-semibold hover:bg-destructive/20"
+                    className="inline-flex items-center gap-2 rounded-lg border border-border/60 bg-background/40 px-3 py-1.5 text-xs font-semibold hover:bg-accent"
                   >
                     <RefreshCw className="h-3.5 w-3.5" /> Retry
                   </button>
@@ -562,7 +575,10 @@ export default function DesktopCharts() {
 
       <DhanConnectModal
         isOpen={dhanModalOpen}
-        onClose={() => setDhanModalOpen(false)}
+        onClose={() => {
+          setDhanModalOpen(false);
+          void reload();
+        }}
         onStatusChange={(src) => setFeedSource(src)}
       />
     </div>

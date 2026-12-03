@@ -52,8 +52,9 @@ export function DhanConnectModal({
         tokenStatus: api ?? (res as any)?.tokenStatus,
       };
       setStatus(merged);
-      if ((res as any)?.configuredClientId) {
-        setClientId((prev) => prev || (res as any).configuredClientId);
+      const rawConfiguredCid = String((res as any)?.configuredClientId ?? "");
+      if (rawConfiguredCid && !rawConfiguredCid.includes("*")) {
+        setClientId((prev) => prev || rawConfiguredCid);
       }
       if (onStatusChange) onStatusChange(merged.feedSource);
     } catch {
@@ -73,26 +74,31 @@ export function DhanConnectModal({
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clientId.trim() || !accessToken.trim()) {
-      setErrorMsg("Both Client ID and Access Token are required");
+    if (!accessToken.trim()) {
+      setErrorMsg("Dhan 24-hr Access Token is required");
       return;
     }
 
     setLoading(true);
     setErrorMsg("");
     try {
+      const cleanCid = clientId.includes("*") ? "" : clientId.trim();
       const res = await connectFn({
         data: {
-          clientId: clientId.trim(),
+          clientId: cleanCid,
           accessToken: accessToken.trim(),
         },
       });
 
       if (res.ok) {
-        toast.success(res.message);
+        if ((res as { planRestricted?: boolean }).planRestricted) {
+          toast.warning(res.message);
+        } else {
+          toast.success(res.message);
+        }
         await refreshStatus();
         setAccessToken("");
-        setTimeout(() => onClose(), 800);
+        setTimeout(() => onClose(), 900);
       } else {
         setErrorMsg(res.message);
         toast.error(res.message);
@@ -153,30 +159,40 @@ export function DhanConnectModal({
               <p className="text-xs font-semibold">
                 {status.connected
                   ? "Connected to DhanHQ Live API"
-                  : status.tokenStatus?.statusCode === "AUTH_REJECTED"
-                    ? "Dhan Data API Rejected"
-                    : status.tokenStatus?.statusCode === "TOKEN_EXPIRED"
-                      ? "Dhan Token Expired"
-                      : "DhanHQ API Not Connected"}
+                  : status.tokenStatus?.statusCode === "DATA_PLAN_REQUIRED"
+                    ? "Dhan Token Valid (Free Plan — Data APIs Needed)"
+                    : status.tokenStatus?.statusCode === "AUTH_REJECTED"
+                      ? "Dhan Data API Rejected"
+                      : status.tokenStatus?.statusCode === "TOKEN_EXPIRED"
+                        ? "Dhan Token Expired"
+                        : "DhanHQ API Not Connected"}
               </p>
             </div>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
                 status.connected
                   ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                  : "border border-rose-500/40 bg-rose-500/10 text-rose-300"
+                  : status.tokenStatus?.statusCode === "DATA_PLAN_REQUIRED"
+                    ? "border border-amber-500/40 bg-amber-500/10 text-amber-300"
+                    : "border border-rose-500/40 bg-rose-500/10 text-rose-300"
               }`}
             >
-              {status.connected ? "Direct Feed" : "Not Connected"}
+              {status.connected
+                ? "Direct Feed"
+                : status.tokenStatus?.statusCode === "DATA_PLAN_REQUIRED"
+                  ? "Free Plan"
+                  : "Not Connected"}
             </span>
           </div>
 
           <p className="mt-2 text-xs text-muted-foreground">
             {status.connected
               ? `Authorized for client ID: ${status.clientId}. Streaming live quotes, option chains, and BSM Greeks directly from DhanHQ.`
-              : status.tokenStatus?.authError
-                ? `Dhan Data API error: ${status.tokenStatus.authError}`
-                : "DhanHQ API credentials are not connected or expired. Enter your Dhan Client ID and 24-hr Access Token below (or in Admin Panel → API Keys)."}
+              : status.tokenStatus?.statusCode === "DATA_PLAN_REQUIRED"
+                ? `Your DhanHQ trading token (${status.clientId ?? "active"}) is valid, but DhanHQ rejected live quotes/charts: ${status.tokenStatus.authError ?? "This API requires a Data APIs Plan"}. Activate Data APIs on web.dhan.co -> My Profile -> Trading & Data APIs.`
+                : status.tokenStatus?.authError
+                  ? `Dhan Data API error: ${status.tokenStatus.authError}`
+                  : "DhanHQ API credentials are not connected or expired. Paste your 24-hr Dhan Access Token below (Client ID auto-detects from token)."}
           </p>
 
           {status.connected && (
@@ -202,14 +218,13 @@ export function DhanConnectModal({
           <form onSubmit={handleConnect} className="mt-5 space-y-4">
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">
-                Dhan Client ID (10 digits)
+                Dhan Client ID (optional — auto-detected from JWT)
               </label>
               <input
                 type="text"
                 value={clientId}
                 onChange={(e) => setClientId(e.target.value)}
-                placeholder="e.g. 1000543210"
-                required
+                placeholder="Auto-detected from token (or enter 10-digit Client ID)"
                 className="h-10 w-full rounded-lg border border-border bg-surface/60 px-3 text-sm outline-none focus:border-primary"
               />
             </div>

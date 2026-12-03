@@ -3,9 +3,10 @@ import { adminJson, requireAdmin, requireAdminMutation } from "@/lib/admin-sessi
 import {
   getDhanCredentials,
   ensureDhanCredentialsLoaded,
-  extractDhanJwtClaims,
+  resolveDhanClientId,
   setDhanRuntimeCredentials,
   clearDhanAuthFailure,
+  setDhanAuthFailureSilent,
   testDhanConnection,
   sanitizeDhanToken,
   writeDhanEnvFile,
@@ -69,12 +70,8 @@ export const Route = defineApiRoute("/api/admin/dhan")({
           return adminJson({ ok: false, error: "Dhan Access Token cannot be empty." }, 400);
         }
 
-        const jwtClaims = extractDhanJwtClaims(accessToken);
         const rawCid = typeof body.clientId === "string" ? body.clientId.trim() : "";
-        const clientId =
-          !rawCid || (rawCid === "1114340693" && jwtClaims?.dhanClientId)
-            ? jwtClaims?.dhanClientId || rawCid || readEnv("DHAN_CLIENT_ID") || "1114340693"
-            : rawCid;
+        const clientId = resolveDhanClientId(rawCid, accessToken);
 
         const creds: DhanCredentials = { clientId, accessToken };
 
@@ -93,6 +90,8 @@ export const Route = defineApiRoute("/api/admin/dhan")({
             status: test.status || (test.ok ? 200 : 401),
             tradingOk: test.tradingOk ?? false,
             dataApiOk: test.dataApiOk ?? false,
+            planRestricted: Boolean(test.planRestricted),
+            statusCode: test.statusCode,
             effectiveClientId: effectiveCreds.clientId,
             message:
               test.message ||
@@ -106,6 +105,9 @@ export const Route = defineApiRoute("/api/admin/dhan")({
             {
               ok: false,
               verified: false,
+              tradingOk: test.tradingOk ?? false,
+              dataApiOk: test.dataApiOk ?? false,
+              statusCode: test.statusCode || "AUTH_REJECTED",
               error: `DhanHQ Verification Failed (${test.status || 401}): ${test.message}`,
               message: test.message,
               feedSource: "DhanHQ Offline",
@@ -116,7 +118,13 @@ export const Route = defineApiRoute("/api/admin/dhan")({
         }
 
         setDhanRuntimeCredentials(effectiveCreds);
-        clearDhanAuthFailure();
+        if (test.planRestricted) {
+          setDhanAuthFailureSilent(
+            test.message || "This API requires a Data APIs Plan. Current plan: Free Plan",
+          );
+        } else {
+          clearDhanAuthFailure();
+        }
         if (typeof process !== "undefined" && process.env) {
           process.env.DHAN_CLIENT_ID = effectiveCreds.clientId;
           process.env.DHAN_ACCESS_TOKEN = effectiveCreds.accessToken;
@@ -130,13 +138,21 @@ export const Route = defineApiRoute("/api/admin/dhan")({
 
         return adminJson({
           ok: true,
-          verified: true,
+          verified: Boolean(test.dataApiOk),
+          tradingOk: test.tradingOk ?? true,
+          dataApiOk: Boolean(test.dataApiOk),
+          planRestricted: Boolean(test.planRestricted),
+          statusCode: tokenStatus.statusCode,
           clientId: effectiveCreds.clientId,
           savedToDb: dbSave.ok,
           dbNote: dbSave.ok ? undefined : dbSave.reason,
           tokenStatus,
-          message: `DhanHQ account & Live Data API connected (${latencyMs}ms)${dbSave.ok ? " and synced across all F&O feeds" : ""}!`,
-          feedSource: "DhanHQ Live Direct Feed v2",
+          message: test.planRestricted
+            ? `Trading token saved & active${dbSave.ok ? " (DB synced)" : ""}, but DhanHQ reports Free Plan — subscribe to Data APIs Plan on web.dhan.co for live NSE quotes & charts.`
+            : `DhanHQ account & Live Data API connected (${latencyMs}ms)${dbSave.ok ? " and synced across all F&O feeds" : ""}!`,
+          feedSource: test.dataApiOk
+            ? "DhanHQ Live Direct Feed v2"
+            : "DhanHQ Free Plan (Data APIs Required)",
           latencyMs,
         });
       },

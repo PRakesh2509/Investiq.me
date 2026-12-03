@@ -24,7 +24,8 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
   const [stockMeta, setStockMeta] = useState<StockChartMeta | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [feedSource, setFeedSource] = useState<string>("DhanHQ Live Direct Feed");
+  const [feedSource, setFeedSource] = useState<string>("Checking DhanHQ Feed...");
+  const [statusCode, setStatusCode] = useState<string | null>(null);
   const [isSimulated, setIsSimulated] = useState(false);
   const [fund, setFund] = useState<Fundamentals | null>(null);
   const [fin, setFin] = useState<Financials | null>(null);
@@ -52,11 +53,14 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
         setData(res.points);
         if (res.meta) setStockMeta(res.meta);
         setFeedSource(res.feedSource || "DhanHQ Live Direct Feed");
+        setStatusCode("CONNECTED");
         setIsSimulated(Boolean(res.isSimulated));
         setError(null);
         return;
       }
-      setError(`Live price data for ${symbol} is unavailable from DhanHQ.`);
+      setFeedSource(res.feedSource || "DhanHQ Unavailable");
+      setStatusCode(res.statusCode || null);
+      setError(res.error || `Live price data for ${symbol} is unavailable from DhanHQ.`);
     } catch (e) {
       if (id !== requestId.current) return;
       setError(e instanceof Error && e.message ? e.message : `Could not load ${symbol}.`);
@@ -115,6 +119,7 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
     error,
     feedSource,
     setFeedSource,
+    statusCode,
     isSimulated,
     fund,
     fin,

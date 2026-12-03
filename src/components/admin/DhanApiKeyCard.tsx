@@ -29,11 +29,11 @@ interface DhanStatusState {
   lastTestedAt: string | null;
   errorMessage: string | null;
   statusCode?:
-    | "NOT_CONNECTED"
-    | "CONNECTED"
-    | "TOKEN_EXPIRED"
-    | "AUTH_REJECTED"
-    | "DATA_PLAN_REQUIRED";
+  | "NOT_CONNECTED"
+  | "CONNECTED"
+  | "TOKEN_EXPIRED"
+  | "AUTH_REJECTED"
+  | "DATA_PLAN_REQUIRED";
   validUntil?: string | null;
   hoursRemaining?: number;
 }
@@ -137,10 +137,11 @@ export function DhanApiKeyCard() {
         }),
       });
       const data = await res.json();
-      if (data.ok) {
+      if (data.ok && !data.planRestricted && data.dataApiOk !== false) {
         setStatus((prev) => ({
           ...prev,
           verified: true,
+          statusCode: "CONNECTED",
           latencyMs: data.latencyMs,
           lastTestedAt: new Date().toLocaleTimeString(),
           errorMessage: null,
@@ -148,10 +149,24 @@ export function DhanApiKeyCard() {
         toast.success(
           `DhanHQ API authenticated! Live quote ping verified (${data.latencyMs ?? 100}ms)`,
         );
+      } else if (data.ok && data.planRestricted) {
+        setStatus((prev) => ({
+          ...prev,
+          verified: false,
+          statusCode: "DATA_PLAN_REQUIRED",
+          latencyMs: data.latencyMs ?? null,
+          lastTestedAt: new Date().toLocaleTimeString(),
+          errorMessage:
+            data.message || "Trading token is valid, but live feeds require Dhan Data APIs Plan.",
+        }));
+        toast.warning(
+          data.message || "Trading auth passed, but DhanHQ requires a Data APIs Plan.",
+        );
       } else {
         setStatus((prev) => ({
           ...prev,
           verified: false,
+          statusCode: data.statusCode || "AUTH_REJECTED",
           latencyMs: null,
           errorMessage: data.message || data.error || "Authentication failed",
         }));
@@ -182,7 +197,7 @@ export function DhanApiKeyCard() {
         }),
       });
       const data = await res.json();
-      if (data.ok && data.verified) {
+      if (data.ok) {
         const effClientId = data.clientId || clientId.trim();
         setClientId(effClientId);
         updateSettings({
@@ -190,21 +205,26 @@ export function DhanApiKeyCard() {
           dhanAccessToken: tokenToSave,
         });
         const ts = data.tokenStatus;
+        const isPlan = Boolean(data.planRestricted || ts?.statusCode === "DATA_PLAN_REQUIRED");
         setStatus((prev) => ({
           ...prev,
           configured: true,
-          verified: true,
+          verified: Boolean(data.verified && !isPlan),
           hasToken: true,
           clientId: effClientId,
-          feedSource: data.feedSource || "DhanHQ Live Direct Feed v2",
-          statusCode: ts?.statusCode || "CONNECTED",
+          feedSource: data.feedSource || (isPlan ? "DhanHQ Free Plan (Data APIs Required)" : "DhanHQ Live Direct Feed v2"),
+          statusCode: ts?.statusCode || (isPlan ? "DATA_PLAN_REQUIRED" : "CONNECTED"),
           validUntil: ts?.validUntil ?? null,
           hoursRemaining: ts?.hoursRemaining ?? 0,
           latencyMs: data.latencyMs ?? null,
           lastTestedAt: new Date().toLocaleTimeString(),
-          errorMessage: null,
+          errorMessage: isPlan
+            ? data.message || `DhanHQ Trading auth passed, but Live NSE Market Data requires Dhan's Data APIs Plan.`
+            : null,
         }));
-        if (data.savedToDb === false && data.dbNote) {
+        if (isPlan) {
+          toast.warning(data.message || "Trading token saved (Free Plan — Data APIs Plan needed for live quotes).");
+        } else if (data.savedToDb === false && data.dbNote) {
           toast.warning(`Token active in memory; DB sync note: ${data.dbNote}`);
         } else {
           toast.success(data.message || "DhanHQ access token verified and activated!");
@@ -273,18 +293,16 @@ export function DhanApiKeyCard() {
           <span className="inline-flex items-center gap-1.5 text-xs font-medium">
             <span className="relative flex h-2 w-2">
               <span
-                className={`absolute inline-flex h-full w-full animate-ping rounded-full ${
-                  isLive
+                className={`absolute inline-flex h-full w-full animate-ping rounded-full ${isLive
                     ? "bg-amber-400 opacity-75"
                     : isError
                       ? "bg-rose-500 opacity-75"
                       : "bg-muted-foreground opacity-30"
-                }`}
+                  }`}
               />
               <span
-                className={`relative inline-flex h-2 w-2 rounded-full ${
-                  isLive ? "bg-amber-500" : isError ? "bg-rose-500" : "bg-muted-foreground"
-                }`}
+                className={`relative inline-flex h-2 w-2 rounded-full ${isLive ? "bg-amber-500" : isError ? "bg-rose-500" : "bg-muted-foreground"
+                  }`}
               />
             </span>
             <span
@@ -299,9 +317,11 @@ export function DhanApiKeyCard() {
               {isLive
                 ? `LIVE FEED ACTIVE (v2)${status.hoursRemaining ? ` · ${status.hoursRemaining}h left` : ""}`
                 : isError
-                  ? status.statusCode === "AUTH_REJECTED"
-                    ? "DATA API REJECTED"
-                    : "TOKEN EXPIRED / AUTH FAILED"
+                  ? status.statusCode === "DATA_PLAN_REQUIRED"
+                    ? "FREE PLAN (DATA APIS REQUIRED)"
+                    : status.statusCode === "AUTH_REJECTED"
+                      ? "DATA API REJECTED"
+                      : "TOKEN EXPIRED / AUTH FAILED"
                   : "NOT CONNECTED / API KEY NOT SET"}
             </span>
           </span>
@@ -427,7 +447,11 @@ export function DhanApiKeyCard() {
               </span>
             ) : isError ? (
               <span className="text-rose-400 font-semibold">
-                {status.statusCode === "AUTH_REJECTED" ? "Data API Rejected" : "Invalid / Expired"}
+                {status.statusCode === "DATA_PLAN_REQUIRED"
+                  ? "Valid (Free Plan)"
+                  : status.statusCode === "AUTH_REJECTED"
+                    ? "Data API Rejected"
+                    : "Invalid / Expired"}
               </span>
             ) : status.hasToken ? (
               <span className="text-amber-400 font-semibold">Configured (Unverified)</span>

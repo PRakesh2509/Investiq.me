@@ -6,7 +6,9 @@ import {
   extractDhanJwtClaims,
   getDhanCredentials,
   markDhanAuthFailure,
+  resolveDhanClientId,
   setDhanRuntimeCredentials,
+  testDhanConnection,
 } from "../dhan.server.ts";
 import { getDhanTokenStatus } from "../dhan-instrument-master.server.ts";
 
@@ -92,5 +94,48 @@ describe("Dhan Credentials Persistence & Status State Machine", () => {
     assert.equal(expStatus.isExpired, true);
     assert.equal(expStatus.statusCode, "TOKEN_EXPIRED");
     assert.equal(expStatus.hoursRemaining, 0);
+  });
+
+  it("ignores masked Client IDs (111****693) and extracts real client ID from JWT", () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const jwt = makeJwt({ dhanClientId: "9988776655", exp });
+    assert.equal(resolveDhanClientId("111****693", jwt), "9988776655");
+    assert.equal(resolveDhanClientId("1114340693", jwt), "9988776655");
+    assert.equal(resolveDhanClientId("2233445566", jwt), "2233445566");
+  });
+
+  it("allows saving a valid Free Plan token when /v2/fundlimit succeeds and marketfeed requires Data APIs Plan", async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const jwt = makeJwt({ dhanClientId: "9988776655", exp });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/v2/fundlimit")) {
+        return new Response(JSON.stringify({ availabelBalance: 10000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          errorCode: "DH-901",
+          errorMessage: "This API requires a Data APIs Plan. Current plan: Free Plan",
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await testDhanConnection({ clientId: "111****693", accessToken: jwt });
+      assert.equal(res.ok, true);
+      assert.equal(res.tradingOk, true);
+      assert.equal(res.dataApiOk, false);
+      assert.equal(res.planRestricted, true);
+      assert.equal(res.statusCode, "DATA_PLAN_REQUIRED");
+      assert.equal(res.effectiveClientId, "9988776655");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

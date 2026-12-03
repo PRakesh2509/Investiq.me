@@ -240,6 +240,22 @@ export function markDhanAuthFailure(reason: string) {
   void sendTelegramTokenExpiredWarning(reason);
 }
 
+/** Records a DhanHQ status/plan message without triggering Telegram token-expired alerts. */
+export function setDhanAuthFailureSilent(reason: string | null) {
+  dhanAuthFailureReason = reason;
+}
+
+/** Resolves effective Dhan Client ID, ignoring placeholder or masked (`***`) UI strings in favor of JWT claims or env. */
+export function resolveDhanClientId(rawCid?: string | null, token?: string | null): string {
+  const trimmed = (rawCid || "").trim();
+  const isMaskedOrDefault = !trimmed || /\*/.test(trimmed) || trimmed === "1114340693";
+  const claims = token ? extractDhanJwtClaims(sanitizeDhanToken(token)) : null;
+  if (isMaskedOrDefault) {
+    return claims?.dhanClientId || readEnv("DHAN_CLIENT_ID") || (trimmed && !/\*/.test(trimmed) ? trimmed : "1114340693");
+  }
+  return trimmed;
+}
+
 export function clearDhanAuthFailure() {
   dhanAuthFailureReason = null;
 }
@@ -337,15 +353,12 @@ export async function testDhanConnection(creds: DhanCredentials): Promise<{
   message?: string;
   tradingOk?: boolean;
   dataApiOk?: boolean;
+  planRestricted?: boolean;
+  statusCode?: "CONNECTED" | "DATA_PLAN_REQUIRED" | "AUTH_REJECTED" | "TOKEN_EXPIRED";
   effectiveClientId?: string;
 }> {
   const cleanToken = sanitizeDhanToken(creds.accessToken);
-  const claims = extractDhanJwtClaims(cleanToken);
-  const rawCid = (creds.clientId || "").trim();
-  const cleanClientId =
-    !rawCid || (rawCid === "1114340693" && claims?.dhanClientId && claims.dhanClientId !== rawCid)
-      ? claims?.dhanClientId || rawCid || "1114340693"
-      : rawCid;
+  const cleanClientId = resolveDhanClientId(creds.clientId, cleanToken);
   const sanitizedCreds = { clientId: cleanClientId, accessToken: cleanToken };
 
   if (!cleanToken) {
@@ -378,6 +391,8 @@ export async function testDhanConnection(creds: DhanCredentials): Promise<{
         status: 200,
         tradingOk: true,
         dataApiOk: true,
+        planRestricted: false,
+        statusCode: "CONNECTED",
         effectiveClientId: cleanClientId,
         message: "DhanHQ Trading & Live Market Data APIs authenticated successfully",
       };
@@ -388,13 +403,18 @@ export async function testDhanConnection(creds: DhanCredentials): Promise<{
       const reason = String(
         ltpErr.errorMessage || ltpErr.remarks || ltpErr.message || `HTTP ${ltpRes.status}`,
       );
+      const planRestricted = isDhanDataPlanError(reason);
       return {
-        ok: false,
+        ok: planRestricted,
         status: ltpRes.status || 401,
         tradingOk: true,
         dataApiOk: false,
+        planRestricted,
+        statusCode: planRestricted ? "DATA_PLAN_REQUIRED" : "AUTH_REJECTED",
         effectiveClientId: cleanClientId,
-        message: `Trading auth passed, but Live Market Data API rejected request (${reason}). Verify Data API access and Client ID ${cleanClientId} on web.dhan.co.`,
+        message: planRestricted
+          ? `Trading token is valid, but DhanHQ requires a Data APIs Plan (${reason}).`
+          : `Trading auth passed, but Live Market Data API rejected request (${reason}). Verify Data API access and Client ID ${cleanClientId} on web.dhan.co.`,
       };
     }
 
@@ -409,12 +429,19 @@ export async function testDhanConnection(creds: DhanCredentials): Promise<{
           ? "Invalid credentials or expired token (Dhan tokens expire every 24 hours)"
           : `DhanHQ returned HTTP status ${errStatus}`),
     );
+    const planRestricted = isDhanDataPlanError(remarks);
 
     return {
       ok: false,
       status: errStatus,
       tradingOk: false,
       dataApiOk: false,
+      planRestricted,
+      statusCode: planRestricted
+        ? "DATA_PLAN_REQUIRED"
+        : errStatus === 401
+          ? "TOKEN_EXPIRED"
+          : "AUTH_REJECTED",
       effectiveClientId: cleanClientId,
       message: remarks,
     };
@@ -627,6 +654,7 @@ export async function getDhanChartCandles(
         exchangeSegment: target.segment,
         instrument: target.instrument,
         interval: intervalStr,
+        oi: false,
         fromDate: `${fromDay} 09:15:00`,
         toDate: `${toDay} 15:30:00`,
       }
