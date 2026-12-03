@@ -48,21 +48,33 @@ export interface ConfluenceBreakdown {
   totalCount: number;
 }
 
-export type DhanStatusCode =
+export type BrokerAuthStatusCode =
   | "NOT_CONNECTED"
   | "CONNECTED"
   | "TOKEN_EXPIRED"
   | "AUTH_REJECTED"
-  | "DATA_PLAN_REQUIRED";
+  | "APPROVAL_REQUIRED"
+  | "SUBSCRIPTION_INACTIVE"
+  | "UNVALIDATED";
 
-export interface DhanTokenHealth {
+export interface GrowwTokenHealth {
   configured: boolean;
   validUntil: string | null;
   lastRefreshed: string | null;
   isExpired: boolean;
   hoursRemaining: number;
-  statusCode?: DhanStatusCode;
+  statusCode?: BrokerAuthStatusCode;
   authError?: string | null;
+  tokenPresent?: boolean;
+  tokenValidated?: boolean;
+  validatedAt?: string | null;
+  savedAt?: string | null;
+  maskedToken?: string | null;
+  feedConnected?: boolean;
+  lastTickAt?: string | null;
+  lastError?: string | null;
+  expiringSoon?: boolean;
+  minutesRemaining?: number;
 }
 
 export interface TerminalWorkstationData {
@@ -129,7 +141,8 @@ export interface TerminalWorkstationData {
   freshnessStatus: FreshnessStatus;
   asOf: number;
   dataQualityNotes?: string[];
-  tokenStatus?: DhanTokenHealth;
+  tokenStatus?: GrowwTokenHealth;
+  growwStatus?: GrowwTokenHealth;
 }
 
 export interface WorkstationBar {

@@ -1,5 +1,5 @@
 import { createServerFn } from "../server-fn.server.ts";
-import { fetchDhanQuote } from "../dhan-quotes.server.ts";
+import { fetchGrowwQuote } from "../groww-quotes.server.ts";
 
 export type ListedIpo = {
   symbol: string;
@@ -65,11 +65,11 @@ function parseNseDate(s: string): string {
   return `${y}-${MONTHS[mon.toUpperCase()] ?? "01"}-${d.padStart(2, "0")}`;
 }
 
-async function dhanPrice(
+async function liveIpoPrice(
   symbol: string,
 ): Promise<{ price: number | null; dayChangePct: number | null }> {
   try {
-    const q = await fetchDhanQuote(symbol);
+    const q = await fetchGrowwQuote(symbol);
     if (!q || q.price <= 0) return { price: null, dayChangePct: null };
     return { price: q.price, dayChangePct: q.changePct };
   } catch {
@@ -205,7 +205,7 @@ export const getListedIpos = createServerFn({ method: "GET" }).handler(
 
       const withPrices = await Promise.all(
         targetList.map(async (r) => {
-          const { price, dayChangePct } = await dhanPrice(r.symbol);
+          const { price, dayChangePct } = await liveIpoPrice(r.symbol);
 
           const changeAbs = price != null ? +(price - r.issuePrice).toFixed(2) : null;
           const changePct =

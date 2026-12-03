@@ -12,7 +12,7 @@ export default tseslint.config(
       ".output",
       ".vinxi",
       ".wrangler",
-      "quant-backend",
+      "quant-engine",
       "src/integrations/supabase/types.ts",
     ],
   },

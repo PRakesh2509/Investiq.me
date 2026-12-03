@@ -114,8 +114,18 @@ function normalizeOrigin(o: string): string {
   return o.trim().replace(/\/+$/, "").toLowerCase();
 }
 
+const CANONICAL_APP_ORIGINS = [
+  "https://www.investiqq.me",
+  "https://investiqq.me",
+  "https://investiq-me.rakeshpavuluri999.workers.dev",
+];
+
 export function getAllowedOrigins(): string[] {
-  const list = [getAppBaseUrl(), ...parseList(readEnv("ALLOWED_ORIGINS"))]
+  const list = [
+    getAppBaseUrl(),
+    ...CANONICAL_APP_ORIGINS,
+    ...parseList(readEnv("ALLOWED_ORIGINS")),
+  ]
     .map(normalizeOrigin)
     .filter(Boolean);
   return Array.from(new Set(list));

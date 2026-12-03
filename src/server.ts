@@ -6,11 +6,13 @@ import { RPC_REGISTRY } from "./lib/rpc-registry.server";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
-import { Route as AdminDhanRoute } from "./routes/api/admin/dhan";
+import { Route as AdminGrowwRoute } from "./routes/api/admin/groww";
 import { Route as AdminKeysRoute } from "./routes/api/admin/keys";
+import { Route as AdminMarketDataRoute } from "./routes/api/admin/market-data";
 import { Route as AdminSessionRoute } from "./routes/api/admin/session";
 import { Route as AiTradesRoute } from "./routes/api/ai-trades";
-import { Route as DhanStatusRoute } from "./routes/api/dhan/status";
+import { Route as GrowwStatusRoute } from "./routes/api/groww/status";
+import { Route as SystemStatusRoute } from "./routes/api/system/status";
 import { Route as ExpiriesRoute } from "./routes/api/expiries";
 import { Route as FnoAlertRoute } from "./routes/api/fno-alert";
 import { Route as FnoAnalysisRoute } from "./routes/api/fno/analysis";
@@ -48,11 +50,13 @@ import { Route as V1TradesDispatchExternalRoute } from "./routes/api/v1/trades/d
 import { Route as V1TradesOrderRoute } from "./routes/api/v1/trades/order";
 
 const ALL_API_ROUTES: ApiRouteDefinition[] = [
-  AdminDhanRoute,
+  AdminGrowwRoute,
   AdminKeysRoute,
+  AdminMarketDataRoute,
   AdminSessionRoute,
   AiTradesRoute,
-  DhanStatusRoute,
+  GrowwStatusRoute,
+  SystemStatusRoute,
   ExpiriesRoute,
   FnoAlertRoute,
   FnoAnalysisRoute,

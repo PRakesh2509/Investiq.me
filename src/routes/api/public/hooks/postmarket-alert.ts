@@ -2,7 +2,7 @@ import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { NIFTY_UNIVERSE, sectorOf } from "@/lib/nifty-universe";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
-import { fetchDhanQuote, fetchDhanQuotes } from "@/lib/dhan-quotes.server";
+import { fetchGrowwQuote, fetchGrowwQuotes } from "@/lib/groww-quotes.server";
 
 interface Quote {
   symbol: string;
@@ -15,7 +15,7 @@ interface Quote {
 }
 
 async function fetchIndex(symbol: string): Promise<{ price: number; prev: number } | null> {
-  const q = await fetchDhanQuote(symbol);
+  const q = await fetchGrowwQuote(symbol);
   return q ? { price: q.price, prev: q.prevClose } : null;
 }
 
@@ -184,7 +184,7 @@ export const Route = defineApiRoute("/api/public/hooks/postmarket-alert")({
 
           const chatIds = resolveChatIds(body?.chatIds);
 
-          const raw = await fetchDhanQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
+          const raw = await fetchGrowwQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
           const out: Quote[] = [];
           NIFTY_UNIVERSE.forEach((s, i) => {
             const q = raw[i];

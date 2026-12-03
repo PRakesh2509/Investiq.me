@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Radio, KeyRound, PlugZap, Send } from "lucide-react";
 import type { AiTradePlan } from "@/lib/ai-trades";
 import { DataQualityBadges } from "./DataQualityBadges";
+import { SystemConnectionIndicators } from "./SystemConnectionIndicators";
 import { adminPost, ADMIN_REQUIRED_HINT } from "./adminFetch";
 import { useAdmin } from "@/context/AdminContext";
 import { ChainControls } from "./option-chain/ChainControls";
@@ -35,40 +36,62 @@ export default function OptionChain() {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<string[] | null>(null);
   const [tokenExpired, setTokenExpired] = useState(false);
-  const [dhanConnected, setDhanConnected] = useState<boolean | null>(null);
-  const [dhanStatusMsg, setDhanStatusMsg] = useState<string | null>(null);
+  const [growwConnected, setGrowwConnected] = useState<boolean | null>(null);
+  const [growwStatusMsg, setGrowwStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    void fetch("/api/dhan/status")
-      .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (
-          d: {
-            connected?: boolean;
-            configured?: boolean;
-            statusCode?: string;
-            authError?: string | null;
-            validUntil?: string | null;
-          } | null,
-        ) => {
-          if (!d) return;
-          setDhanConnected(Boolean(d.connected));
-          if (!d.configured) {
-            setDhanStatusMsg("DhanHQ API key is not connected in Admin Panel -> API Keys.");
-          } else if (d.statusCode === "TOKEN_EXPIRED") {
-            setDhanStatusMsg(`DhanHQ token expired (${d.validUntil ?? "24h cycle"}).`);
-          } else if (d.statusCode === "DATA_PLAN_REQUIRED") {
-            setDhanStatusMsg(
-              `DhanHQ Token is valid (Free Plan) — NSE market data requires Dhan's Data APIs Plan (${d.authError ?? "Current plan: Free Plan"}).`,
+    const syncStatus = () => {
+      void fetch("/api/groww/status", { headers: { "Cache-Control": "no-store" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            d: {
+              connected?: boolean;
+              configured?: boolean;
+              authStatus?: string;
+              statusCode?: string;
+              authError?: string | null;
+              lastError?: string | null;
+              validUntil?: string | null;
+              expiringSoon?: boolean;
+              minutesRemaining?: number;
+            } | null,
+          ) => {
+            if (!d) return;
+            const err = d.lastError ?? d.authError;
+            setGrowwConnected(Boolean(d.connected));
+            setTokenExpired(
+              Boolean(
+                d.statusCode === "TOKEN_EXPIRED" ||
+                  d.statusCode === "AUTH_REJECTED" ||
+                  d.authStatus === "EXPIRED",
+              ),
             );
-          } else if (d.statusCode === "AUTH_REJECTED") {
-            setDhanStatusMsg(`Dhan Data API rejected token (${d.authError ?? "HTTP 401"}).`);
-          } else {
-            setDhanStatusMsg(null);
-          }
-        },
-      )
-      .catch(() => {});
+            if (!d.configured) {
+              setGrowwStatusMsg("Groww Market Data API key is not connected in Admin Panel -> API Keys.");
+            } else if (d.statusCode === "TOKEN_EXPIRED" || d.authStatus === "EXPIRED") {
+              setGrowwStatusMsg(err || `Groww token expired (${d.validUntil ?? "06:00 AM IST"}).`);
+            } else if (
+              d.statusCode === "APPROVAL_REQUIRED" ||
+              d.statusCode === "SUBSCRIPTION_INACTIVE"
+            ) {
+              setGrowwStatusMsg(err || "Groww daily approval or Market Data subscription required.");
+            } else if (d.statusCode === "AUTH_REJECTED") {
+              setGrowwStatusMsg(`Groww API rejected authentication (${err ?? "HTTP 401"}).`);
+            } else if (d.expiringSoon && typeof d.minutesRemaining === "number") {
+              setGrowwStatusMsg(
+                `Groww Access Token expires in ${d.minutesRemaining}m (${d.validUntil ?? ""}) — renew soon in Admin Panel.`,
+              );
+            } else {
+              setGrowwStatusMsg(null);
+            }
+          },
+        )
+        .catch(() => {});
+    };
+    syncStatus();
+    window.addEventListener("investiq-groww-updated", syncStatus);
+    return () => window.removeEventListener("investiq-groww-updated", syncStatus);
   }, []);
 
   /* filters */
@@ -428,11 +451,12 @@ export default function OptionChain() {
   if ((tokenExpired && !missing?.length) || missing?.length) {
     return (
       <div className="space-y-5">
-        {dhanConnected === false && dhanStatusMsg && (
+        <SystemConnectionIndicators instrument={selected?.label} />
+        {growwConnected === false && growwStatusMsg && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
             <span className="inline-flex items-center gap-2 font-medium">
               <PlugZap className="h-4 w-4 text-rose-400 shrink-0" />
-              {dhanStatusMsg}
+              {growwStatusMsg}
             </span>
             <Link
               to="/desktop/admin"
@@ -449,24 +473,25 @@ export default function OptionChain() {
           strikeWindow={range}
         />
         {tokenExpired && !missing?.length ? (
-          <div className="rounded-2xl border border-danger/40 bg-danger/5 p-6 text-center">
-            <KeyRound className="mx-auto h-7 w-7 text-danger" />
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-6 text-center">
+            <KeyRound className="mx-auto h-7 w-7 text-amber-400" />
             <h2 className="mt-2 font-display text-lg font-semibold">
-              Upstox option chain token expired
+              {growwStatusMsg || "Groww Option Chain unavailable"}
             </h2>
             <p className="mx-auto mt-1 max-w-lg text-xs text-muted-foreground">
-              UPSTOX_ACCESS_TOKEN has expired. Live DhanHQ 12-Panel Geek View remains active above.
+              {error ??
+                "Authenticate Groww Market Data API in Admin Panel (read-only market data endpoints only; personal account excluded)."}
             </p>
           </div>
         ) : (
-          <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-5">
-            <div className="flex items-center gap-2 font-semibold text-destructive text-sm">
-              <AlertTriangle className="h-4 w-4" /> Secondary Upstox chain not configured (DhanHQ
-              Geek View active above)
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5">
+            <div className="flex items-center gap-2 font-semibold text-amber-200 text-sm">
+              <AlertTriangle className="h-4 w-4 text-amber-400" />{" "}
+              {error || "Groww Option Chain unavailable"}
             </div>
             <ul className="mt-2 space-y-1 text-xs">
               {missing?.map((m) => (
-                <li key={m} className="font-mono text-destructive">
+                <li key={m} className="font-mono text-amber-300">
                   {m}
                 </li>
               ))}
@@ -479,6 +504,7 @@ export default function OptionChain() {
 
   return (
     <div className="space-y-5">
+      <SystemConnectionIndicators instrument={selected?.label} />
       <ChainControls
         canSend={canSend}
         query={query}
@@ -582,8 +608,8 @@ export default function OptionChain() {
       )}
 
       <p className="text-[11px] text-muted-foreground">
-        Data via Upstox Developer API (server-side only). Trade buttons dispatch Telegram alerts —
-        they do not place live broker orders. Educational use only — not investment advice.
+        Market data sourced via Groww Market Data API v1 (server-side, personal endpoints excluded)
+        or configured authorized feed. Educational research use only — not investment advice.
       </p>
     </div>
   );

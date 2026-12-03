@@ -1,16 +1,16 @@
 import { createServerFn } from "../server-fn.server.ts";
 import { z } from "zod";
-import { getDhanLiveChart, getDhanHoldings as getDhanHoldingsFn } from "./dhan.server.ts";
-import { getDhanQuote } from "../dhan.server";
-import { isValidSymbol, safeErrorMessage } from "../provider-utils";
+import { fetchGrowwChartCandles, fetchGrowwQuote } from "../groww-quotes.server.ts";
+import { ensureGrowwCredentialsLoaded, getUnifiedGrowwStatus } from "../groww-token-store.server.ts";
+import { isValidSymbol, safeErrorMessage } from "../provider-utils.ts";
 
 const SymbolSchema = z.string().min(1).max(32).refine(isValidSymbol, { message: "Invalid symbol" });
 
 export type ChartPoint = { t: number; price: number; volume: number };
 
 /**
- * Live chart data re-routed directly to DhanHQ API v2.
- * Groww has been deprecated in favor of DhanHQ.
+ * Live chart data strictly over Groww Market Data API V2 (`/v1/historical/candles`).
+ * Personal portfolio/holdings endpoints are strictly excluded.
  */
 export const getLiveChart = createServerFn({ method: "POST" })
   .validator((d) =>
@@ -25,18 +25,43 @@ export const getLiveChart = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }) => {
-    return await getDhanLiveChart({
-      data: {
-        symbol: data.growwSymbol,
-        dhanSymbol: data.growwSymbol,
-        exchange: data.exchange,
-        intervalMinutes: data.intervalMinutes,
-        days: data.days,
-      },
-    });
+    try {
+      await ensureGrowwCredentialsLoaded();
+      const range = data.days > 30 ? "3mo" : data.days > 5 ? "1mo" : data.days > 1 ? "5d" : "1d";
+      const [candles, q] = await Promise.all([
+        fetchGrowwChartCandles(data.growwSymbol, range, data.intervalMinutes),
+        fetchGrowwQuote(data.growwSymbol, data.exchange, data.segment),
+      ]);
+      if (!candles || candles.length === 0) {
+        return {
+          ok: false as const,
+          error: getUnifiedGrowwStatus().lastError || "Groww chart data unavailable",
+          points: [] as ChartPoint[],
+          previousClose: q?.prevClose ?? 0,
+        };
+      }
+      const points: ChartPoint[] = candles.map((c) => ({
+        t: c.t,
+        price: c.price,
+        volume: c.volume,
+      }));
+      return {
+        ok: true as const,
+        points,
+        previousClose: q?.prevClose ?? points[0]?.price ?? 0,
+        feedSource: "Groww Market Data API",
+      };
+    } catch (e) {
+      return {
+        ok: false as const,
+        error: safeErrorMessage(e, "Groww chart fetch failed"),
+        points: [] as ChartPoint[],
+        previousClose: 0,
+      };
+    }
   });
 
-/** Live quote re-routed to DhanHQ v2 */
+/** Live market quote from Groww Market Data API. */
 export const getGrowwQuote = createServerFn({ method: "POST" })
   .validator((d) =>
     z
@@ -49,28 +74,23 @@ export const getGrowwQuote = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     try {
-      const q = await getDhanQuote(data.growwSymbol);
+      const q = await fetchGrowwQuote(data.growwSymbol, data.exchange, data.segment);
       if (q) return { ok: true as const, quote: q };
-      return { ok: false as const, error: "DhanHQ quote not found" };
+      return {
+        ok: false as const,
+        error: getUnifiedGrowwStatus().lastError || "Groww quote unavailable",
+      };
     } catch (e) {
       return { ok: false as const, error: safeErrorMessage(e, "quote failed") };
     }
   });
 
-/** Status endpoint returning clean API key not configured response */
+/** Safe non-secret status for Groww Market Data API (never exposes credentials). */
 export const getGrowwStatus = createServerFn({ method: "GET" }).handler(async () => {
-  const configured = Boolean(process.env.GROWW_API_KEY && process.env.GROWW_API_SECRET);
+  await ensureGrowwCredentialsLoaded();
+  const s = getUnifiedGrowwStatus();
   return {
     ok: true as const,
-    status: {
-      configured,
-      auth: configured ? "connected" : "unconfigured",
-      message: configured ? "Groww Trading API connected" : "API key not configured",
-    },
+    status: s,
   };
-});
-
-/** Holdings re-routed to DhanHQ portfolio */
-export const getGrowwHoldings = createServerFn({ method: "GET" }).handler(async () => {
-  return await getDhanHoldingsFn();
 });

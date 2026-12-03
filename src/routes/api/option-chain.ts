@@ -1,29 +1,30 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
+import {
+  GrowwChainUnavailableError,
+  fetchGrowwUiOptionChain,
+} from "../../lib/groww-chain-adapter.server.ts";
+import {
+  classifyFreshness,
+  isMarketOpenAt,
+  isValidExpiry,
+  safeErrorMessage,
+} from "../../lib/provider-utils.ts";
 
 export const Route = defineApiRoute("/api/option-chain")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const { getAccessToken, fetchOptionChain, MissingEnvError, UpstoxAuthError } =
-          await import("@/lib/upstox.server");
-        const {
-          isValidExpiry,
-          isValidInstrumentKey,
-          safeErrorMessage,
-          classifyFreshness,
-          isMarketOpenAt,
-        } = await import("@/lib/provider-utils");
         try {
           const url = new URL(request.url);
-          const instrumentKey = url.searchParams.get("instrument_key");
-          const expiry = url.searchParams.get("expiry");
+          const instrumentKey = (url.searchParams.get("instrument_key") ?? "").trim();
+          const expiry = (url.searchParams.get("expiry") ?? "").trim();
           if (!instrumentKey || !expiry) {
             return Response.json(
               { ok: false, error: "instrument_key and expiry are required" },
               { status: 400 },
             );
           }
-          if (!isValidInstrumentKey(instrumentKey)) {
+          if (instrumentKey.length > 64 || !/^[A-Za-z0-9_| &-]+$/.test(instrumentKey)) {
             return Response.json({ ok: false, error: "invalid instrument_key" }, { status: 400 });
           }
           if (!isValidExpiry(expiry)) {
@@ -32,7 +33,8 @@ export const Route = defineApiRoute("/api/option-chain")({
               { status: 400 },
             );
           }
-          const chain = await fetchOptionChain(instrumentKey, expiry, getAccessToken());
+
+          const chain = await fetchGrowwUiOptionChain(instrumentKey, expiry);
           const now = Date.now();
           const marketOpen = isMarketOpenAt(new Date(now), false);
           const freshnessStatus = chain.stale
@@ -45,22 +47,31 @@ export const Route = defineApiRoute("/api/option-chain")({
                 marketOpen,
                 feed: "realtime",
               });
+
           return Response.json(
-            { ok: true, chain, dataSource: "upstox", isSimulated: false, freshnessStatus },
+            { ok: true, chain, dataSource: "groww", isSimulated: false, freshnessStatus },
             { headers: { "cache-control": "no-store" } },
           );
         } catch (e) {
-          if (e instanceof RangeError) {
-            return Response.json({ ok: false, error: e.message }, { status: 400 });
+          if (e instanceof GrowwChainUnavailableError) {
+            return Response.json(
+              {
+                ok: false,
+                error: e.message,
+                tokenExpired: e.tokenExpired,
+                planRestricted: e.planRestricted,
+                statusCode: e.statusCode,
+                missing: e.missing,
+              },
+              { status: e.status, headers: { "cache-control": "no-store" } },
+            );
           }
           const err = e as Error;
-          const tokenExpired = err instanceof UpstoxAuthError;
-          const missing = err instanceof MissingEnvError ? err.missing : undefined;
           const message = safeErrorMessage(err, "option chain unavailable");
           console.error("[option-chain]", message);
           return Response.json(
-            { ok: false, error: message, tokenExpired, missing },
-            { status: tokenExpired ? 401 : 500 },
+            { ok: false, error: message, tokenExpired: false },
+            { status: 500 },
           );
         }
       },

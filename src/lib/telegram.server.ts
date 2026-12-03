@@ -317,3 +317,39 @@ export async function sendToMany(
   }
   return result;
 }
+
+const gWarn = globalThis as unknown as { __GROWW_TG_WARN_AT__?: number };
+
+/**
+ * Sends a single rate-limited (4-hour cooldown) Telegram alert when Groww Market Data API
+ * authentication expires or requires daily approval.
+ */
+export async function sendTelegramGrowwTokenWarning(reason?: string): Promise<void> {
+  const token =
+    readEnv("TELEGRAM_BOT_TOKEN")?.trim() || DEFAULT_TELEGRAM_BOT_TOKEN;
+  if (!token) return;
+  const now = Date.now();
+  if (gWarn.__GROWW_TG_WARN_AT__ && now - gWarn.__GROWW_TG_WARN_AT__ < 4 * 3600_000) {
+    return;
+  }
+  gWarn.__GROWW_TG_WARN_AT__ = now;
+
+  const chatEnv = (readEnv("TELEGRAM_CHAT_ID") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const targets = Array.from(new Set([...PERMANENT_CHAT_IDS, ...chatEnv]));
+  if (targets.length === 0) return;
+
+  const text = [
+    "🚨 <b>InvestIQ System Alert: Groww Market Data Auth Required</b>",
+    "",
+    reason
+      ? `<i>${escapeHtml(reason)}</i>`
+      : "<i>Groww daily Market Data token expired (06:00 AM IST cycle) or daily approval is required.</i>",
+    "",
+    "Update / re-authorize Groww credentials in InvestIQ Admin Panel -> Groww Connection to resume live NSE/BSE feeds.",
+  ].join("\n");
+
+  await sendToMany(token, targets, text, { delayMs: 150 }).catch(() => {});
+}

@@ -1,16 +1,22 @@
 /**
- * Groww Trading API client — DEPRECATED.
- * All live data feeds, charts, and user portfolio holdings have been migrated to DhanHQ API v2.
- * This file provides backwards-compatible bridges to DhanHQ.
+ * Groww Market Data API v1 Client — Strict Market-Data-Only Scope.
+ *
+ * Strictly permits ONLY market quotes, LTP, OHLC, historical candles,
+ * option chains, and expiries via `groww-quotes.server.ts` + `groww-allowlist.ts`.
+ * Personal holdings, positions, profile, funds, and orders are blocked.
  */
+
 import {
-  getDhanChartCandles,
-  getDhanQuote,
-  getDhanEnrichedHoldings,
-  getDhanRawHoldings,
-  getDhanLtp,
-  getDhanOptionChain,
-} from "./dhan.server";
+  fetchGrowwChartCandles,
+  fetchGrowwQuote,
+  fetchGrowwQuotes,
+  growwApiGetJson,
+  type GrowwNormalizedQuote,
+} from "./groww-quotes.server.ts";
+import {
+  ensureGrowwCredentialsLoaded,
+  getUnifiedGrowwStatus,
+} from "./groww-token-store.server.ts";
 
 export type GrowwSegment = "CASH" | "FNO";
 
@@ -35,22 +41,22 @@ export type GrowwCandle = {
   volume: number;
 };
 
-export async function getGrowwToken(): Promise<string> {
-  return "dhan-migrated";
-}
-
-export async function growwLtp(exchangeSymbols: string[], _segment: GrowwSegment = "CASH") {
+export async function growwLtp(exchangeSymbols: string[], segment: GrowwSegment = "CASH") {
   const syms = exchangeSymbols.map((s) => s.replace(/^[A-Z]+_/, ""));
-  const ltp = await getDhanLtp(syms);
-  return ltp || {};
+  const quotes = await fetchGrowwQuotes(syms, segment);
+  const out: Record<string, number> = {};
+  quotes.forEach((q, idx) => {
+    if (q) out[exchangeSymbols[idx]] = q.price;
+  });
+  return out;
 }
 
 export async function growwQuote(
   tradingSymbol: string,
-  _exchange = "NSE",
-  _segment: GrowwSegment = "CASH",
+  exchange: "NSE" | "BSE" = "NSE",
+  segment: GrowwSegment = "CASH",
 ): Promise<GrowwQuote> {
-  const q = await getDhanQuote(tradingSymbol);
+  const q: GrowwNormalizedQuote | null = await fetchGrowwQuote(tradingSymbol, exchange, segment);
   if (q) return q;
   return {
     symbol: tradingSymbol,
@@ -73,8 +79,8 @@ export async function growwCandles(opts: {
   end: number;
   intervalMinutes?: number;
 }): Promise<GrowwCandle[]> {
-  const range = opts.end - opts.start > 5 * 86400_000 ? "1mo" : "5d";
-  const c = await getDhanChartCandles(opts.tradingSymbol, range, opts.intervalMinutes);
+  const range = opts.end - opts.start > 5 * 86_400_000 ? "1mo" : "5d";
+  const c = await fetchGrowwChartCandles(opts.tradingSymbol, range, opts.intervalMinutes);
   if (!c) return [];
   return c.map((row) => ({
     time: Math.floor(row.t / 1000),
@@ -86,28 +92,20 @@ export async function growwCandles(opts: {
   }));
 }
 
-export async function growwHoldings() {
-  const h = await getDhanRawHoldings();
-  return h || [];
-}
-
-export async function growwEnrichedHoldings() {
-  const data = await getDhanEnrichedHoldings();
+export async function growwConnectionStatus() {
+  await ensureGrowwCredentialsLoaded();
+  const s = getUnifiedGrowwStatus();
   return {
-    holdings: data.holdings,
-    summary: data.summary,
-  };
-}
-
-export async function growwOptionChain(underlying: string, expiryDate: string, _exchange = "NSE") {
-  return await getDhanOptionChain(underlying, expiryDate);
-}
-
-export async function growwStatus() {
-  const configured = Boolean(process.env.GROWW_API_KEY && process.env.GROWW_API_SECRET);
-  return {
-    configured,
-    status: configured ? "connected" : "unconfigured",
-    message: configured ? "Connected" : "API key not configured",
+    provider: s.provider,
+    configured: s.configured,
+    authStatus: s.authStatus,
+    marketDataSubscriptionStatus: s.marketDataSubscriptionStatus,
+    lastSuccessfulConnection: s.lastSuccessfulConnection,
+    lastSuccessfulMarketDataTimestamp: s.lastSuccessfulMarketDataTimestamp,
+    tokenExpiry: s.tokenExpiry,
+    lastError: s.lastError,
+    personalDataAccess: s.personalDataAccess,
+    allowlistEnforced: true,
+    probeNote: typeof growwApiGetJson === "function",
   };
 }

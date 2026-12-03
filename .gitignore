@@ -20,6 +20,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
+.data/
 
 # Wrangler / Cloudflare
 .wrangler/
@@ -39,9 +40,9 @@ dist-ssr
 # Lockfile: bun.lock is canonical (Lovable uses bun). Do not commit npm lockfiles.
 package-lock.json
 
-# Python Quantitative Backend
-quant-backend/.venv/
-quant-backend/**/__pycache__/
-quant-backend/.pytest_cache/
+# Python Quantitative Engine
+quant-engine/.venv/
+quant-engine/**/__pycache__/
+quant-engine/.pytest_cache/
 __pycache__/
 *.pyc

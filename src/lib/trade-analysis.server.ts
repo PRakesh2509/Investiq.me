@@ -1,12 +1,12 @@
 /**
  * Server-side loaders for the high-profit trade analysis (see `trade-analysis.ts` for the pure
  * derivation). Pulls the gated engine state per instrument and macro backdrop from
- * DhanHQ, then derives setups. No module-load timers or side effects; caches are bounded
+ * Groww Market Data API, then derives setups. No module-load timers or side effects; caches are bounded
  * and best-effort only (Workers isolates are ephemeral).
  */
 
 import { investiqContinuousEngine } from "./investiq-continuous-engine.server.ts";
-import { fetchDhanQuote } from "./dhan-quotes.server.ts";
+import { fetchGrowwQuote } from "./groww-quotes.server.ts";
 import {
   WORKSTATION_INSTRUMENTS,
   type TerminalWorkstationData,
@@ -43,7 +43,7 @@ export interface TradeAnalysisOptions {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Macro backdrop (DhanHQ marketfeed context)
+// Macro backdrop (Groww marketfeed context)
 // ---------------------------------------------------------------------------------------------
 
 type MacroFetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -101,7 +101,7 @@ async function fetchMacroIndicator(
         }
       }
     }
-    const q = await fetchDhanQuote(symbol);
+    const q = await fetchGrowwQuote(symbol);
     if (q && q.price > 0) {
       return {
         symbol,
@@ -135,7 +135,7 @@ export async function fetchMacroBackdrop(
   if (indicators.length === 0) {
     return {
       available: false,
-      source: "DhanHQ Macro Feed",
+      source: "Groww Market Data Feed",
       asOf: null,
       indicators: [],
       summary: "Macro quotes unavailable (upstream unreachable or returned no data).",
@@ -147,7 +147,7 @@ export async function fetchMacroBackdrop(
     .filter((t) => Number.isFinite(t));
   return {
     available: true,
-    source: "DhanHQ Macro Feed",
+    source: "Groww Market Data Feed",
     asOf: asOfTimes.length ? new Date(Math.max(...asOfTimes)).toISOString() : null,
     indicators,
     summary: indicators

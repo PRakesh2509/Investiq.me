@@ -288,7 +288,7 @@ export function ChartPanel(props: {
         </div>
       </div>
 
-      {/* TradingView Live Embed (Global US) OR DhanHQ Lightweight Charts (India NSE) */}
+      {/* TradingView Live Embed (Global US) OR Groww / Lightweight Charts (India NSE) */}
       <div className="relative mt-2 h-[480px] w-full overflow-hidden rounded-xl border border-border bg-[#0B1015] shadow-inner">
         {cfg.isGlobal ? (
           <TVWidget

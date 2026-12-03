@@ -196,7 +196,7 @@ export interface RetryOptions {
   backoffMs?: number;
   /**
    * Whether it is safe to retry. Defaults to true for GET/HEAD. Set true explicitly for
-   * read-only POST endpoints (e.g. Dhan market-feed queries). Never set for order placement.
+   * read-only POST endpoints. Never set for order placement.
    */
   idempotent?: boolean;
   fetchImpl?: typeof fetch;

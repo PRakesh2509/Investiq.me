@@ -475,3 +475,145 @@ export function calculateTimeToExpiryYears(
     return 7 / dteBasis;
   }
 }
+
+export interface GreeksInputValidationResult {
+  valid: boolean;
+  status: "VALID" | "INVALID INPUTS";
+  errors: string[];
+  warnings: string[];
+  resolvedMark: number | null;
+}
+
+export interface GreeksChainValidationSummary {
+  status: "VALID" | "INVALID INPUTS";
+  validContracts: number;
+  invalidContracts: number;
+  crossedMarkets: number;
+  errors: string[];
+}
+
+/**
+ * Validates BSM option market inputs before IV / Greeks pricing so invalid spot/strike/DTE,
+ * negative premiums, crossed bid/ask markets, or no-arbitrage violations are surfaced cleanly.
+ */
+export function validateGreeksMarketInputs(params: {
+  spot: number;
+  strike: number;
+  timeToExpiryYears: number;
+  type: "CE" | "PE";
+  ltp?: number | null;
+  bid?: number | null;
+  ask?: number | null;
+  riskFreeRate?: number;
+  dividendYield?: number;
+}): GreeksInputValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const {
+    spot,
+    strike,
+    timeToExpiryYears,
+    type,
+    ltp,
+    bid,
+    ask,
+    riskFreeRate = 0.068,
+    dividendYield = 0.012,
+  } = params;
+
+  if (!Number.isFinite(spot) || spot <= 0) errors.push("Underlying spot price must be positive.");
+  if (!Number.isFinite(strike) || strike <= 0) errors.push("Strike price must be positive.");
+  if (!Number.isFinite(timeToExpiryYears) || timeToExpiryYears <= 0.00005) {
+    errors.push("Time to expiry must be strictly positive.");
+  }
+  if (!Number.isFinite(riskFreeRate) || riskFreeRate < 0 || riskFreeRate > 0.5) {
+    errors.push("Risk-free rate out of valid bounds [0, 50%].");
+  }
+  if (!Number.isFinite(dividendYield) || dividendYield < 0 || dividendYield > 0.5) {
+    errors.push("Dividend yield out of valid bounds [0, 50%].");
+  }
+
+  let resolvedMark: number | null = null;
+  if (bid != null && ask != null && bid > 0 && ask > 0) {
+    if (bid > ask) {
+      errors.push("Crossed market detected (bid > ask).");
+    } else {
+      resolvedMark = (bid + ask) / 2;
+      if ((ask - bid) / resolvedMark > 0.2) {
+        warnings.push("Wide bid/ask spread (>20%).");
+      }
+    }
+  }
+  if (resolvedMark === null && ltp != null && Number.isFinite(ltp) && ltp > 0) {
+    resolvedMark = ltp;
+  }
+  if (resolvedMark === null || resolvedMark <= 0) {
+    errors.push("Option premium (LTP or Bid/Ask mid) must be positive.");
+  } else if (errors.length === 0) {
+    const expQ = Math.exp(-dividendYield * timeToExpiryYears);
+    const expR = Math.exp(-riskFreeRate * timeToExpiryYears);
+    const lowerBound =
+      type === "CE"
+        ? Math.max(0, spot * expQ - strike * expR)
+        : Math.max(0, strike * expR - spot * expQ);
+    const upperBound = type === "CE" ? spot * expQ : strike * expR;
+    if (resolvedMark < lowerBound - 0.05) {
+      warnings.push("Market premium below European intrinsic lower bound.");
+    } else if (resolvedMark > upperBound + 0.05) {
+      errors.push("Market premium violates no-arbitrage upper bound.");
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    status: errors.length === 0 ? "VALID" : "INVALID INPUTS",
+    errors,
+    warnings,
+    resolvedMark,
+  };
+}
+
+export function summarizeChainGreeksInputs(params: {
+  spot: number;
+  results: ReadonlyArray<{ valid: boolean; crossed?: boolean; errors?: string[]; solvedIv?: number | null }>;
+}): GreeksChainValidationSummary {
+  if (!Number.isFinite(params.spot) || params.spot <= 0) {
+    return {
+      status: "INVALID INPUTS",
+      validContracts: 0,
+      invalidContracts: params.results.length,
+      crossedMarkets: 0,
+      errors: ["Underlying spot price is zero or invalid."],
+    };
+  }
+  if (params.results.length === 0) {
+    return {
+      status: "INVALID INPUTS",
+      validContracts: 0,
+      invalidContracts: 0,
+      crossedMarkets: 0,
+      errors: ["No option strikes available for BSM Greeks calculation."],
+    };
+  }
+
+  const validContracts = params.results.filter(
+    (r) => r.valid && (r.solvedIv == null || (r.solvedIv > 0 && r.solvedIv <= 500)),
+  ).length;
+  const crossedMarkets = params.results.filter((r) => r.crossed).length;
+  const invalidContracts = params.results.length - validContracts;
+  const errSet = new Set<string>();
+  for (const r of params.results) {
+    for (const e of r.errors ?? []) errSet.add(e);
+  }
+  const hasUsable = validContracts > 0 && crossedMarkets === 0;
+  if (crossedMarkets > 0) errSet.add(`${crossedMarkets} crossed-market leg(s) detected.`);
+  if (validContracts === 0) errSet.add("No contracts had valid premiums/inputs for IV convergence.");
+
+  return {
+    status: hasUsable ? "VALID" : "INVALID INPUTS",
+    validContracts,
+    invalidContracts,
+    crossedMarkets,
+    errors: [...errSet].slice(0, 6),
+  };
+}

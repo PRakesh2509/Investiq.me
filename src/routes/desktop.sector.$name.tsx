@@ -1,7 +1,7 @@
 import { Link, useParams } from "react-router";
 import { useEffect, useMemo, useState } from "react";
 import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
-import { getDhanQuotes } from "@/lib/dhan.functions";
+import { getIndianStockQuotes } from "@/lib/indian-stocks.functions";
 import { formatINR } from "@/lib/market-data";
 import { PremiumLoader } from "@/components/PremiumLoader";
 import { ArrowDownRight, ArrowUpRight, ChevronLeft, RefreshCw } from "lucide-react";
@@ -11,7 +11,7 @@ type Q = { symbol: string; name: string; price: number; changePct: number; volum
 export default function SectorPage() {
   const { name = "" } = useParams<{ name: string }>();
   const sector = decodeURIComponent(name);
-  const fetchQuotes = getDhanQuotes;
+  const fetchQuotes = getIndianStockQuotes;
   const [quotes, setQuotes] = useState<Q[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -1,15 +1,14 @@
+import { useState, type ChangeEvent } from "react";
 import {
-  BarChart3,
   CheckCircle2,
-  TrendingUp,
   Shield,
-  Layers,
-  HelpCircle,
+  Upload,
   X,
-  Award,
   Zap,
+  Award,
 } from "lucide-react";
-import type { BacktestValidationReport, ModelPerformanceMetrics } from "@/lib/strategy-backtest";
+import { runHistoricalCsvBacktest, type CsvBacktestReport } from "@/lib/csv-backtest";
+import type { BacktestValidationReport } from "@/lib/strategy-backtest";
 
 interface BacktestValidationModalProps {
   report: BacktestValidationReport | null;
@@ -22,6 +21,9 @@ export default function BacktestValidationModal({
   isOpen,
   onClose,
 }: BacktestValidationModalProps) {
+  const [csvReport, setCsvReport] = useState<CsvBacktestReport | null>(null);
+  const [csvError, setCsvError] = useState<string | null>(null);
+
   if (!isOpen || !report) return null;
 
   const { models, comparativeInsight, instrument, testPeriod } = report;
@@ -35,6 +37,24 @@ export default function BacktestValidationModal({
     (instrument || "").includes("DOW");
   const curSymbol = isGlobal ? "$" : "₹";
   const numLocale = isGlobal ? "en-US" : "en-IN";
+
+  const handleCsvUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCsvError(null);
+    const text = await file.text();
+    const res = runHistoricalCsvBacktest({
+      csvText: text,
+      instrument,
+      lotSize: isGlobal ? 1 : 75,
+    });
+    if (!res.ok) {
+      setCsvError(res.error || "Failed to parse historical OHLCV CSV.");
+      setCsvReport(null);
+      return;
+    }
+    setCsvReport(res);
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in duration-200">
@@ -160,6 +180,58 @@ export default function BacktestValidationModal({
               })}
             </tbody>
           </table>
+        </div>
+
+        {/* Historical CSV Import for Offline Walk-Forward Backtest */}
+        <div className="rounded-xl border border-border/80 bg-background/40 p-3.5 space-y-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-foreground flex items-center gap-1.5">
+                <Upload className="h-3.5 w-3.5 text-primary" />
+                <span>Historical CSV Backtest Import (Offline / Free-Plan Research Mode)</span>
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Upload OHLCV CSV (<code>date/timestamp, open, high, low, close, volume</code>, min 30 rows) for zero-lookahead walk-forward simulation.
+              </p>
+            </div>
+            <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 font-semibold text-primary hover:bg-primary/20 transition">
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import OHLCV CSV</span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                onChange={handleCsvUpload}
+                className="sr-only"
+              />
+            </label>
+          </div>
+          {csvError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2 text-rose-300">
+              {csvError}
+            </div>
+          )}
+          {csvReport && csvReport.ok && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-emerald-300 font-semibold">
+                <span>
+                  CSV Backtest Complete ({csvReport.barsImported} bars · {csvReport.periodStart} → {csvReport.periodEnd})
+                </span>
+                <span className="text-[10px] uppercase">{csvReport.source}</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                <div>Trades: <strong className="text-foreground">{csvReport.summary.totalTrades}</strong></div>
+                <div>Win Rate: <strong className="text-foreground">{csvReport.summary.winRatePct}%</strong></div>
+                <div>Profit Factor: <strong className="text-foreground">{csvReport.summary.profitFactor}</strong></div>
+                <div>Max DD: <strong className="text-foreground">{csvReport.summary.maxDrawdownPct}%</strong></div>
+                <div>
+                  Net P&amp;L:{" "}
+                  <strong className={csvReport.summary.totalNetPnlInr >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                    {curSymbol}{csvReport.summary.totalNetPnlInr.toLocaleString(numLocale)}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Cost & Slippage Reality Disclosure */}

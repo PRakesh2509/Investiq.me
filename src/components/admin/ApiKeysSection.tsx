@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { useAdmin } from "@/context/AdminContext";
 import { ApiKeyCard } from "./ApiKeyCard";
-import { DhanApiKeyCard } from "./DhanApiKeyCard";
+import { GrowwConnectionPanel } from "./GrowwConnectionPanel";
+import { MarketDataProviderCard } from "./MarketDataProviderCard";
+import { SystemConnectionIndicators } from "@/components/SystemConnectionIndicators";
 import { HighProfitTradesPanel } from "./HighProfitTradesPanel";
 import { ResponseConsole } from "./ResponseConsole";
 import { TradeExecutionGuide } from "./TradeExecutionGuide";
@@ -10,23 +12,32 @@ import { useApiKeyTester } from "./useApiKeyTester";
 import { useKeyActions } from "./useKeyActions";
 
 export function ApiKeysSection() {
-  const { keyStatus, settings } = useAdmin();
+  const { keyStatus } = useAdmin();
   const { fresh, busy, rotate, revoke, dismiss } = useKeyActions();
   const { testingEndpoint, testResult, setTestResult, runLiveTest } = useApiKeyTester();
-  const [serverDhanConnected, setServerDhanConnected] = useState(false);
+  const [serverGrowwConnected, setServerGrowwConnected] = useState(false);
 
-  useEffect(() => {
-    void fetch("/api/dhan/status")
+  const refreshGrowwCount = useCallback(() => {
+    void fetch("/api/groww/status", { headers: { "Cache-Control": "no-store" } })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { connected?: boolean; configured?: boolean } | null) => {
-        if (d) setServerDhanConnected(Boolean(d.connected || d.configured));
+      .then((d: { connected?: boolean; configured?: boolean; tokenPresent?: boolean } | null) => {
+        if (d) {
+          setServerGrowwConnected(Boolean(d.tokenPresent ?? (d.connected || d.configured)));
+        }
       })
       .catch(() => {});
-  }, [settings.dhanAccessToken]);
+  }, []);
+
+  useEffect(() => {
+    refreshGrowwCount();
+    const onUpdate = () => refreshGrowwCount();
+    window.addEventListener("investiq-groww-updated", onUpdate);
+    return () => window.removeEventListener("investiq-groww-updated", onUpdate);
+  }, [refreshGrowwCount]);
 
   const activeCount =
     [keyStatus.nse, keyStatus.global].filter((k) => k.configured).length +
-    (settings.dhanAccessToken || serverDhanConnected ? 1 : 0);
+    (serverGrowwConnected ? 1 : 0);
 
   return (
     <div className="space-y-6">
@@ -40,11 +51,13 @@ export function ApiKeysSection() {
             </span>
           </div>
           <p className="mt-1 text-xs text-muted-foreground max-w-2xl leading-relaxed">
-            Manage your DhanHQ live broker access token alongside dedicated REST API keys. Use the{" "}
-            <strong>DhanHQ Token</strong> for ultra-low latency live NSE feeds and order routing,
-            the <strong>1st Key</strong> to stream NSE F&amp;O signals &amp; option chains, and the{" "}
+            Manage your primary <strong>Groww Market Data API</strong> connection alongside
+            dedicated REST API keys. Use <strong>Groww Connection</strong> (market-data only, personal
+            account excluded) for live NSE/BSE quotes, historical candles &amp; option chains, the{" "}
+            <strong>1st Key</strong> for NSE F&amp;O research signals, and the{" "}
             <strong>2nd Key</strong> for Global index feeds.
           </p>
+          <SystemConnectionIndicators className="mt-3" />
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -64,8 +77,11 @@ export function ApiKeysSection() {
         </div>
       </div>
 
-      {/* SECTION 1: DhanHQ Broker Access Token Card */}
-      <DhanApiKeyCard />
+      {/* SECTION 1: Primary Groww Market Data API Connection */}
+      <GrowwConnectionPanel />
+
+      {/* SECTION 1B: Optional Alternative Market Data Provider */}
+      <MarketDataProviderCard />
 
       {/* SECTION 2: 1st Dedicated Key - NSE F&O */}
       <ApiKeyCard

@@ -29,6 +29,30 @@ export type Database = {
         };
         Relationships: [];
       };
+      broker_credentials: {
+        Row: {
+          provider: string;
+          client_id: string | null;
+          access_token_enc: string;
+          status: string;
+          updated_at: string;
+        };
+        Insert: {
+          provider: string;
+          client_id?: string | null;
+          access_token_enc: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Update: {
+          provider?: string;
+          client_id?: string | null;
+          access_token_enc?: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
       ipo_sent: {
         Row: {
           company: string | null;

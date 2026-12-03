@@ -2,11 +2,24 @@
  * Backend Live Market Feed & Incremental Indicator Service.
  *
  * Maintains the latest tick for Nifty 50, Bank Nifty, Fin Nifty, Sensex,
- * Midcap Nifty and watched equities via DhanHQ v2 marketfeed.
+ * Midcap Nifty and watched equities via Groww Market Data API (or active
+ * alternative authorized provider).
  * Computes indicators incrementally (EMA 9, EMA 21, VWAP, Supertrend, Volume).
  */
 
-import { getDhanOhlc, getDhanLtp, type DhanOhlcEntry } from "./dhan.server.ts";
+import {
+  ensureGrowwCredentialsLoaded,
+  getUnifiedGrowwStatus,
+  recordGrowwMarketDataSuccess,
+} from "./groww-token-store.server.ts";
+import { fetchGrowwQuote } from "./groww-quotes.server.ts";
+import {
+  ensureMarketDataProviderLoaded,
+  getMarketDataProviderStatus,
+  resolveActiveMarketDataProvider,
+  subscribeMarketDataReconnect,
+} from "./market-data-store.server.ts";
+import { getInstrumentQuote } from "./market-data-provider.server.ts";
 
 export interface LiveTick {
   symbol: string;
@@ -22,6 +35,8 @@ export interface LiveTick {
   timestampIst: string;
   isMarketOpen: boolean;
   marketStatusText: string;
+  unavailable?: boolean;
+  unavailableReason?: string;
   // Incremental indicators
   ema9: number;
   ema21: number;
@@ -47,6 +62,11 @@ interface IndicatorState {
 }
 
 const indicatorStore = new Map<string, IndicatorState>();
+
+subscribeMarketDataReconnect(() => {
+  liveFeedStore.clear();
+  indicatorStore.clear();
+});
 
 /**
  * Checks whether the Indian market is currently open (09:15 to 15:30 IST, Mon-Fri).
@@ -147,6 +167,7 @@ export function updateIncrementalTick(
     marketStatusText: isOpen
       ? `LIVE · updated ${istTime}`
       : `MARKET CLOSED · last update ${istTime}`,
+    unavailable: false,
     ema9: state.ema9,
     ema21: state.ema21,
     vwap,
@@ -161,51 +182,106 @@ export function updateIncrementalTick(
 }
 
 /**
- * Retrieves the latest tick for a symbol from the live store or refreshes from Dhan.
+ * Retrieves the latest tick for a symbol from Groww (primary) or the active authorized Market Data Provider.
  */
-export async function getLiveTick(symbol: string): Promise<LiveTick> {
+export async function getLiveTick(
+  symbol: string,
+  opts?: { forceRefresh?: boolean },
+): Promise<LiveTick> {
   const clean = symbol.toUpperCase().replace(/\.NS$|\.BO$/i, "").trim();
+
+  await ensureGrowwCredentialsLoaded();
+  await ensureMarketDataProviderLoaded();
+  const activeMd = resolveActiveMarketDataProvider();
+  const mdStatus = getMarketDataProviderStatus();
+  const growwStatus = getUnifiedGrowwStatus();
   const existing = liveFeedStore.get(clean);
-  const isFresh = existing && Date.now() - existing.timestamp < 3000;
+  const providerHealthy =
+    activeMd !== "none" ? mdStatus.connected : growwStatus.connected && !growwStatus.isExpired;
+  const isFresh =
+    !opts?.forceRefresh &&
+    Boolean(existing) &&
+    providerHealthy &&
+    Date.now() - (existing?.timestamp ?? 0) < 3000;
 
   if (isFresh && existing) {
     return existing;
   }
 
-  // Refresh from Dhan Live OHLC feed
-  try {
-    const ohlcMap = await getDhanOhlc([clean]);
-    const entry = ohlcMap?.[clean];
-    if (entry && entry.price > 0) {
-      return updateIncrementalTick(clean, entry.price, entry);
+  if (activeMd === "upstox" || activeMd === "custom_rest") {
+    try {
+      const q = await getInstrumentQuote({ symbol: clean });
+      if (q && q.price > 0) {
+        return updateIncrementalTick(clean, q.price, {
+          open: q.open,
+          high: q.high,
+          low: q.low,
+          close: q.prevClose,
+          volume: q.volume,
+        });
+      }
+    } catch {
+      // fall through cleanly to unavailable state
     }
-  } catch {
-    // If Dhan live fails, check if we have an existing tick
   }
 
-  if (existing) {
+  if (activeMd === "groww" || (growwStatus.connected && !growwStatus.isExpired)) {
+    try {
+      const q = await fetchGrowwQuote(clean);
+      if (q && q.price > 0) {
+        recordGrowwMarketDataSuccess(q.symbol);
+        return updateIncrementalTick(clean, q.price, {
+          open: q.open,
+          high: q.high,
+          low: q.low,
+          close: q.prevClose,
+          volume: q.volume,
+        });
+      }
+    } catch {
+      // Fall through cleanly to honest unavailable state below
+    }
+  }
+
+  const latestGroww = getUnifiedGrowwStatus();
+  const latestMd = getMarketDataProviderStatus();
+  if (existing && (latestMd.connected || (latestGroww.connected && !latestGroww.isExpired))) {
     return existing;
   }
 
-  // Fallback realistic baseline if market is completely offline
-  const fallbackPrices: Record<string, number> = {
-    NIFTY: 24650.0,
-    "NIFTY 50": 24650.0,
-    BANKNIFTY: 52400.0,
-    "BANK NIFTY": 52400.0,
-    FINNIFTY: 24200.0,
-    "FIN NIFTY": 24200.0,
-    SENSEX: 80800.0,
-    MIDCPNIFTY: 12850.0,
-    "MIDCAP NIFTY": 12850.0,
-  };
-  const base = fallbackPrices[clean] ?? 1000.0;
-  return updateIncrementalTick(clean, base, {
-    open: base,
-    high: base * 1.005,
-    low: base * 0.995,
-    close: base,
-    volume: 500000,
-  });
-}
+  const istTime = formatIstTimestamp();
+  const reason =
+    activeMd !== "none" && activeMd !== "groww"
+      ? latestMd.lastError || `${latestMd.providerLabel} did not return a live quote.`
+      : latestGroww.lastError ||
+        (!latestGroww.configured
+          ? "Groww Market Data API not connected."
+          : latestGroww.isExpired
+            ? `Groww Access Token expired (${latestGroww.validUntil ?? "06:00 AM IST daily"}).`
+            : "Groww Market Data API did not return a live quote.");
 
+  return {
+    symbol: clean,
+    price: 0,
+    open: 0,
+    high: 0,
+    low: 0,
+    close: 0,
+    volume: 0,
+    change: 0,
+    changePct: 0,
+    timestamp: Date.now(),
+    timestampIst: istTime,
+    isMarketOpen: isIndianMarketOpenNow(),
+    marketStatusText: `${activeMd !== "none" ? latestMd.providerLabel : latestGroww.feedSource} · ${reason}`,
+    unavailable: true,
+    unavailableReason: reason,
+    ema9: 0,
+    ema21: 0,
+    vwap: 0,
+    supertrend: {
+      value: 0,
+      direction: "UP",
+    },
+  };
+}

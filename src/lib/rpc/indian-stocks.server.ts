@@ -1,8 +1,11 @@
 import { createServerFn } from "../server-fn.server.ts";
 import { z } from "zod";
-import { ensureDhanCredentialsLoaded, getDhanChartCandles } from "../dhan.server.ts";
-import { getDhanTokenStatus } from "../dhan-instrument-master.server.ts";
-import { fetchDhanQuotes } from "../dhan-quotes.server.ts";
+import { fetchGrowwChartCandles, fetchGrowwQuotes } from "../groww-quotes.server.ts";
+import {
+  ensureGrowwCredentialsLoaded,
+  getUnifiedGrowwStatus,
+  recordGrowwMarketDataSuccess,
+} from "../groww-token-store.server.ts";
 import { NIFTY_UNIVERSE, NiftyStock } from "../nifty-universe";
 import {
   TtlCache,
@@ -15,34 +18,36 @@ import {
   type FreshnessStatus,
 } from "../provider-utils.ts";
 
-async function describeStockDhanFailure(subject: string) {
-  await ensureDhanCredentialsLoaded();
-  const ts = getDhanTokenStatus();
-  if (ts.statusCode === "NOT_CONNECTED") {
+async function describeStockFeedFailure(subject: string) {
+  await ensureGrowwCredentialsLoaded();
+  const ts = getUnifiedGrowwStatus();
+  if (!ts.configured) {
     return {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "DhanHQ API Not Connected",
-      error: `DhanHQ API is not connected. Click "Connect Dhan / Update Token" to add your Client ID & 24-hr Access Token.`,
+      feedSource: "Groww API Not Connected",
+      error: `Groww Market Data API is not connected. Add Groww API credentials in Admin Panel -> API Keys.`,
     };
   }
-  if (ts.statusCode === "TOKEN_EXPIRED") {
+  if (ts.isExpired || ts.statusCode === "TOKEN_EXPIRED") {
     return {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "DhanHQ Token Expired",
-      error: `DhanHQ Access Token expired (${ts.validUntil ?? "24h expiry"}). Generate a fresh token on web.dhan.co and click "Connect Dhan / Update Token".`,
+      feedSource: "Groww Token Expired",
+      error: `Groww Access Token expired (${ts.validUntil ?? "06:00 AM IST daily"}). Renew authentication in Admin Panel -> Groww Connection.`,
     };
   }
-  if (ts.statusCode === "DATA_PLAN_REQUIRED") {
+  if (ts.statusCode === "SUBSCRIPTION_INACTIVE" || ts.statusCode === "APPROVAL_REQUIRED") {
     return {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "DhanHQ Free Plan (Data APIs Required)",
-      error: `Your DhanHQ trading token is valid, but live ${subject} require Dhan's Data APIs Plan (${ts.authError ?? "Current plan: Free Plan"}). Subscribe under web.dhan.co -> Profile -> Trading & Data APIs.`,
+      feedSource: "Groww Approval / Subscription Required",
+      error:
+        ts.lastError ||
+        `Live ${subject} require active Groww Market Data authorization & daily approval.`,
     };
   }
   if (ts.statusCode === "AUTH_REJECTED") {
@@ -50,16 +55,16 @@ async function describeStockDhanFailure(subject: string) {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "DhanHQ Auth Rejected",
-      error: `DhanHQ rejected authentication for ${subject}: ${ts.authError ?? "Verify your Client ID and Access Token."}`,
+      feedSource: "Groww Auth Rejected",
+      error: `Groww rejected authentication for ${subject}: ${ts.authError ?? "Verify your Groww API Key & Token."}`,
     };
   }
   return {
     statusCode: ts.statusCode,
     authError: ts.authError,
     validUntil: ts.validUntil,
-    feedSource: "DhanHQ Live Feed Unavailable",
-    error: `Live price data for ${subject} was not returned by DhanHQ right now. Retry or try the 1D interval.`,
+    feedSource: "Groww Live Feed Unavailable",
+    error: `Live price data for ${subject} was not returned by Groww Market Data API right now. Retry or try the 1D interval.`,
   };
 }
 
@@ -86,7 +91,7 @@ const quoteCache = new TtlCache<{ quotes: LiveStockQuote[]; feedSource: string }
 const round2 = (n: number) => +n.toFixed(2);
 
 /**
- * 100% Dhan-backed stock quotes for the Nifty universe or an arbitrary symbol list.
+ * Groww Market Data backed stock quotes for the Nifty universe or an arbitrary symbol list.
  */
 export const getIndianStockQuotes = createServerFn({ method: "POST" })
   .validator((d) =>
@@ -133,12 +138,12 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
 
     try {
       const symbolsToFetch = targetUniverse.map((u) => u.symbol);
-      const dhanQuotes = await fetchDhanQuotes(symbolsToFetch);
+      const growwQuotes = await fetchGrowwQuotes(symbolsToFetch);
       const quotes: LiveStockQuote[] = [];
 
       for (let i = 0; i < targetUniverse.length; i++) {
         const item = targetUniverse[i];
-        const q = dhanQuotes[i];
+        const q = growwQuotes[i];
         if (q && q.price > 0) {
           quotes.push({
             symbol: item.symbol,
@@ -155,14 +160,15 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
             high52: q.high52 ?? 0,
             low52: q.low52 ?? 0,
             week52Available: q.high52 !== undefined,
-            feedSource: "DhanHQ Live Direct Feed",
+            feedSource: "Groww Live Direct Feed",
             freshnessStatus: marketOpen ? "LIVE" : "MARKET_CLOSED",
           });
         }
       }
 
       if (quotes.length > 0) {
-        const payload = { quotes, feedSource: "DhanHQ Live Direct Feed" };
+        recordGrowwMarketDataSuccess(quotes[0].symbol);
+        const payload = { quotes, feedSource: "Groww Live Direct Feed" };
         quoteCache.set(cacheKey, payload);
         return {
           ok: true,
@@ -182,7 +188,7 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
       return {
         ok: true,
         quotes: stale.value.quotes,
-        feedSource: "DhanHQ Marketfeed (Cached)",
+        feedSource: "Groww Market Data (Cached)",
         isSimulated: false,
         freshnessStatus: marketOpen
           ? ("STALE" as FreshnessStatus)
@@ -190,7 +196,7 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
       };
     }
 
-    const diag = await describeStockDhanFailure("stock quotes");
+    const diag = await describeStockFeedFailure("stock quotes");
     return {
       ok: false,
       quotes: [],
@@ -265,11 +271,12 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
                   ? 1440
                   : 5;
 
-        const dhanCandles = await getDhanChartCandles(cleanSym, data.range, intervalMins);
-        if (dhanCandles && dhanCandles.length > 0) {
+        const growwCandles = await fetchGrowwChartCandles(cleanSym, data.range, intervalMins);
+        if (growwCandles && growwCandles.length > 0) {
+          recordGrowwMarketDataSuccess(cleanSym);
           const is1d = data.range === "1d";
           const is5d = data.range === "5d";
-          const points: StockChartPoint[] = dhanCandles.map((c) => {
+          const points: StockChartPoint[] = growwCandles.map((c) => {
             const d = new Date(c.t);
             const t = is1d
               ? d.toLocaleTimeString("en-IN", {
@@ -315,10 +322,10 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
             };
           });
           const chartMeta: StockChartMeta = {
-            open: round2(dhanCandles[0].open),
-            dayHigh: round2(Math.max(...dhanCandles.map((c) => c.high))),
-            dayLow: round2(Math.min(...dhanCandles.map((c) => c.low))),
-            regularMarketVolume: dhanCandles.reduce((s, c) => s + c.volume, 0),
+            open: round2(growwCandles[0].open),
+            dayHigh: round2(Math.max(...growwCandles.map((c) => c.high))),
+            dayLow: round2(Math.min(...growwCandles.map((c) => c.low))),
+            regularMarketVolume: growwCandles.reduce((s, c) => s + c.volume, 0),
             regularMarketPrice: points[points.length - 1]?.price ?? 0,
             previousClose: points[0]?.price ?? 0,
             currency: "INR",
@@ -327,7 +334,7 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
             ok: true,
             points,
             meta: chartMeta,
-            feedSource: "DhanHQ Historical",
+            feedSource: "Groww Historical",
             isSimulated: false,
           };
         }
@@ -335,7 +342,7 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
         // ignore
       }
 
-      const diag = await describeStockDhanFailure(`${cleanSym} chart candles`);
+      const diag = await describeStockFeedFailure(`${cleanSym} chart candles`);
       return {
         ok: false,
         points: [],

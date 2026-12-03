@@ -75,7 +75,7 @@ export class MarketRiskService {
     const premiumTurnover = premium * totalShares;
     const legsCount = isSpread ? 2 : 1;
 
-    // 1. Brokerage: ₹20 per order/leg (Standard discount broker e.g., Zerodha/Dhan/Groww)
+    // 1. Brokerage: ₹20 per order/leg (Standard SEBI-registered discount broker)
     const brokerage = 20 * legsCount * 2; // entry + exit
 
     // 2. STT (Securities Transaction Tax): 0.0625% on sell premium

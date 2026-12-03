@@ -1,28 +1,35 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
 
 /**
- * Server feed endpoint for DhanHQ market data ticks (100% Dhan-backed).
+ * Server feed endpoint for Groww market data ticks.
  */
 export const Route = defineApiRoute("/api/market-feed")({
   server: {
     handlers: {
       GET: async ({ request }) => {
         const { getLiveTick, isIndianMarketOpenNow } = await import("@/lib/live-feed.server");
+        const { ensureGrowwCredentialsLoaded, getUnifiedGrowwStatus } = await import(
+          "@/lib/groww-token-store.server"
+        );
         const url = new URL(request.url);
         const symbol = url.searchParams.get("symbol") || "NIFTY 50";
         try {
+          await ensureGrowwCredentialsLoaded();
           const isOpen = isIndianMarketOpenNow();
           const tick = await getLiveTick(symbol);
+          const status = getUnifiedGrowwStatus();
           return Response.json(
             {
-              ok: true,
+              ok: !tick.unavailable,
               symbol,
               isMarketOpen: isOpen,
               tick,
-              feedSource: "DhanHQ Live Direct Feed v2",
+              feedSource: status.feedSource,
+              growwStatus: status,
               timestamp: Date.now(),
             },
             {
+              status: tick.unavailable ? 503 : 200,
               headers: {
                 "Content-Type": "application/json",
                 "Cache-Control": "no-store",

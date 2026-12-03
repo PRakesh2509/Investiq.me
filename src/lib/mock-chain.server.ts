@@ -1,15 +1,15 @@
 /**
  * Synthetic option-chain + trade-plan generator for TEST alerts only.
  *
- * Used when Upstox credentials are missing/expired so test Telegram alerts can
- * still be exercised end-to-end. Values are randomised and NOT market data.
- *
- * SAFETY GATE: both builders throw MockDataDisabledError unless the environment variable
- * ALLOW_MOCK_DATA is exactly "true". Production must never emit simulated chains. Chains built
- * here carry isSimulated: true and dataSource: "mock" so they can be badged downstream.
+ * Used only when ALLOW_MOCK_DATA=true in non-production test scripts.
+ * Values are randomised and NOT market data. Production never emits simulated chains.
  */
 
-import type { OptionChain, OptionRow, OptionSide } from "./upstox.server";
+import type {
+  UiOptionChain as OptionChain,
+  UiOptionRow as OptionRow,
+  UiOptionSide as OptionSide,
+} from "./groww-chain-adapter.server.ts";
 import type { AiTradePlan, PremiumTrade } from "./ai-trades";
 import { allowMockData, nextThursdayISO } from "./provider-utils";
 
@@ -86,6 +86,7 @@ export function buildMockChain(symbol: string): OptionChain {
       strike,
       call: side(cPrem, cOi, strike < spot ? rnd(0.55, 0.9) : rnd(0.1, 0.45)),
       put: side(pPrem, pOi, strike > spot ? -rnd(0.55, 0.9) : -rnd(0.1, 0.45)),
+      pcr: cOi > 0 ? r2(pOi / cOi) : 1,
     });
   }
 
@@ -107,6 +108,7 @@ export function buildMockChain(symbol: string): OptionChain {
     rows,
     generatedAt: Date.now(),
     isSimulated: true,
+    stale: true,
     dataSource: "mock",
   };
 }

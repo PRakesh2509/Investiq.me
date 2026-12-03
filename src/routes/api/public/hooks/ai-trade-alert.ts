@@ -53,55 +53,42 @@ export const Route = defineApiRoute("/api/public/hooks/ai-trade-alert")({
           if (!token) return hookFailure("TELEGRAM_BOT_TOKEN not configured", 503);
           const chatIds = resolveChatIds(body?.chatIds);
 
-          const { ensureDhanCredentialsLoaded, sendTelegramTokenExpiredWarning } =
-            await import("@/lib/dhan.server.ts");
-          const { getDhanTokenStatus } = await import("@/lib/dhan-instrument-master.server.ts");
+          const { ensureGrowwCredentialsLoaded, getUnifiedGrowwStatus } = await import(
+            "@/lib/groww-token-store.server.ts"
+          );
+          const { sendTelegramGrowwTokenWarning } = await import("@/lib/telegram.server.ts");
           const { claimOnce, releaseClaim } = await import("@/lib/hook-dedupe.server.ts");
           const { dateStr: today } = getIstTime();
 
-          await ensureDhanCredentialsLoaded(true);
-          const tokenStatus = getDhanTokenStatus();
-          if (tokenStatus.statusCode === "DATA_PLAN_REQUIRED") {
-            await sendTelegramTokenExpiredWarning(tokenStatus.authError ?? undefined);
+          await ensureGrowwCredentialsLoaded(true);
+          const tokenStatus = getUnifiedGrowwStatus();
+          if (
+            tokenStatus.authStatus === "SUBSCRIPTION_REQUIRED" ||
+            tokenStatus.authStatus === "APPROVAL_REQUIRED"
+          ) {
+            await sendTelegramGrowwTokenWarning(tokenStatus.lastError ?? undefined);
             return Response.json({
               ok: false,
-              error: "DHAN_DATA_PLAN_REQUIRED",
+              error: `GROWW_${tokenStatus.authStatus}`,
               validUntil: tokenStatus.validUntil,
             });
           }
-          if (tokenStatus.isExpired && tokenStatus.configured) {
-            const expiryKey = `DHAN_TOKEN_EXPIRED|${today}`;
-            const expiryClaim = force
-              ? ("claimed" as const)
-              : await claimOnce(
-                  "ai_trade_sent",
-                  { trade_key: expiryKey, sent_date: today },
-                  `${expiryKey}|${today}`,
-                );
-            if (expiryClaim !== "duplicate") {
-              let sentExpiry = 0;
-              for (const cid of chatIds) {
-                const ok = await sendMessage(
-                  token,
-                  cid,
-                  `🚨 <b>InvestIQ System Alert: Dhan Access Token Expired</b>\n\n` +
-                    `Token expired at <code>${tokenStatus.validUntil ?? "recently"}</code>.\n` +
-                    `Daily token renewal is required. Please update DHAN_ACCESS_TOKEN in Admin Settings / Dhan Connect to resume real-time derivatives market feeds.`,
-                );
-                if (ok) sentExpiry++;
-              }
-              if (sentExpiry === 0 && !force) {
-                await releaseClaim(
-                  "ai_trade_sent",
-                  { trade_key: expiryKey, sent_date: today },
-                  `${expiryKey}|${today}`,
-                );
-              }
-            }
+          if (
+            tokenStatus.configured &&
+            (tokenStatus.isExpired || tokenStatus.authStatus === "AUTH_ERROR")
+          ) {
+            await sendTelegramGrowwTokenWarning(
+              tokenStatus.lastError ??
+                `Groww token expired (${tokenStatus.validUntil ?? "06:00 AM IST daily"})`,
+            );
             return Response.json({
               ok: false,
-              error: "DHAN_TOKEN_EXPIRED",
+              error:
+                tokenStatus.authStatus === "AUTH_ERROR"
+                  ? "GROWW_AUTH_REJECTED"
+                  : "GROWW_TOKEN_EXPIRED",
               validUntil: tokenStatus.validUntil,
+              lastError: tokenStatus.lastError,
             });
           }
 

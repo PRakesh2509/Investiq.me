@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import FnoIndiaTV from "@/components/tradingview/FnoIndiaTV";
 import FnoView from "@/components/FnoView";
+import { LiveGeekViewPanel } from "@/components/option-chain/LiveGeekViewPanel";
 
 export default function FnoIndiaPage() {
   useEffect(() => {
@@ -18,6 +19,8 @@ export default function FnoIndiaPage() {
       </div>
 
       <FnoIndiaTV />
+
+      <LiveGeekViewPanel underlyingLabel="NIFTY" optionFilter="ALL" strikeWindow={10} />
 
       <FnoView market="india" title="Confluence signals · India" currency="INR" />
     </div>

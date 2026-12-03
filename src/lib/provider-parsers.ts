@@ -76,65 +76,10 @@ export interface ChartData {
 }
 
 /* ----------------------------------------------------------------------------------------- */
-/* DhanHQ v2                                                                                 */
+/* Normalized Chain Interfaces & Groww v1 Parsers                                            */
 /* ----------------------------------------------------------------------------------------- */
 
-const DhanSegmentMap = z.record(z.record(z.unknown())).optional().catch(undefined);
-const DhanMarketFeedEnvelope = z.object({
-  data: z
-    .object({
-      NSE_EQ: DhanSegmentMap,
-      IDX_I: DhanSegmentMap,
-      BSE_EQ: DhanSegmentMap,
-      NSE_FNO: DhanSegmentMap,
-    })
-    .optional()
-    .catch(undefined),
-});
-
-export interface DhanQuoteRow {
-  segment: string;
-  securityId: number;
-  lastPrice: number;
-  open: number;
-  high: number;
-  low: number;
-  /** Dhan's ohlc.close is the previous session close while the market is live. */
-  close: number;
-  volume: number;
-}
-
-/** Parses both /marketfeed/ltp and /marketfeed/ohlc responses. */
-export function parseDhanMarketFeed(json: unknown): DhanQuoteRow[] {
-  const env = DhanMarketFeedEnvelope.safeParse(json);
-  if (!env.success || !env.data.data) return [];
-  const rows: DhanQuoteRow[] = [];
-  for (const [segment, byId] of Object.entries(env.data.data)) {
-    if (!byId) continue;
-    for (const [idStr, raw] of Object.entries(byId)) {
-      const id = Number(idStr);
-      if (!Number.isFinite(id)) continue;
-      const ohlc = (typeof raw.ohlc === "object" && raw.ohlc !== null ? raw.ohlc : {}) as Record<
-        string,
-        unknown
-      >;
-      const last = rawNum(raw.last_price);
-      rows.push({
-        segment,
-        securityId: id,
-        lastPrice: last,
-        open: rawNum(ohlc.open),
-        high: rawNum(ohlc.high),
-        low: rawNum(ohlc.low),
-        close: rawNum(ohlc.close),
-        volume: rawNum(raw.volume),
-      });
-    }
-  }
-  return rows;
-}
-
-export interface DhanCandle {
+export interface GrowwCandlePoint {
   /** epoch ms */
   t: number;
   price: number;
@@ -144,33 +89,32 @@ export interface DhanCandle {
   low: number;
 }
 
-const DhanCandlesEnvelope = z.object({
-  timestamp: nullableNumArray,
-  open: nullableNumArray,
-  high: nullableNumArray,
-  low: nullableNumArray,
-  close: nullableNumArray,
-  volume: nullableNumArray,
+const GrowwCandleEnvelope = z.object({
+  candles: z.array(z.array(z.unknown())).optional().catch(undefined),
 });
 
-export function parseDhanCandles(json: unknown): DhanCandle[] {
-  const env = DhanCandlesEnvelope.safeParse(json);
-  if (!env.success) return [];
-  const { timestamp = [], open = [], high = [], low = [], close = [], volume = [] } = env.data;
-  const out: DhanCandle[] = [];
-  for (let i = 0; i < timestamp.length; i++) {
-    const rawT = timestamp[i];
-    const c = close[i];
-    if (typeof rawT !== "number" || typeof c !== "number" || !Number.isFinite(c)) continue;
-    // Dhan may return seconds or milliseconds.
-    const t = rawT > 1e11 ? rawT : rawT * 1000;
+export function parseGrowwCandles(json: unknown): GrowwCandlePoint[] {
+  const root = z.object({ payload: z.unknown().optional() }).passthrough().safeParse(json);
+  const body = root.success ? (root.data.payload ?? json) : json;
+  const env = GrowwCandleEnvelope.safeParse(body);
+  if (!env.success || !env.data.candles) return [];
+  const out: GrowwCandlePoint[] = [];
+  for (const row of env.data.candles) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const rawT = Number(row[0]);
+    const o = Number(row[1]);
+    const h = Number(row[2]);
+    const l = Number(row[3]);
+    const c = Number(row[4]);
+    const v = Number(row[5] ?? 0);
+    if (!Number.isFinite(rawT) || !Number.isFinite(c) || c <= 0) continue;
     out.push({
-      t,
+      t: rawT > 1e11 ? rawT : rawT * 1000,
+      open: Number.isFinite(o) && o > 0 ? o : c,
+      high: Number.isFinite(h) && h > 0 ? h : c,
+      low: Number.isFinite(l) && l > 0 ? l : c,
       price: c,
-      volume: volume[i] ?? 0,
-      open: open[i] ?? c,
-      high: high[i] ?? c,
-      low: low[i] ?? c,
+      volume: Number.isFinite(v) && v >= 0 ? v : 0,
     });
   }
   return out;
@@ -190,6 +134,7 @@ export interface ParsedChainLeg {
   gamma?: number;
   theta?: number;
   vega?: number;
+  rho?: number;
 }
 
 export interface ParsedChainRow {
@@ -198,173 +143,91 @@ export interface ParsedChainRow {
   pe: ParsedChainLeg;
 }
 
-export interface ParsedDhanChain {
+export interface ParsedGrowwChain {
   spot?: number;
   expiry?: string;
   rows: ParsedChainRow[];
 }
 
-const DhanLegSchema = z
+const GrowwLegSchema = z
   .object({
-    last_price: optNum,
     ltp: optNum,
-    oi: optNum,
+    last_price: optNum,
     open_interest: optNum,
-    previous_oi: optNum,
+    oi: optNum,
     prev_oi: optNum,
-    oi_day_change: optNum,
-    oi_change: optNum,
     volume: optNum,
-    implied_volatility: optNum,
     iv: optNum,
-    top_bid_price: optNum,
-    bid_price: optNum,
-    best_bid: optNum,
-    top_bid_quantity: optNum,
-    bid_qty: optNum,
-    top_ask_price: optNum,
-    ask_price: optNum,
-    best_ask: optNum,
-    top_ask_quantity: optNum,
-    ask_qty: optNum,
+    implied_volatility: optNum,
     greeks: z
-      .object({ delta: optNum, gamma: optNum, theta: optNum, vega: optNum })
+      .object({
+        delta: optNum,
+        gamma: optNum,
+        theta: optNum,
+        vega: optNum,
+        rho: optNum,
+        iv: optNum,
+      })
       .optional()
       .catch(undefined),
   })
   .passthrough();
 
-function legFrom(raw: unknown): ParsedChainLeg {
-  const p = DhanLegSchema.safeParse(raw ?? {});
+function growwLegFrom(raw: unknown): ParsedChainLeg {
+  const p = GrowwLegSchema.safeParse(raw ?? {});
   if (!p.success) return {};
   const l = p.data;
-  const oi = l.oi ?? l.open_interest;
-  const prevOi =
-    l.previous_oi ??
-    l.prev_oi ??
-    (oi !== undefined && l.oi_day_change !== undefined
-      ? oi - l.oi_day_change
-      : oi !== undefined && l.oi_change !== undefined
-        ? oi - l.oi_change
-        : undefined);
+  const g = l.greeks;
   return {
-    ltp: l.last_price ?? l.ltp,
-    oi,
-    prevOi,
+    ltp: l.ltp ?? l.last_price,
+    oi: l.open_interest ?? l.oi,
+    prevOi: l.prev_oi,
     volume: l.volume,
-    iv: l.implied_volatility ?? l.iv,
-    bid: l.top_bid_price ?? l.bid_price ?? l.best_bid,
-    bidQty: l.top_bid_quantity ?? l.bid_qty,
-    ask: l.top_ask_price ?? l.ask_price ?? l.best_ask,
-    askQty: l.top_ask_quantity ?? l.ask_qty,
-    delta: l.greeks?.delta,
-    gamma: l.greeks?.gamma,
-    theta: l.greeks?.theta,
-    vega: l.greeks?.vega,
+    iv: g?.iv ?? l.iv ?? l.implied_volatility,
+    delta: g?.delta,
+    gamma: g?.gamma,
+    theta: g?.theta,
+    vega: g?.vega,
+    rho: g?.rho,
   };
 }
 
-const DhanChainBody = z
-  .object({
-    last_price: optNum,
-    spot: optNum,
-    underlying_spot_price: optNum,
-    expiry: optStr,
-    expiry_date: optStr,
-    // v2 returns an object keyed by strike ("25650.000000"); older docs showed an array.
-    oc: z
-      .union([z.record(z.unknown()), z.array(z.unknown())])
-      .optional()
-      .catch(undefined),
-    option_chains: z.array(z.unknown()).optional().catch(undefined),
-  })
-  .passthrough();
+export function parseGrowwOptionChain(json: unknown): ParsedGrowwChain | null {
+  if (typeof json !== "object" || json === null) return null;
+  const root = (json as { payload?: unknown }).payload ?? json;
+  if (typeof root !== "object" || root === null) return null;
+  const rec = root as Record<string, unknown>;
+  const strikesObj = rec.strikes;
+  if (!strikesObj || typeof strikesObj !== "object" || Array.isArray(strikesObj)) return null;
 
-export function parseDhanOptionChain(json: unknown): ParsedDhanChain | null {
-  const root = z.object({ data: z.unknown().optional() }).passthrough().safeParse(json);
-  if (!root.success) return null;
-  const bodyRaw = root.data.data ?? json;
-  const body = DhanChainBody.safeParse(bodyRaw);
-  if (!body.success) return null;
-  const b = body.data;
   const rows: ParsedChainRow[] = [];
-
-  const ocRaw = b.oc ?? b.option_chains;
-  if (Array.isArray(ocRaw)) {
-    for (const item of ocRaw) {
-      if (typeof item !== "object" || item === null) continue;
-      const rec = item as Record<string, unknown>;
-      const strike = rawNum(rec.strike_price ?? rec.strike);
-      if (strike <= 0) continue;
-      rows.push({
-        strike,
-        ce: legFrom(rec.ce ?? rec.call_option),
-        pe: legFrom(rec.pe ?? rec.put_option),
-      });
-    }
-  } else if (ocRaw && typeof ocRaw === "object") {
-    for (const [strikeKey, item] of Object.entries(ocRaw)) {
-      const strike = Number(strikeKey);
-      if (!Number.isFinite(strike) || strike <= 0 || typeof item !== "object" || item === null)
-        continue;
-      const rec = item as Record<string, unknown>;
-      rows.push({
-        strike,
-        ce: legFrom(rec.ce ?? rec.call_option),
-        pe: legFrom(rec.pe ?? rec.put_option),
-      });
-    }
+  for (const [kStr, pair] of Object.entries(strikesObj as Record<string, unknown>)) {
+    const strike = Number(kStr);
+    if (!Number.isFinite(strike) || strike <= 0 || typeof pair !== "object" || pair === null) continue;
+    const p = pair as Record<string, unknown>;
+    rows.push({
+      strike,
+      ce: growwLegFrom(p.CE ?? p.ce),
+      pe: growwLegFrom(p.PE ?? p.pe),
+    });
   }
-  rows.sort((a, b2) => a.strike - b2.strike);
+  rows.sort((a, b) => a.strike - b.strike);
   if (rows.length === 0) return null;
+  const spot = optNum.parse(rec.underlying_ltp ?? rec.spot_price);
   return {
-    spot: b.last_price ?? b.spot ?? b.underlying_spot_price,
-    expiry: b.expiry ?? b.expiry_date,
+    spot,
+    expiry: optStr.parse(rec.expiry_date),
     rows,
   };
 }
 
-export function parseDhanExpiryList(json: unknown): string[] {
-  const env = z.object({ data: z.array(z.unknown()).optional().catch(undefined) }).safeParse(json);
+export function parseGrowwExpiryList(json: unknown): string[] {
+  const root = typeof json === "object" && json !== null ? ((json as { payload?: unknown }).payload ?? json) : json;
+  const env = z.object({ expiries: z.array(z.unknown()).optional().catch(undefined) }).safeParse(root);
   if (!env.success) return [];
-  return (env.data.data ?? [])
+  return (env.data.expiries ?? [])
     .filter((x): x is string => typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x))
     .sort();
-}
-
-const DhanHoldingSchema = z
-  .object({
-    tradingSymbol: optStr,
-    symbolName: optStr,
-    securityId: z.union([z.string(), z.number()]).optional().catch(undefined),
-    isin: optStr,
-    exchange: optStr,
-    totalQty: optNum,
-    dpQty: optNum,
-    availableQty: optNum,
-    quantity: optNum,
-    avgCostPrice: optNum,
-    averagePrice: optNum,
-    closePrice: optNum,
-  })
-  .passthrough();
-
-export type DhanRawHolding = z.infer<typeof DhanHoldingSchema>;
-
-/** Accepts `[...]` or `{ data: [...] }`. Returns null when the shape is unrecognised. */
-export function parseDhanHoldings(json: unknown): DhanRawHolding[] | null {
-  const arr = Array.isArray(json)
-    ? json
-    : typeof json === "object" && json !== null && Array.isArray((json as { data?: unknown }).data)
-      ? (json as { data: unknown[] }).data
-      : null;
-  if (!arr) return null;
-  const out: DhanRawHolding[] = [];
-  for (const item of arr) {
-    const p = DhanHoldingSchema.safeParse(item);
-    if (p.success) out.push(p.data);
-  }
-  return out;
 }
 
 /* ----------------------------------------------------------------------------------------- */

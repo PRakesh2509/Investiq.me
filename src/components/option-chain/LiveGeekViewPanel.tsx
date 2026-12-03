@@ -47,10 +47,12 @@ type FocusedGreekKey =
   | "gamma"
   | "theta"
   | "vega"
+  | "rho"
   | "vanna"
   | "charm"
   | "volga"
   | "iv"
+  | "skew"
   | "gex";
 
 const DEFAULT_ALGO: GeekAlgorithmParams = {
@@ -212,7 +214,7 @@ export function LiveGeekViewPanel({
             </div>
             <p className="text-[11px] text-muted-foreground">
               {payload?.source ??
-                "InvestIQ Custom Generalized BSM + 2nd-Order Greeks over DhanHQ v2"}{" "}
+                "InvestIQ Custom Generalized BSM + 2nd-Order Greeks over Groww Market Data v1"}{" "}
               · Proprietary Engine · {payload?.session?.description ?? "NSE Session Monitor"}
             </p>
           </div>
@@ -279,7 +281,7 @@ export function LiveGeekViewPanel({
             }`}
           >
             <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-            {showValidation ? "Hide Math & Audit" : "Math & Dhan Audit"}
+            {showValidation ? "Hide Math & Audit" : "Math & Groww Audit"}
           </button>
           <button
             type="button"
@@ -489,13 +491,13 @@ export function LiveGeekViewPanel({
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-semibold text-amber-300">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                {payload?.status === "DHAN_NOT_CONNECTED"
-                  ? "InvestIQ Greeks Engine Waiting for DhanHQ API Key (Not Connected)"
-                  : `${payload?.status ?? "DHAN_UNAVAILABLE"} — Zero fabricated Greeks shown`}
+                {payload?.status === "GROWW_NOT_CONNECTED"
+                  ? "InvestIQ Greeks Engine Waiting for Groww Market Data API Key (Not Connected)"
+                  : `${payload?.status ?? "GROWW_UNAVAILABLE"} — Zero fabricated Greeks shown`}
               </div>
               <p className="text-muted-foreground">
                 {payload?.reason ??
-                  "Connect a valid DhanHQ Access Token to compute live BSM/Black-76 1st & 2nd-order Greeks, IV Smile, and Skew-adjusted GEX."}
+                  "Connect valid Groww Market Data API credentials in Admin Panel to compute live BSM/Black-76 1st & 2nd-order Greeks, IV Smile, Skew, Rho & Expiry Comparison."}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -505,7 +507,7 @@ export function LiveGeekViewPanel({
                   onClick={onOpenConnect}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90"
                 >
-                  <PlugZap className="h-3.5 w-3.5" /> Connect Dhan Token
+                  <PlugZap className="h-3.5 w-3.5" /> Configure Groww API
                 </button>
               )}
               <Link
@@ -582,10 +584,12 @@ export function LiveGeekViewPanel({
                     ["gamma", "Gamma (Γ)"],
                     ["theta", "Theta (Θ)"],
                     ["vega", "Vega (ν)"],
+                    ["rho", "Rho (ρ)"],
                     ["vanna", "Vanna (∂Δ/∂σ)"],
                     ["charm", "Charm (∂Δ/∂t)"],
                     ["volga", "Volga (∂ν/∂σ)"],
                     ["iv", "IV Smile"],
+                    ["skew", "IV Skew"],
                     ["gex", "Skew GEX"],
                   ] as const
                 ).map(([key, label]) => (
@@ -611,7 +615,7 @@ export function LiveGeekViewPanel({
             </div>
           </div>
 
-          {/* Transparent Math + Live Model vs DhanHQ Audit Drawer */}
+          {/* Transparent Math + Live Model vs Groww Market Data Audit Drawer */}
           {showValidation && (
             <div className="rounded-xl border border-primary/30 bg-background/60 p-3 space-y-3">
               <div className="grid gap-2 md:grid-cols-3 text-[11px] font-mono">
@@ -652,7 +656,7 @@ export function LiveGeekViewPanel({
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-primary">
-                      {payload.greeks_validation.model_version} vs DhanHQ Broker Greeks &amp;
+                      {payload.greeks_validation.model_version} vs Groww Provider Greeks &amp;
                       Pricing Audit
                     </span>
                     <span className="font-mono text-[11px] text-muted-foreground">
@@ -672,10 +676,12 @@ export function LiveGeekViewPanel({
                           <th>Model ₹</th>
                           <th>|Err ₹|</th>
                           <th>Calc IV</th>
-                          <th>Dhan IV</th>
+                          <th>Groww IV</th>
                           <th>|ΔIV|</th>
                           <th>Calc Δ</th>
-                          <th>Dhan Δ</th>
+                          <th>Groww Δ</th>
+                          <th>Calc ρ</th>
+                          <th>Groww ρ</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -690,10 +696,12 @@ export function LiveGeekViewPanel({
                             <td>{fmtNum(e.theoretical_price)}</td>
                             <td>{fmtNum(e.price_abs_diff)}</td>
                             <td>{fmtNum(e.calculated_iv)}%</td>
-                            <td>{fmtNum(e.dhan_iv)}%</td>
+                            <td>{fmtNum(e.provider_iv)}%</td>
                             <td>{fmtNum(e.iv_abs_diff)}</td>
                             <td>{fmtNum(e.calculated_delta, 4)}</td>
-                            <td>{fmtNum(e.dhan_delta, 4)}</td>
+                            <td>{fmtNum(e.provider_delta, 4)}</td>
+                            <td>{fmtNum(e.calculated_rho, 2)}</td>
+                            <td>{fmtNum(e.provider_rho, 2)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1055,6 +1063,94 @@ export function LiveGeekViewPanel({
               </AreaChart>
             </ChartCard>
           </div>
+
+          {/* Row 5: Panels 16-18 (Rho Curve, IV Skew Curve & Expiry-Wise Greeks Matrix) */}
+          <div className="grid gap-3 md:grid-cols-3">
+            <ChartCard title="16. Rho vs Strike" subtitle="Rate Sensitivity (₹ / 1% Rate)">
+              <LineChart data={rows}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff12" />
+                <XAxis dataKey="strike" tick={{ fontSize: 10 }} />
+                <YAxis tick={{ fontSize: 10 }} />
+                <ReferenceLine y={0} stroke="#64748b" />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
+                <Line
+                  type="monotone"
+                  dataKey="ce_rho"
+                  name="Call ρ"
+                  stroke="#38bdf8"
+                  dot={false}
+                  strokeWidth={2}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="pe_rho"
+                  name="Put ρ"
+                  stroke="#f43f5e"
+                  dot={false}
+                  strokeWidth={2}
+                />
+              </LineChart>
+            </ChartCard>
+
+            <ChartCard title="17. IV Skew Curve" subtitle="PE IV - CE IV Spread Across Strikes">
+              <AreaChart
+                data={
+                  gv.skew_curve ??
+                  gv.iv_smile_and_skew.smile.map((pt) => ({
+                    strike: pt.strike,
+                    call_put_skew:
+                      pt.pe_iv != null && pt.ce_iv != null ? +(pt.pe_iv - pt.ce_iv).toFixed(2) : null,
+                  }))
+                }
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff12" />
+                <XAxis dataKey="strike" tick={{ fontSize: 10 }} />
+                <YAxis tick={{ fontSize: 10 }} />
+                <ReferenceLine y={0} stroke="#64748b" />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
+                <Area
+                  type="monotone"
+                  dataKey="call_put_skew"
+                  name="PE - CE IV Skew %"
+                  stroke="#a855f7"
+                  fill="#a855f728"
+                />
+              </AreaChart>
+            </ChartCard>
+
+            <div className="rounded-xl border border-border bg-background/50 p-3 flex flex-col gap-2">
+              <div>
+                <div className="text-xs font-semibold leading-tight">18. Expiry-Wise Greeks Comparison</div>
+                <div className="text-[10px] text-muted-foreground">ATM BSM Surface by Expiry</div>
+              </div>
+              <div className="max-h-[152px] overflow-auto text-[10px] font-mono">
+                <table className="w-full text-left">
+                  <thead className="text-muted-foreground border-b border-border">
+                    <tr>
+                      <th className="py-1">Expiry</th>
+                      <th>DTE</th>
+                      <th>IV%</th>
+                      <th>Δ</th>
+                      <th>Θ</th>
+                      <th>ρ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(gv.expiry_wise_greeks ?? []).map((ex) => (
+                      <tr key={ex.expiry} className="border-b border-border/40">
+                        <td className="py-1">{ex.expiry}</td>
+                        <td>{fmtNum(ex.dte_days, 1)}d</td>
+                        <td>{fmtNum(ex.atm_iv, 1)}%</td>
+                        <td>{fmtNum(ex.ce_delta, 2)}</td>
+                        <td>{fmtNum(ex.ce_theta, 1)}</td>
+                        <td>{fmtNum(ex.ce_rho, 1)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </section>
@@ -1153,6 +1249,59 @@ function renderFocusedChart(
             dot={{ r: 2 }}
           />
         </LineChart>
+      );
+    case "rho":
+      return (
+        <LineChart data={rows}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#ffffff12" />
+          <XAxis dataKey="strike" tick={{ fontSize: 11 }} />
+          <YAxis tick={{ fontSize: 11 }} />
+          <ReferenceLine y={0} stroke="#64748b" />
+          <Tooltip contentStyle={TOOLTIP_STYLE} />
+          <Line
+            type="monotone"
+            dataKey="ce_rho"
+            name="Call ρ"
+            stroke="#38bdf8"
+            strokeWidth={2.5}
+            dot={{ r: 2 }}
+          />
+          <Line
+            type="monotone"
+            dataKey="pe_rho"
+            name="Put ρ"
+            stroke="#f43f5e"
+            strokeWidth={2.5}
+            dot={{ r: 2 }}
+          />
+        </LineChart>
+      );
+    case "skew":
+      return (
+        <AreaChart
+          data={
+            gv.skew_curve ??
+            gv.iv_smile_and_skew.smile.map((pt) => ({
+              strike: pt.strike,
+              call_put_skew:
+                pt.pe_iv != null && pt.ce_iv != null ? +(pt.pe_iv - pt.ce_iv).toFixed(2) : null,
+            }))
+          }
+        >
+          <CartesianGrid strokeDasharray="3 3" stroke="#ffffff12" />
+          <XAxis dataKey="strike" tick={{ fontSize: 11 }} />
+          <YAxis tick={{ fontSize: 11 }} />
+          <ReferenceLine y={0} stroke="#64748b" />
+          <Tooltip contentStyle={TOOLTIP_STYLE} />
+          <Area
+            type="monotone"
+            dataKey="call_put_skew"
+            name="PE - CE IV Skew %"
+            stroke="#a855f7"
+            fill="#a855f730"
+            strokeWidth={2}
+          />
+        </AreaChart>
       );
     case "vanna":
       return (

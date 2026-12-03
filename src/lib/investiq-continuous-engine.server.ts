@@ -2,7 +2,7 @@
  * Continuous F&O Analysis Engine (`investiqContinuousEngine`)
  *
  * On-demand, Workers-safe replacement for the former `setInterval` daemon.
- * Powered exclusively by DhanHQ v2 feeds and InvestIQ's Proprietary Greeks Engine.
+ * Powered exclusively by Groww Market Data feeds and InvestIQ's Proprietary Greeks Engine.
  */
 
 import {
@@ -28,6 +28,7 @@ import {
   type TradeScoringInput,
   type FactorDataState,
 } from "./trade-scoring-service.ts";
+import { subscribeMarketDataReconnect } from "./market-data-store.server.ts";
 import {
   simulateStrategyScenarios,
   type StrategyScenarioReport,
@@ -165,6 +166,11 @@ export class InvestiqContinuousEngine {
 
   public get cachedInstrumentCount(): number {
     return this.cache.size;
+  }
+
+  public clearCache(): void {
+    this.cache.clear();
+    this.metrics.clear();
   }
 
   public get ttl(): number {
@@ -557,3 +563,6 @@ export function createContinuousEngine(opts: EngineOptions = {}): InvestiqContin
 }
 
 export const investiqContinuousEngine = new InvestiqContinuousEngine();
+subscribeMarketDataReconnect(() => {
+  investiqContinuousEngine.clearCache();
+});

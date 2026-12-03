@@ -16,11 +16,13 @@ import {
   safeErrorMessage,
 } from "./provider-utils.ts";
 import {
+  aggregateBars,
   parseUpstoxChain,
   parseUpstoxExpiries,
   parseUpstoxFeedUri,
   parseUpstoxSearch,
   upstoxErrorDetail,
+  type OhlcBar,
   type UpstoxSideRaw,
 } from "./provider-parsers.ts";
 
@@ -366,4 +368,189 @@ export async function searchUnderlyings(query: string, accessToken: string) {
     stocks = [];
   }
   return [...indices, ...stocks];
+}
+
+const UPSTOX_SYMBOL_MAP: Record<string, string> = {
+  NIFTY: "NSE_INDEX|Nifty 50",
+  NIFTY50: "NSE_INDEX|Nifty 50",
+  "NIFTY 50": "NSE_INDEX|Nifty 50",
+  BANKNIFTY: "NSE_INDEX|Nifty Bank",
+  "BANK NIFTY": "NSE_INDEX|Nifty Bank",
+  "NIFTY BANK": "NSE_INDEX|Nifty Bank",
+  FINNIFTY: "NSE_INDEX|Nifty Fin Service",
+  "FIN NIFTY": "NSE_INDEX|Nifty Fin Service",
+  "NIFTY FIN SERVICE": "NSE_INDEX|Nifty Fin Service",
+  MIDCPNIFTY: "NSE_INDEX|NIFTY MID SELECT",
+  "MIDCAP NIFTY": "NSE_INDEX|NIFTY MID SELECT",
+  "NIFTY MID SELECT": "NSE_INDEX|NIFTY MID SELECT",
+  SENSEX: "BSE_INDEX|SENSEX",
+  BANKEX: "BSE_INDEX|BANKEX",
+  INDIAVIX: "NSE_INDEX|India VIX",
+  "INDIA VIX": "NSE_INDEX|India VIX",
+};
+
+/** Resolve a symbol or instrument key to a canonical Upstox instrument_key. */
+export async function resolveUpstoxInstrumentKey(
+  symbolOrKey: string,
+  accessToken: string,
+): Promise<string | null> {
+  const raw = String(symbolOrKey || "").trim();
+  if (!raw) return null;
+  if (raw.includes("|") && isValidInstrumentKey(raw)) return raw;
+  const upper = raw.replace(/\.NS$|\.BO$/i, "").replace(/^\^/, "").toUpperCase();
+  if (UPSTOX_SYMBOL_MAP[upper]) return UPSTOX_SYMBOL_MAP[upper];
+  const compact = upper.replace(/[\s_-]/g, "");
+  if (UPSTOX_SYMBOL_MAP[compact]) return UPSTOX_SYMBOL_MAP[compact];
+
+  const found = await searchUnderlyings(upper, accessToken);
+  return found.find((f) => f.segment === "EQ")?.key ?? found[0]?.key ?? null;
+}
+
+/** Verify Upstox Access Token cleanly against `/v2/user/profile`. */
+export async function verifyUpstoxToken(accessToken: string): Promise<{
+  ok: boolean;
+  userName?: string;
+  userId?: string;
+  email?: string;
+  error?: string;
+}> {
+  const tok = String(accessToken || "").trim();
+  if (!tok) return { ok: false, error: "Upstox Access Token is empty." };
+  try {
+    const json = (await upstoxGet("/v2/user/profile", tok)) as {
+      data?: { user_name?: string; user_id?: string; email?: string };
+    };
+    return {
+      ok: true,
+      userName: json?.data?.user_name,
+      userId: json?.data?.user_id,
+      email: json?.data?.email,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: safeErrorMessage(err, "Upstox profile verification failed", [tok]),
+    };
+  }
+}
+
+export interface UpstoxQuoteSnapshot {
+  symbol: string;
+  instrumentKey: string;
+  price: number;
+  prevClose: number;
+  open: number;
+  high: number;
+  low: number;
+  volume: number;
+  change: number;
+  changePct: number;
+  timestampMs: number;
+}
+
+/** Fetch live market quote from Upstox v2 (`GET /v2/market-quote/quotes`). */
+export async function fetchUpstoxQuote(
+  symbolOrKey: string,
+  accessToken: string,
+): Promise<UpstoxQuoteSnapshot | null> {
+  const key = await resolveUpstoxInstrumentKey(symbolOrKey, accessToken);
+  if (!key) return null;
+  const json = (await upstoxGet(
+    `/v2/market-quote/quotes?instrument_key=${encodeURIComponent(key)}`,
+    accessToken,
+  )) as { data?: Record<string, any> };
+  const entries = json?.data ? Object.values(json.data) : [];
+  const item = json?.data?.[key] ?? entries[0];
+  if (!item || typeof item !== "object") return null;
+
+  const price = num(item.last_price);
+  if (price <= 0) return null;
+  const ohlc = item.ohlc && typeof item.ohlc === "object" ? item.ohlc : {};
+  const open = num(ohlc.open) || price;
+  const high = num(ohlc.high) || price;
+  const low = num(ohlc.low) || price;
+  const close = num(ohlc.close) || price;
+  const prevClose = close > 0 ? close : open;
+  const change = +(price - prevClose).toFixed(2);
+  const changePct = prevClose > 0 ? +((change / prevClose) * 100).toFixed(2) : 0;
+
+  return {
+    symbol: symbolOrKey.toUpperCase(),
+    instrumentKey: key,
+    price,
+    prevClose,
+    open,
+    high,
+    low,
+    volume: num(item.volume),
+    change,
+    changePct,
+    timestampMs: Date.now(),
+  };
+}
+
+/**
+ * Fetch intraday / historical OHLCV bars from Upstox v2 (`historical-candle`).
+ */
+export async function fetchUpstoxCandles(
+  symbolOrKey: string,
+  range: string,
+  intervalMinutes: number,
+  accessToken: string,
+): Promise<OhlcBar[]> {
+  const key = await resolveUpstoxInstrumentKey(symbolOrKey, accessToken);
+  if (!key) return [];
+
+  const isDaily = range === "1mo" || range === "3mo" || range === "6mo" || range === "1y" || intervalMinutes >= 1440;
+  const intervalStr = isDaily ? "day" : intervalMinutes >= 30 ? "30minute" : "1minute";
+  const now = new Date();
+  const toDate = now.toISOString().slice(0, 10);
+  const lookbackDays = isDaily ? (range === "1y" ? 365 : 180) : 7;
+  const fromDate = new Date(now.getTime() - lookbackDays * 86_400_000).toISOString().slice(0, 10);
+
+  const histPath = `/v2/historical-candle/${encodeURIComponent(key)}/${intervalStr}/${toDate}/${fromDate}`;
+  const intraPath = !isDaily
+    ? `/v2/historical-candle/intraday/${encodeURIComponent(key)}/${intervalStr}`
+    : null;
+
+  const parseArray = (payload: unknown): OhlcBar[] => {
+    const raw = (payload as { data?: { candles?: unknown[][] } })?.data?.candles;
+    if (!Array.isArray(raw)) return [];
+    const bars: OhlcBar[] = [];
+    for (const c of raw) {
+      if (!Array.isArray(c) || c.length < 5) continue;
+      const ms = Date.parse(String(c[0]));
+      const open = Number(c[1]);
+      const high = Number(c[2]);
+      const low = Number(c[3]);
+      const close = Number(c[4]);
+      const volume = Number(c[5] ?? 0);
+      if (!Number.isFinite(ms) || !Number.isFinite(close) || close <= 0) continue;
+      bars.push({
+        time: Math.floor(ms / 1000),
+        open: Number.isFinite(open) ? open : close,
+        high: Number.isFinite(high) ? high : close,
+        low: Number.isFinite(low) ? low : close,
+        close,
+        volume: Number.isFinite(volume) ? volume : 0,
+      });
+    }
+    return bars.sort((a, b) => a.time - b.time);
+  };
+
+  const [histJson, intraJson] = await Promise.all([
+    upstoxGet(histPath, accessToken).catch(() => null),
+    intraPath ? upstoxGet(intraPath, accessToken).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const mergedMap = new Map<number, OhlcBar>();
+  for (const b of [...parseArray(histJson), ...parseArray(intraJson)]) {
+    mergedMap.set(b.time, b);
+  }
+  let bars = [...mergedMap.values()].sort((a, b) => a.time - b.time);
+  if (!isDaily && intervalMinutes > 1 && intervalStr === "1minute") {
+    const factor = intervalMinutes >= 30 ? 30 : Math.max(1, Math.min(30, intervalMinutes));
+    bars = aggregateBars(bars, factor);
+  }
+  return bars;
 }

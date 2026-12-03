@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   Area,
@@ -16,7 +16,6 @@ import { PremiumLoader } from "@/components/PremiumLoader";
 import { getIndianStockQuotes } from "@/lib/indian-stocks.functions";
 import { pushRecentViewed } from "@/lib/recent-viewed";
 import { RefreshCw, Zap } from "lucide-react";
-import { DhanConnectModal } from "@/components/DhanConnectModal";
 import { DataQualityBadges } from "@/components/DataQualityBadges";
 import { INTERVALS, SECTOR_CATEGORIES, type Tab } from "@/components/charts/constants";
 import { useStockCharts } from "@/components/charts/useStockCharts";
@@ -34,6 +33,7 @@ export interface DesktopChartsSearch {
 }
 
 export default function DesktopCharts() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const searchSymbol = searchParams.get("symbol")?.toUpperCase();
   const rawTab = searchParams.get("tab");
@@ -51,7 +51,6 @@ export default function DesktopCharts() {
     if (symbol) pushRecentViewed(symbol);
   }, [symbol]);
 
-  const [dhanModalOpen, setDhanModalOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState("Top 10");
   const [quickQuotes, setQuickQuotes] = useState<
     Record<string, { price: number; changePct: number }>
@@ -64,13 +63,12 @@ export default function DesktopCharts() {
     loading,
     error,
     feedSource,
-    setFeedSource,
     statusCode,
     isSimulated,
     fund,
     fin,
     news,
-    holdings,
+    sectorData,
     reload,
   } = useStockCharts(symbol, interval, live);
   const fetchIndianQuotes = getIndianStockQuotes;
@@ -156,7 +154,7 @@ export default function DesktopCharts() {
   const changePct = first ? ((last - first) / first) * 100 : 0;
   const positive = changePct >= 0;
 
-  // Live fundamentals (Dhan) with fallback to static meta.
+  // Live fundamentals (Quant Engine / Groww) with fallback to static meta.
   const fLive = fund && fund.ok ? fund : null;
 
   const displayOpen = stockMeta?.open ?? first ?? 0;
@@ -297,7 +295,7 @@ export default function DesktopCharts() {
   if (loading && data.length === 0 && !error) {
     return (
       <div className="py-16">
-        <PremiumLoader label={`Loading ${symbol} · Dhan / Live Market Feed`} />
+        <PremiumLoader label={`Loading ${symbol} · Groww Live Market Feed`} />
       </div>
     );
   }
@@ -308,10 +306,10 @@ export default function DesktopCharts() {
           <h1 className="font-display text-3xl font-semibold">Stocks</h1>
           <p className="mt-1 text-sm text-muted-foreground flex items-center gap-2">
             <button
-              onClick={() => setDhanModalOpen(true)}
-              title="Click to connect or manage DhanHQ API feed"
+              onClick={() => navigate("/desktop/admin")}
+              title="Click to manage Groww Market Data API connection in Admin Panel"
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition cursor-pointer ${
-                statusCode === "DATA_PLAN_REQUIRED"
+                statusCode === "APPROVAL_REQUIRED" || statusCode === "SUBSCRIPTION_INACTIVE"
                   ? "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
                   : error && data.length === 0
                     ? "border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
@@ -319,7 +317,7 @@ export default function DesktopCharts() {
               }`}
             >
               <Zap className="h-3 w-3" />
-              <span>{feedSource || "Checking DhanHQ Feed..."}</span>
+              <span>{feedSource || "Checking Groww Feed..."}</span>
             </button>
             <DataQualityBadges
               flags={{
@@ -369,9 +367,7 @@ export default function DesktopCharts() {
           <div>
             <p className="text-xs uppercase tracking-wider text-muted-foreground">
               {fLive?.sector || meta.sector}
-              {fLive?.industry && fLive.industry !== "Not available from Dhan"
-                ? ` · ${fLive.industry}`
-                : ""}
+              {fLive?.industry ? ` · ${fLive.industry}` : ""}
             </p>
             <h2 className="mt-1 font-display text-2xl font-semibold">{fLive?.name || meta.name}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -486,10 +482,10 @@ export default function DesktopCharts() {
                     <RefreshCw className="h-3.5 w-3.5" /> Retry
                   </button>
                   <button
-                    onClick={() => setDhanModalOpen(true)}
+                    onClick={() => navigate("/desktop/admin")}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
                   >
-                    <Zap className="h-3.5 w-3.5" /> Connect Dhan / Update Token
+                    <Zap className="h-3.5 w-3.5" /> Configure Groww in Admin
                   </button>
                 </div>
               </div>
@@ -550,7 +546,7 @@ export default function DesktopCharts() {
           </>
         )}
 
-        {tab === "financials" && <FinancialsTab fin={fin} holdings={holdings} />}
+        {tab === "financials" && <FinancialsTab fin={fin} sectorData={sectorData} />}
         {tab === "news" && <NewsTab news={news} />}
       </div>
 
@@ -572,15 +568,6 @@ export default function DesktopCharts() {
       />
 
       <RsiVolumeSection rsi={rsi} hasVolume={hasVolume} volData={volData} formatVol={formatVol} />
-
-      <DhanConnectModal
-        isOpen={dhanModalOpen}
-        onClose={() => {
-          setDhanModalOpen(false);
-          void reload();
-        }}
-        onStatusChange={(src) => setFeedSource(src)}
-      />
     </div>
   );
 }

@@ -93,7 +93,7 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
               Quantitative Multi-Factor Intelligence &amp; Ranked Candidates ({underlying})
             </h3>
             <p className="text-[11px] text-muted-foreground">
-              {payload?.source ?? "DhanHQ v2"} · Execution separated from Research Signal Generation
+              {payload?.source ?? "Groww Market Data API"} · Execution disabled (research-only engine)
             </p>
           </div>
         </div>
@@ -123,7 +123,7 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
       {offlineError ? (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200">
           <span>
-            Python Quant Engine offline ({offlineError}). Start `quant-backend` on port 8000 to view
+            Python Quant Engine offline ({offlineError}). Start `quant-engine` on port 8000 to view
             9-factor confluence candidates.
           </span>
           <button
@@ -137,7 +137,7 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
       ) : !payload?.available || !score ? (
         <div className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>{payload?.reason ?? payload?.status ?? "Dhan live quant feed unavailable."}</span>
+          <span>{payload?.reason ?? payload?.status ?? "Live quant feed unavailable."}</span>
         </div>
       ) : (
         <div className="space-y-4">

@@ -390,7 +390,7 @@ export function TelegramSection() {
           <Toggle
             checked={settings.notifyFno}
             onChange={(v) => updateSettings({ notifyFno: v })}
-            label="F&amp;O sniper trade alerts (9:15 AM – 3:30 PM IST · Mon–Fri) — DhanHQ live feed"
+            label="F&amp;O sniper trade alerts (9:15 AM – 3:30 PM IST · Mon–Fri) — Groww Market Data live feed"
           />
         </div>
       </div>

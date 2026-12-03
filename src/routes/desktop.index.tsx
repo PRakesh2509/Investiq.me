@@ -9,21 +9,18 @@ import { useRecentViewed } from "@/lib/recent-viewed";
 import {
   ArrowDownRight,
   ArrowUpRight,
-  ExternalLink,
   RefreshCw,
   Clock,
   Search,
   Sparkles,
-  Briefcase,
   Zap,
   ShieldCheck,
   ChevronRight,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   Layers,
 } from "lucide-react";
-import { getDhanHoldings, getDhanQuotes } from "@/lib/dhan.functions";
-import { DhanConnectModal } from "@/components/DhanConnectModal";
 
 type LiveQuote = {
   symbol: string;
@@ -34,17 +31,13 @@ type LiveQuote = {
 };
 
 export default function DesktopDashboard() {
-  const fetchQuotes = getDhanQuotes;
   const fetchIndianQuotes = getIndianStockQuotes;
-  const fetchHoldings = getDhanHoldings;
   const recent = useRecentViewed();
   const navigate = useNavigate();
   const [quotes, setQuotes] = useState<LiveQuote[]>([]);
   const [indices, setIndices] = useState<LiveQuote[]>([]);
-  const [feedSource, setFeedSource] = useState<string>("DhanHQ Live Direct Feed");
-  const [dhanData, setDhanData] = useState<any>(null);
+  const [feedSource, setFeedSource] = useState<string>("Groww Live Market Data");
   const [loading, setLoading] = useState(false);
-  const [dhanModalOpen, setDhanModalOpen] = useState(false);
   const loadingRef = useRef(false);
   const [live, setLive] = useState(true);
   const [heroQuery, setHeroQuery] = useState("");
@@ -67,16 +60,12 @@ export default function DesktopDashboard() {
     loadingRef.current = true;
     setLoading(true);
     try {
-      const [stocksResult, indicesResult, dhanResult] = await Promise.allSettled([
+      const [stocksResult, indicesResult] = await Promise.allSettled([
         fetchIndianQuotes({ data: {} }),
-        fetchQuotes({ data: { symbols: "NIFTY,SENSEX,BANKNIFTY,NIFTYIT" } }),
-        fetchHoldings(),
+        fetchIndianQuotes({ data: { symbols: "NIFTY,SENSEX,BANKNIFTY,NIFTYIT" } }),
       ]);
       const stocksRes = stocksResult.status === "fulfilled" ? stocksResult.value : null;
       const idxRes = indicesResult.status === "fulfilled" ? indicesResult.value : null;
-      if (dhanResult.status === "fulfilled" && dhanResult.value?.ok) {
-        setDhanData(dhanResult.value);
-      }
       if (stocksRes?.ok && stocksRes.quotes?.length) {
         setQuotes(
           stocksRes.quotes.map((q) => ({
@@ -111,7 +100,7 @@ export default function DesktopDashboard() {
       loadingRef.current = false;
       setLoading(false);
     }
-  }, [fetchIndianQuotes, fetchQuotes, fetchHoldings]);
+  }, [fetchIndianQuotes]);
 
   useEffect(() => {
     void load();
@@ -204,8 +193,8 @@ export default function DesktopDashboard() {
           <div className="flex items-center gap-2">
             <h2 className="font-display text-lg font-semibold">Market indices</h2>
             <button
-              onClick={() => setDhanModalOpen(true)}
-              title="Click to connect or manage DhanHQ API feed"
+              onClick={() => navigate("/desktop/admin")}
+              title="Click to manage Groww Market Data feed in Admin Panel"
               className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-400 hover:bg-emerald-500/20 transition cursor-pointer"
             >
               <Zap className="h-3 w-3" />
@@ -332,119 +321,10 @@ export default function DesktopDashboard() {
         })}
       </div>
 
-      {/* DhanHQ Connected Portfolio */}
-      {dhanData?.ok && dhanData?.holdings?.length > 0 && (
-        <div className="rounded-2xl border border-emerald-500/30 bg-surface/70 p-5 shadow-lg backdrop-blur">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-500">
-                <Briefcase className="h-4 w-4" />
-              </span>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="font-display text-base font-semibold">DhanHQ Portfolio</h2>
-                  {dhanData.connected ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      Live Synced · Client {dhanData.clientId || "1114340693"}
-                    </span>
-                  ) : (
-                    <button
-                      onClick={() => setDhanModalOpen(true)}
-                      className="inline-flex items-center gap-1 rounded-full bg-primary/10 border border-primary/30 px-2 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/20 transition"
-                    >
-                      <Zap className="h-3 w-3" />
-                      Connect Token
-                    </button>
-                  )}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Direct DhanHQ API v2 feed · {dhanData.holdings.length} assets held
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-4 text-right">
-              <div>
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  Current Value
-                </p>
-                <p className="font-display text-lg font-bold">
-                  {formatINR(dhanData.summary.totalCurrent)}
-                </p>
-              </div>
-              <div className="border-l border-border pl-4">
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  Total P&amp;L
-                </p>
-                <p
-                  className={`font-display text-lg font-bold ${
-                    dhanData.summary.totalPnl >= 0 ? "text-success" : "text-destructive"
-                  }`}
-                >
-                  {dhanData.summary.totalPnl >= 0 ? "+" : ""}
-                  {formatINR(dhanData.summary.totalPnl)}
-                  <span className="ml-1 text-xs font-normal">
-                    ({dhanData.summary.totalPnl >= 0 ? "+" : ""}
-                    {dhanData.summary.totalPnlPct.toFixed(2)}%)
-                  </span>
-                </p>
-              </div>
-              <button
-                onClick={() => setDhanModalOpen(true)}
-                className="rounded-lg border border-border bg-background/50 px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground transition flex items-center gap-1"
-                title="Manage DhanHQ Account"
-              >
-                <Zap className="h-3.5 w-3.5 text-primary" />
-                <span className="hidden sm:inline">DhanHQ</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
-            {dhanData.holdings.map((h: any) => {
-              const pos = h.pnl >= 0;
-              return (
-                <Link
-                  key={h.symbol}
-                  to={`/desktop/charts?symbol=${encodeURIComponent(h.symbol)}`}
-                  className="group rounded-xl border border-border/70 bg-background/50 p-3 transition hover:border-emerald-500/50 hover:bg-accent"
-                >
-                  <div className="flex items-start justify-between">
-                    <span className="font-semibold text-xs text-foreground group-hover:text-emerald-500">
-                      {h.symbol}
-                    </span>
-                    <ExternalLink className="h-3 w-3 text-muted-foreground transition group-hover:text-emerald-500" />
-                  </div>
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    Qty: {h.quantity} · Avg {formatINR(h.averagePrice)}
-                  </p>
-                  <div className="mt-2 flex items-baseline justify-between">
-                    <span className="font-display text-xs font-medium">
-                      {formatINR(h.currentPrice)}
-                    </span>
-                    <span
-                      className={`text-[11px] font-semibold ${pos ? "text-success" : "text-destructive"}`}
-                    >
-                      {pos ? "+" : ""}
-                      {h.pnlPct.toFixed(1)}%
-                    </span>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-      )}
       <div className="grid grid-cols-2 gap-4">
         <MoverCard title="Top gainers (live)" quotes={gainers} up />
         <MoverCard title="Top losers (live)" quotes={losers} />
       </div>
-
-      <DhanConnectModal
-        isOpen={dhanModalOpen}
-        onClose={() => setDhanModalOpen(false)}
-        onStatusChange={(src) => setFeedSource(src)}
-      />
 
       {/* Trending sectors — advance/decline split format */}
       <div className="rounded-2xl border border-border bg-surface/60 p-5 space-y-4">

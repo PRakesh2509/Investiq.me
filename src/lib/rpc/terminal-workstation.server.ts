@@ -1,17 +1,18 @@
 import { createServerFn } from "../server-fn.server.ts";
 import { z } from "zod";
+import { fetchGrowwChartCandles } from "../groww-quotes.server.ts";
 import {
-  getDhanChartCandles,
-  getDhanOptionChain,
-  getDhanExpiryList,
-  ensureDhanCredentialsLoaded,
-} from "../dhan.server.ts";
+  fetchGrowwUiExpiries,
+  fetchGrowwUiOptionChain,
+  GROWW_UNDERLYINGS,
+  resolveGrowwUnderlyingKey,
+} from "../groww-chain-adapter.server.ts";
+import {
+  ensureGrowwCredentialsLoaded,
+  getUnifiedGrowwStatus,
+  recordGrowwMarketDataSuccess,
+} from "../groww-token-store.server.ts";
 import { getLiveTick, isIndianMarketOpenNow, formatIstTimestamp } from "../live-feed.server.ts";
-import {
-  resolveDhanInstrument,
-  getDhanTokenStatus,
-  INDEX_SPECS,
-} from "../dhan-instrument-master.server.ts";
 import {
   analyzeGlobalTradingViewTrade,
   fetchAllGlobalTradingViewQuotes,
@@ -20,6 +21,7 @@ import {
   resolveGlobalSpec,
 } from "../tradingview-global.server.ts";
 import { nextThursdayISO, type FreshnessStatus } from "../provider-utils.ts";
+import type { GrowwTokenHealth } from "../workstation-config.ts";
 
 export * from "../workstation-config.ts";
 import {
@@ -183,15 +185,34 @@ function calculateMaxPain(strikes: OptionStrikeRow[]): number {
 }
 
 /**
- * Builds the complete institutional workstation snapshot from DhanHQ Live Feeds.
+ * Builds the complete institutional workstation snapshot from Groww Market Data Live Feeds.
  */
 export async function getTerminalSnapshot(
   instrument: string,
   selectedExpiry?: string,
 ): Promise<TerminalWorkstationData> {
-  await ensureDhanCredentialsLoaded();
+  await ensureGrowwCredentialsLoaded();
   const cfg = WORKSTATION_INSTRUMENTS[instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
-  const tokenHealth = getDhanTokenStatus();
+  const gSt = getUnifiedGrowwStatus();
+  const tokenHealth: GrowwTokenHealth = {
+    configured: gSt.configured,
+    validUntil: gSt.validUntil,
+    lastRefreshed: gSt.lastRefreshed,
+    isExpired: gSt.isExpired,
+    hoursRemaining: gSt.hoursRemaining,
+    statusCode: gSt.statusCode,
+    authError: gSt.authError,
+    tokenPresent: gSt.tokenPresent,
+    tokenValidated: gSt.tokenValidated,
+    validatedAt: gSt.validatedAt,
+    savedAt: gSt.savedAt,
+    maskedToken: gSt.maskedToken,
+    feedConnected: gSt.connected,
+    lastTickAt: gSt.lastMarketDataAt,
+    lastError: gSt.lastError,
+    expiringSoon: gSt.expiringSoon,
+    minutesRemaining: gSt.minutesRemaining,
+  };
 
   if (cfg.isGlobal) {
     const usSession = getUsMarketSessionInfo();
@@ -343,11 +364,13 @@ export async function getTerminalSnapshot(
   }
 
   const cleanSym = cfg.tag;
-  const lookup = resolveDhanInstrument(cleanSym);
-  const lotSize = lookup.lotSize > 0 ? lookup.lotSize : cfg.lotSize;
-  const step = lookup.step > 0 ? lookup.step : cfg.step;
+  const growwMeta =
+    GROWW_UNDERLYINGS.find((u) => u.label === cleanSym || u.name.toUpperCase() === cfg.name.toUpperCase()) ??
+    null;
+  const lotSize = growwMeta?.lotSize ?? cfg.lotSize;
+  const step = growwMeta?.step ?? cfg.step;
 
-  // 1. Fetch live tick & indicators from Dhan marketfeed
+  // 1. Fetch live tick & indicators from Groww marketfeed
   const tick = await getLiveTick(cleanSym);
   let spot = tick.price > 0 ? tick.price : 0;
   const change = tick.price > 0 ? tick.change : 0;
@@ -355,17 +378,18 @@ export async function getTerminalSnapshot(
   const isMarketOpen = isIndianMarketOpenNow();
   const istNow = `${formatIstTimestamp()} IST`;
 
-  // 2. Fetch Dhan Option Chain
+  // 2. Fetch Groww Option Chain
   let strikes: OptionStrikeRow[] = [];
   let expiries: string[] = [];
   let expiry = selectedExpiry || "";
   let pcr = 0;
   let maxPain = spot;
-  let callBuildup = tokenHealth.configured ? "Awaiting Dhan option chain" : "Connect DhanHQ API";
-  let putBuildup = tokenHealth.configured ? "Awaiting Dhan option chain" : "Connect DhanHQ API";
+  let callBuildup = tokenHealth.configured ? "Awaiting Groww option chain" : "Connect Groww API";
+  let putBuildup = tokenHealth.configured ? "Awaiting Groww option chain" : "Connect Groww API";
 
   try {
-    const expiryList = await getDhanExpiryList(cleanSym);
+    const target = resolveGrowwUnderlyingKey(cleanSym);
+    const expiryList = await fetchGrowwUiExpiries(target.instrumentKey);
     if (expiryList && expiryList.length > 0) {
       expiries = expiryList;
       if (!expiry) {
@@ -374,10 +398,33 @@ export async function getTerminalSnapshot(
       }
     }
 
-    const chainRes = await getDhanOptionChain(cleanSym, expiry || undefined);
-    if (chainRes && chainRes.rows && chainRes.rows.length > 0) {
-      if (chainRes.expiry) expiry = chainRes.expiry;
-      if (chainRes.spot && chainRes.spot > 0 && spot <= 0) spot = chainRes.spot;
+    const uiChain = expiry ? await fetchGrowwUiOptionChain(target.instrumentKey, expiry) : null;
+    if (uiChain && uiChain.rows && uiChain.rows.length > 0) {
+      recordGrowwMarketDataSuccess(cleanSym);
+      if (uiChain.expiry) expiry = uiChain.expiry;
+      if (uiChain.spot && uiChain.spot > 0 && spot <= 0) spot = uiChain.spot;
+
+      const chainRes = {
+        spot: uiChain.spot,
+        expiry: uiChain.expiry,
+        rows: uiChain.rows.map((r) => ({
+          strike: r.strike,
+          ce: {
+            ltp: r.call.ltp,
+            oi: r.call.oi,
+            prevOi: r.call.prevOi,
+            volume: r.call.volume,
+            iv: r.call.iv,
+          },
+          pe: {
+            ltp: r.put.ltp,
+            oi: r.put.oi,
+            prevOi: r.put.prevOi,
+            volume: r.put.volume,
+            iv: r.put.iv,
+          },
+        })),
+      };
 
       // Find ATM strike closest to spot
       let closestDiff = Infinity;
@@ -470,15 +517,35 @@ export async function getTerminalSnapshot(
       }
     }
   } catch {
-    // Live option chain unavailable from DhanHQ; do not fabricate synthetic rows.
+    // Live option chain unavailable from Groww; do not fabricate synthetic rows.
   }
 
   const effectiveSpot = spot > 0 ? spot : 0;
-  const refreshedTokenHealth = getDhanTokenStatus();
+  const latestGroww = getUnifiedGrowwStatus();
+  const refreshedTokenHealth: GrowwTokenHealth = {
+    configured: latestGroww.configured,
+    validUntil: latestGroww.validUntil,
+    lastRefreshed: latestGroww.lastRefreshed,
+    isExpired: latestGroww.isExpired,
+    hoursRemaining: latestGroww.hoursRemaining,
+    statusCode: latestGroww.statusCode,
+    authError: latestGroww.authError,
+    tokenPresent: latestGroww.tokenPresent,
+    tokenValidated: latestGroww.tokenValidated,
+    validatedAt: latestGroww.validatedAt,
+    savedAt: latestGroww.savedAt,
+    maskedToken: latestGroww.maskedToken,
+    feedConnected: latestGroww.connected,
+    lastTickAt: latestGroww.lastMarketDataAt,
+    lastError: latestGroww.lastError,
+    expiringSoon: latestGroww.expiringSoon,
+    minutesRemaining: latestGroww.minutesRemaining,
+  };
   const isUnhealthy =
-    !refreshedTokenHealth.configured ||
-    refreshedTokenHealth.isExpired ||
-    refreshedTokenHealth.statusCode === "AUTH_REJECTED";
+    !latestGroww.configured ||
+    latestGroww.isExpired ||
+    latestGroww.statusCode === "AUTH_REJECTED" ||
+    latestGroww.statusCode === "APPROVAL_REQUIRED";
 
   // 3. Multi-Factor Confluence Signal Engine (A+ Trades)
   const hasRealMarketData = effectiveSpot > 0 && strikes.length > 0 && !isUnhealthy;
@@ -520,30 +587,32 @@ export async function getTerminalSnapshot(
 
   if (!refreshedTokenHealth.configured) {
     direction = "NO TRADE";
-    grade = "DHAN_NOT_CONNECTED";
+    grade = "GROWW_NOT_CONNECTED";
     confidenceScore = 0;
     rationale =
-      "DhanHQ API key is not connected. Add Client ID and Access Token in Admin Panel -> API Keys or click Connect Dhan Now.";
+      "Groww Market Data API key is not connected. Configure Groww API credentials in Admin Panel -> API Keys.";
   } else if (refreshedTokenHealth.isExpired) {
     direction = "NO TRADE";
-    grade = "DHAN_UNAVAILABLE";
+    grade = "GROWW_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `DhanHQ access token expired (${refreshedTokenHealth.validUntil ?? "daily 24h cycle"}). Update token in Admin Settings or click Update Token to resume live feeds.`;
-  } else if (refreshedTokenHealth.statusCode === "DATA_PLAN_REQUIRED") {
+    rationale = `Groww access token expired (${refreshedTokenHealth.validUntil ?? "06:00 AM IST daily"}). Renew authentication in Admin Settings to resume live feeds.`;
+  } else if (latestGroww.statusCode === "APPROVAL_REQUIRED" || latestGroww.statusCode === "SUBSCRIPTION_INACTIVE") {
     direction = "NO TRADE";
-    grade = "DHAN_UNAVAILABLE";
+    grade = "GROWW_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `DhanHQ Trading token is valid (Free Plan), but live NSE quotes & option chains require Dhan's Data APIs Plan (${refreshedTokenHealth.authError ?? "Free Plan"}). Global markets (S&P 500, NASDAQ 100, DOW JONES) run live on TradingView.`;
+    rationale =
+      latestGroww.lastError ||
+      "Groww daily approval or Market Data subscription is required to stream live NSE quotes & option chains.";
   } else if (refreshedTokenHealth.statusCode === "AUTH_REJECTED") {
     direction = "NO TRADE";
-    grade = "DHAN_UNAVAILABLE";
+    grade = "GROWW_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `Dhan Data API rejected authentication (${refreshedTokenHealth.authError ?? "HTTP 401"}). Token expires ${refreshedTokenHealth.validUntil ?? "later"} — check Data API subscription & Client ID.`;
+    rationale = `Groww API rejected authentication (${refreshedTokenHealth.authError ?? "HTTP 401"}). Check API Key/Secret & token validity.`;
   } else if (!hasRealMarketData) {
     direction = "NO TRADE";
-    grade = "DHAN_UNAVAILABLE";
+    grade = "GROWW_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `Live DhanHQ spot or option chain unavailable right now (Session: ${isMarketOpen ? "Open" : "Closed"}). Zero synthetic prices substituted.`;
+    rationale = `Live Groww spot or option chain unavailable right now (Session: ${isMarketOpen ? "Open" : "Closed"}). Zero synthetic prices substituted.`;
   } else if (passed >= 5 && isEmaBullish && isSupertrendBullish) {
     direction = "BUY CALL";
     grade = passed >= 6 ? "A+ CONFLUENCE" : "A CONFLUENCE";
@@ -587,7 +656,7 @@ export async function getTerminalSnapshot(
   const trailingStatus =
     recommendedPremium > 0
       ? "PLAN (not a live order) · TP1 locks 50% qty & shifts SL to breakeven"
-      : "Waiting for live Dhan option premium feed";
+      : "Waiting for live Groww option premium feed";
 
   // Recent signals from database
   const recentSignals = SIGNAL_HISTORY_DB[instrument] ?? SIGNAL_HISTORY_DB["NIFTY 50"];
@@ -607,9 +676,18 @@ export async function getTerminalSnapshot(
     totalLosses > 0 ? +(totalGains / totalLosses).toFixed(2) : totalGains > 0 ? 3.2 : null;
   const profitFactorText = profitFactor !== null ? String(profitFactor) : "No closed signals yet";
 
-  const sessionStatusText = isMarketOpen
-    ? `SESSION LIVE · Source: Dhan · updated ${istNow}`
-    : `MARKET CLOSED · Source: Dhan · last update ${istNow}`;
+  const growwAvailable =
+    latestGroww.connected &&
+    !refreshedTokenHealth.isExpired &&
+    !tick.unavailable &&
+    effectiveSpot > 0;
+  const sessionStatusText = growwAvailable
+    ? refreshedTokenHealth.expiringSoon
+      ? `GROWW TOKEN EXPIRING SOON (${refreshedTokenHealth.minutesRemaining}m left) · Live feed updated ${istNow}`
+      : isMarketOpen
+        ? `SESSION LIVE · Source: Groww · updated ${istNow}`
+        : `MARKET CLOSED · Source: Groww · last update ${istNow}`
+    : `${latestGroww.feedSource}${latestGroww.lastError ? ` · ${latestGroww.lastError}` : ""}`;
 
   return {
     ok: true,
@@ -630,6 +708,7 @@ export async function getTerminalSnapshot(
     isMarketOpen,
     marketSessionText: sessionStatusText,
     timestampIst: istNow,
+    growwStatus: refreshedTokenHealth,
 
     // AI Confluence Setup
     direction,
@@ -680,13 +759,13 @@ export async function getTerminalSnapshot(
 
     // Provenance
     isSimulated: false,
-    dataSource: `Dhan · updated ${istNow}${refreshedTokenHealth.configured ? "" : " (Not Connected)"}`,
+    dataSource: `Groww · updated ${istNow}${refreshedTokenHealth.configured ? "" : " (Not Connected)"}`,
     freshnessStatus: isUnhealthy ? "STALE" : isMarketOpen ? "LIVE" : "MARKET_CLOSED",
     asOf: Date.now(),
     dataQualityNotes: [
       !refreshedTokenHealth.configured
-        ? "DhanHQ API key is not connected."
-        : `Data streamed from DhanHQ v2 Marketfeed (${cleanSym}).`,
+        ? "Groww Market Data API key is not connected."
+        : `Data streamed from Groww Market Data API v1 (${cleanSym}).`,
     ],
     tokenStatus: refreshedTokenHealth,
   };
@@ -712,7 +791,7 @@ export const getTerminalMarketData = createServerFn({ method: "GET" })
 /**
  * Server Function: getTerminalBars
  *
- * 100% Dhan-backed intraday and historical candles for the full session (09:15-15:30 IST).
+ * Groww-backed intraday and historical candles for the full session (09:15-15:30 IST).
  */
 export const getTerminalBars = createServerFn({ method: "GET" })
   .validator((d) =>
@@ -724,7 +803,7 @@ export const getTerminalBars = createServerFn({ method: "GET" })
       .parse(d),
   )
   .handler(async ({ data }): Promise<TerminalBarsResult> => {
-    await ensureDhanCredentialsLoaded();
+    await ensureGrowwCredentialsLoaded();
     const cfg = WORKSTATION_INSTRUMENTS[data.instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
     if (cfg.isGlobal) {
       const usSession = getUsMarketSessionInfo();
@@ -777,8 +856,9 @@ export const getTerminalBars = createServerFn({ method: "GET" })
     }
 
     try {
-      const candles = await getDhanChartCandles(cleanSym, range, minutes);
+      const candles = await fetchGrowwChartCandles(cleanSym, range, minutes);
       if (candles && candles.length > 0) {
+        recordGrowwMarketDataSuccess(cleanSym);
         let bars: WorkstationBar[] = candles.map((c) => ({
           time: Math.floor(c.t / 1000),
           open: +c.open.toFixed(2),
@@ -810,10 +890,10 @@ export const getTerminalBars = createServerFn({ method: "GET" })
           ok: true,
           bars: bars.slice(-200),
           isSimulated: false,
-          dataSource: `Dhan · updated ${istNow}`,
+          dataSource: `Groww · updated ${istNow}`,
           freshnessStatus: isIndianMarketOpenNow() ? "LIVE" : "MARKET_CLOSED",
           asOf: Date.now(),
-          dataQualityNotes: [`Direct DhanHQ authorized chart feed for ${cleanSym}`],
+          dataQualityNotes: [`Direct Groww authorized chart feed for ${cleanSym}`],
         };
       }
     } catch {
@@ -821,22 +901,22 @@ export const getTerminalBars = createServerFn({ method: "GET" })
     }
 
     const istNow = `${formatIstTimestamp()} IST`;
-    const tokenStatus = getDhanTokenStatus();
+    const gSt = getUnifiedGrowwStatus();
     return {
       ok: false,
       bars: [],
       isSimulated: false,
-      dataSource: `Dhan · updated ${istNow}`,
-      freshnessStatus: tokenStatus.isExpired
+      dataSource: `Groww · updated ${istNow}`,
+      freshnessStatus: gSt.isExpired
         ? "STALE"
         : isIndianMarketOpenNow()
           ? "LIVE"
           : "MARKET_CLOSED",
       asOf: Date.now(),
       dataQualityNotes: [
-        tokenStatus.isExpired
-          ? "DhanHQ Access Token expired. Update token in Admin Settings or click Update Token to resume live chart feeds."
-          : "Market session closed or live chart candles temporarily unavailable from DhanHQ.",
+        gSt.isExpired
+          ? "Groww Access Token expired (06:00 AM IST daily). Renew credentials in Admin Settings to resume live chart feeds."
+          : "Market session closed or live chart candles temporarily unavailable from Groww.",
       ],
     };
   });

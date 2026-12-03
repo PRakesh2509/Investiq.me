@@ -2,7 +2,7 @@
  * InvestIQ Proprietary Greeks Chart Service (`fetchProprietaryGreeksChartData`)
  *
  * Independently solves Implied Volatility and computes 1st-order & 2nd-order Options Greeks
- * (Delta, Gamma, Theta, Vega, Vanna, Charm, Volga) directly from DhanHQ live market premiums
+ * (Delta, Gamma, Theta, Vega, Rho, Vanna, Charm, Volga) directly from Groww Market Data live premiums
  * (Bid-Ask Mid or LTP) using InvestIQ's own Generalized BSM-Dividend / Black-76 Futures engine.
  *
  * Proprietary independent math engine with no external third-party Greeks vendor dependencies.
@@ -14,11 +14,14 @@ import {
   calculateTimeToExpiryYears,
   DEFAULT_PROPRIETARY_GREEKS_CONFIG,
   fitQuadraticIvSmile,
+  summarizeChainGreeksInputs,
+  validateGreeksMarketInputs,
+  type GreeksChainValidationSummary,
   type ProprietaryGreeksConfig,
 } from "./greeks-service.ts";
 import { WORKSTATION_INSTRUMENTS } from "./terminal-workstation.functions.ts";
 import {
-  getDhanProviderStatus,
+  getMarketDataProviderInfo,
   getNormalizedOptionChain,
   type NormalizedOptionLeg,
   type ProviderStatusInfo,
@@ -41,6 +44,8 @@ export interface InvestiqGreekPoint {
   putTheta: number; // ₹/day
   callVega: number; // ₹/1% IV
   putVega: number; // ₹/1% IV
+  callRho?: number; // ₹/1% rate
+  putRho?: number; // ₹/1% rate
   vanna: number; // ∂Delta / ∂(1% IV)
   charm: number; // Call daily delta decay
   putCharm: number; // Put daily delta decay
@@ -88,6 +93,7 @@ export interface InvestiqGreeksChartData {
   dataQualityNotes?: string[];
   unavailable?: boolean;
   engineStatus?: ProviderStatusInfo;
+  greeksValidation?: GreeksChainValidationSummary;
 }
 
 const STRIKES_EACH_SIDE = 10;
@@ -180,6 +186,13 @@ function emptyResult(
     dataQualityNotes: notes,
     unavailable: true,
     engineStatus,
+    greeksValidation: {
+      status: "INVALID INPUTS",
+      validContracts: 0,
+      invalidContracts: 0,
+      crossedMarkets: 0,
+      errors: notes.length ? notes : ["Market option chain unavailable for BSM input validation."],
+    },
   };
 }
 
@@ -208,14 +221,14 @@ export async function fetchProprietaryGreeksChartData(
     ...configOverrides,
   };
 
-  const engineStatus = getDhanProviderStatus();
+  const engineStatus = getMarketDataProviderInfo();
   const requestedExpiry = customExpiry && isValidExpiry(customExpiry) ? customExpiry : undefined;
   const notes: string[] = [];
   if (customExpiry && !requestedExpiry) {
     notes.push("Ignored malformed expiry (expected YYYY-MM-DD).");
   }
 
-  // 1. Live normalized option chain (DhanHQ API v2 primary).
+  // 1. Live normalized option chain (Groww Market Data API primary).
   const chain = await getNormalizedOptionChain(key, requestedExpiry);
   if (!chain.unavailable && !chain.isSimulated && chain.rows.length > 0) {
     const sorted = [...chain.rows].sort((a, b) => a.strike - b.strike);
@@ -234,12 +247,34 @@ export async function fetchProprietaryGreeksChartData(
         ? cfg.futuresPrice
         : spot * Math.exp((cfg.riskFreeRate - cfg.dividendYield) * tYears);
 
-    // First pass: independently solve raw IV for CE & PE from traded option marks
+    const validationChecks: Array<{ valid: boolean; crossed?: boolean; errors?: string[]; solvedIv?: number | null }> = [];
     const prelim = slice.map((r) => {
+      const ceCheck = validateGreeksMarketInputs({
+        spot,
+        strike: r.strike,
+        timeToExpiryYears: tYears,
+        type: "CE",
+        ltp: r.ce.ltp,
+        bid: r.ce.bid,
+        ask: r.ce.ask,
+        riskFreeRate: cfg.riskFreeRate,
+        dividendYield: cfg.dividendYield,
+      });
+      const peCheck = validateGreeksMarketInputs({
+        spot,
+        strike: r.strike,
+        timeToExpiryYears: tYears,
+        type: "PE",
+        ltp: r.pe.ltp,
+        bid: r.pe.bid,
+        ask: r.pe.ask,
+        riskFreeRate: cfg.riskFreeRate,
+        dividendYield: cfg.dividendYield,
+      });
       const ceMark = resolveOptionMark(r.ce, cfg);
       const peMark = resolveOptionMark(r.pe, cfg);
       const solvedCeIv =
-        ceMark > 0
+        ceCheck.valid && ceMark > 0
           ? calculateImpliedVolatility(
               ceMark,
               spot,
@@ -252,7 +287,7 @@ export async function fetchProprietaryGreeksChartData(
             )
           : 0;
       const solvedPeIv =
-        peMark > 0
+        peCheck.valid && peMark > 0
           ? calculateImpliedVolatility(
               peMark,
               spot,
@@ -266,8 +301,23 @@ export async function fetchProprietaryGreeksChartData(
           : 0;
       const rawCallIv = solvedCeIv > 0 ? solvedCeIv : r.ce.impliedVolatility || null;
       const rawPutIv = solvedPeIv > 0 ? solvedPeIv : r.pe.impliedVolatility || null;
+      validationChecks.push(
+        {
+          valid: ceCheck.valid,
+          crossed: ceCheck.errors.some((e) => e.includes("Crossed market")),
+          errors: ceCheck.errors,
+          solvedIv: rawCallIv,
+        },
+        {
+          valid: peCheck.valid,
+          crossed: peCheck.errors.some((e) => e.includes("Crossed market")),
+          errors: peCheck.errors,
+          solvedIv: rawPutIv,
+        },
+      );
       return { row: r, ceMark, peMark, rawCallIv, rawPutIv };
     });
+    const greeksValidation = summarizeChainGreeksInputs({ spot, results: validationChecks });
 
     const smoothedCeMap =
       cfg.ivMode === "QUADRATIC_SMILE"
@@ -337,6 +387,8 @@ export async function fetchProprietaryGreeksChartData(
         putTheta: +peG.theta.toFixed(2),
         callVega: +ceG.vega.toFixed(2),
         putVega: +peG.vega.toFixed(2),
+        callRho: +ceG.rho.toFixed(2),
+        putRho: +peG.rho.toFixed(2),
         vanna: +((ceG.vanna + peG.vanna) / 2).toFixed(5),
         charm: +ceG.charm.toFixed(5),
         putCharm: +peG.charm.toFixed(5),
@@ -377,6 +429,7 @@ export async function fetchProprietaryGreeksChartData(
         ...chain.dataQualityNotes,
       ],
       engineStatus,
+      greeksValidation,
     };
   }
 
@@ -388,7 +441,7 @@ export async function fetchProprietaryGreeksChartData(
       expiryDate,
       isGlobal,
       [
-        `No real DhanHQ option chain is available for ${cleanSym}, so no Greeks were produced.`,
+        `No real Groww or authorized option chain is available for ${cleanSym}, so no Greeks were produced.`,
         ...notes,
         ...chain.dataQualityNotes,
       ],
@@ -399,7 +452,7 @@ export async function fetchProprietaryGreeksChartData(
 
   const quote = await getInstrumentQuote({
     symbol: key,
-    dhanSymbol: isGlobal ? undefined : key,
+    growwSymbol: isGlobal ? undefined : key,
     isGlobal,
   });
   const spot = quote?.price ?? wCfg.defaultSpot;
@@ -447,6 +500,8 @@ export async function fetchProprietaryGreeksChartData(
       putTheta: +p.theta.toFixed(2),
       callVega: +c.vega.toFixed(2),
       putVega: +p.vega.toFixed(2),
+      callRho: +c.rho.toFixed(2),
+      putRho: +p.rho.toFixed(2),
       vanna: +((c.vanna + p.vanna) / 2).toFixed(5),
       charm: +c.charm.toFixed(5),
       putCharm: +p.charm.toFixed(5),

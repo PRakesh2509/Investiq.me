@@ -1,4 +1,3 @@
-import * as m0 from "./rpc/dhan.server.ts";
 import * as m1 from "./rpc/fno-continuous-engine.server.ts";
 import * as m2 from "./rpc/fno-engine.server.ts";
 import * as m3 from "./rpc/fno-intelligence.server.ts";
@@ -14,18 +13,6 @@ import * as m12 from "./rpc/terminal.server.ts";
 import type { ServerFnExecutable } from "./server-fn.server.ts";
 
 export const RPC_REGISTRY: Record<string, ServerFnExecutable<any, any>> = {
-  "dhan/getDhanStatus": m0.getDhanStatus,
-  "dhan/connectDhanAccount": m0.connectDhanAccount,
-  "dhan/disconnectDhanAccount": m0.disconnectDhanAccount,
-  "dhan/getDhanHoldings": m0.getDhanHoldings,
-  "dhan/getDhanLiveChart": m0.getDhanLiveChart,
-  "dhan/getDhanQuotes": m0.getDhanQuotes,
-  "dhan/getDhanFundamentals": m0.getDhanFundamentals,
-  "dhan/getDhanFinancials": m0.getDhanFinancials,
-  "dhan/getDhanNews": m0.getDhanNews,
-  "dhan/getDhanQuoteFn": m0.getDhanQuoteFn,
-  "dhan/getDhanPositionsFn": m0.getDhanPositionsFn,
-  "dhan/getDhanFundsFn": m0.getDhanFundsFn,
   "fno-continuous-engine/getContinuousFnoIntelligence": m1.getContinuousFnoIntelligence,
   "fno-engine/getFnoSignals": m2.getFnoSignals,
   "fno-intelligence/getOptionsChainWithGreeks": m3.getOptionsChainWithGreeks,
@@ -40,7 +27,6 @@ export const RPC_REGISTRY: Record<string, ServerFnExecutable<any, any>> = {
   "groww/getLiveChart": m5.getLiveChart,
   "groww/getGrowwQuote": m5.getGrowwQuote,
   "groww/getGrowwStatus": m5.getGrowwStatus,
-  "groww/getGrowwHoldings": m5.getGrowwHoldings,
   "indian-stocks/getIndianStockQuotes": m6.getIndianStockQuotes,
   "indian-stocks/getLiveStockChart": m6.getLiveStockChart,
   "ipo-research/getIpoResearch": m7.getIpoResearch,

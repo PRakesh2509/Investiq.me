@@ -1,7 +1,11 @@
 import { createServerFn } from "../server-fn.server.ts";
 import { z } from "zod";
 import { generateSignal, INDIA_FNO_UNIVERSE, type Signal, type OHLC } from "../fno-engine";
-import { getDhanChartCandles } from "../dhan.server.ts";
+import { getInstrumentBars } from "../market-data-provider.server.ts";
+import {
+  ensureMarketDataProviderLoaded,
+  getMarketDataProviderStatus,
+} from "../market-data-store.server.ts";
 import {
   analyzeGlobalTradingViewTrade,
   fetchAllGlobalTradingViewQuotes,
@@ -16,14 +20,21 @@ async function fetchDaily(symbol: string): Promise<{
   avgVolume: number;
   htfTrend: "up" | "down" | "flat";
 } | null> {
-  const candles = await getDhanChartCandles(symbol, "3mo", 1440);
-  if (!candles || candles.length < 2) return null;
-  const bars: OHLC[] = candles.map((c) => ({
-    t: c.t,
+  const barRes = await getInstrumentBars({
+    symbol,
+    range: "3mo",
+    isGlobal: false,
+    groww: { symbol, range: "3mo", minutes: 1440 },
+  });
+  if (!barRes || barRes.freshnessStatus === "STALE" || barRes.bars.length < 2) {
+    return null;
+  }
+  const bars: OHLC[] = barRes.bars.map((c) => ({
+    t: c.time * 1000,
     open: c.open,
     high: c.high,
     low: c.low,
-    close: c.price,
+    close: c.close,
     volume: c.volume,
   }));
   const prev = bars[bars.length - 2];
@@ -94,6 +105,18 @@ export const getFnoSignals = createServerFn({ method: "GET" })
         console.warn("[fno-engine/usa] TradingView signals error:", (e as Error).message);
       }
     } else {
+      await ensureMarketDataProviderLoaded();
+      const mdStatus = getMarketDataProviderStatus();
+      if (!mdStatus.connected) {
+        return {
+          ok: true as const,
+          signals: [],
+          generatedAt: Date.now(),
+          unavailableReason:
+            mdStatus.lastError ||
+            "Market Data Provider is DISCONNECTED — live Indian F&O signals suppressed cleanly.",
+        };
+      }
       const universe = INDIA_FNO_UNIVERSE;
       const CHUNK = 6;
       for (let i = 0; i < universe.length; i += CHUNK) {

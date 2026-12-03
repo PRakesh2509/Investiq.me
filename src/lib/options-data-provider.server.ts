@@ -1,17 +1,18 @@
 /**
  * Provider-Independent Options Data Provider Service (`optionsDataProvider`)
  *
- * Implements a unified, normalized options data layer over AUTHORIZED broker feeds only.
+ * Implements a unified, normalized options data layer for Indian F&O over Groww Market Data API
+ * (primary) or configured alternative authorized feeds (`upstox`, `custom_rest`).
  *
- * PROVIDER ORDER (explicit, first success wins):
+ * PROVIDER ORDER (explicit):
  *   Indian underlyings (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, stocks):
- *     1. DhanHQ API v2         (primary authorized broker feed)
- *     2. Upstox API v2         (secondary authorized broker feed)
+ *     1. Groww Market Data API v1 (primary authorized broker feed)
+ *     2. Alternative Authorized Market Data Provider (Upstox v2 / External Relay)
  *   US underlyings (SPX, NDX):
- *     3. Global delayed feed   (CBOE delayed quotes; opt-in via ENABLE_GLOBAL_OPTIONS_FEED=true)
+ *     3. Global delayed feed (CBOE delayed quotes; opt-in via ENABLE_GLOBAL_OPTIONS_FEED=true)
  *
  * All Implied Volatilities and Options Greeks charts are computed by InvestIQ's own proprietary
- * Generalized BSM-Dividend / Black-76 algorithm directly over DhanHQ quotes.
+ * Generalized BSM-Dividend / Black-76 algorithm directly over validated market quotes.
  */
 
 import {
@@ -20,18 +21,28 @@ import {
   calculateTimeToExpiryYears,
 } from "./greeks-service.ts";
 import {
-  getDhanCredentials,
-  getDhanExpiryList,
-  getDhanInstrument,
-  getDhanOptionChain,
-} from "./dhan.server.ts";
+  fetchGrowwUiExpiries,
+  fetchGrowwUiOptionChain,
+  resolveGrowwUnderlyingKey,
+} from "./groww-chain-adapter.server.ts";
 import {
-  INDEX_UNDERLYINGS,
-  UpstoxAuthError,
+  ensureGrowwCredentialsLoaded,
+  getUnifiedGrowwStatus,
+  recordGrowwMarketDataSuccess,
+} from "./groww-token-store.server.ts";
+import {
+  ensureMarketDataProviderLoaded,
+  getMarketDataProviderStatus,
+  getMarketDataStoreState,
+  recordMarketDataError,
+  recordMarketDataTick,
+  resolveActiveMarketDataProvider,
+  subscribeMarketDataReconnect,
+} from "./market-data-store.server.ts";
+import {
   fetchExpiries as fetchUpstoxExpiries,
   fetchOptionChain as fetchUpstoxOptionChain,
-  type OptionChain as UpstoxOptionChain,
-  type OptionSide as UpstoxOptionSide,
+  resolveUpstoxInstrumentKey,
 } from "./upstox.server.ts";
 import {
   TtlCache,
@@ -118,14 +129,14 @@ export interface NormalizedOptionChain {
   totalPutVolume: number;
   rows: NormalizedOptionRow[];
   strikes: NormalizedOptionRow[];
-  provider: "DhanHQ v2" | "Upstox v2" | "Internal Baseline" | "CBOE / CME Global";
+  provider: "Groww API" | "Upstox v2" | "Authorized Market Feed" | "Internal Baseline" | "CBOE / CME Global";
   providerTimestamp: number;
   retrievedAt: number;
   freshnessStatus: FreshnessStatus;
   dataQualityNotes: string[];
   /** True only for model-generated chains (ALLOW_MOCK_DATA). Real broker chains are false. */
   isSimulated?: boolean;
-  /** Machine-readable source: "dhan" | "upstox" | "cboe-delayed" | "baseline-model" | "unavailable" | "*-cache". */
+  /** Machine-readable source: "groww" | "upstox" | "custom_rest" | "cboe-delayed" | "baseline-model" | "unavailable" | "*-cache". */
   dataSource?: string;
   /** True when no provider answered and nothing was generated: rows is empty. */
   unavailable?: boolean;
@@ -135,7 +146,12 @@ export type ProprietaryEngineReport = ProviderStatusInfo;
 export type NormalizedOptionStrike = NormalizedOptionRow;
 
 export interface ProviderStatusInfo {
-  providerName: "InvestIQ Proprietary Engine" | "DhanHQ" | "Upstox" | "CBOE / CME";
+  providerName:
+    | "InvestIQ Proprietary Engine"
+    | "Groww Market Data API"
+    | "Upstox v2"
+    | "Authorized Market Data Feed"
+    | "CBOE / CME";
   isAuthorized: boolean;
   status:
     | "ACTIVE"
@@ -150,23 +166,26 @@ export interface ProviderStatusInfo {
 
 /** Human-readable provider order, exported for diagnostics/UI. */
 export const OPTION_CHAIN_PROVIDER_ORDER = {
-  india: ["DhanHQ v2", "Upstox v2"],
+  india: [
+    "Groww Market Data API v1 (primary authorized market-data provider)",
+    "Alternative Authorized Market Data Provider (Upstox v2 / Authorized Feed Relay)",
+  ],
   us: ["CBOE delayed quotes (opt-in: ENABLE_GLOBAL_OPTIONS_FEED=true)"],
 } as const;
 
 /**
  * Status of InvestIQ's own Proprietary Greeks Engine (Generalized BSM-Dividend + Black-76).
- * Backed solely by DhanHQ API v2 market quotes; zero third-party Greeks dependencies.
+ * Computes independently from whichever authorized Market Data Provider supplies option premiums.
  */
 export function getInvestiqGreeksEngineStatus(): ProviderStatusInfo {
-  const creds = getDhanCredentials();
-  if (creds?.clientId && creds?.accessToken) {
+  const md = getMarketDataProviderStatus();
+  const st = getUnifiedGrowwStatus();
+  if (md.connected || (st.connected && !st.isExpired)) {
     return {
       providerName: "InvestIQ Proprietary Engine",
       isAuthorized: true,
       status: "ACTIVE",
-      reason:
-        "InvestIQ Proprietary BSM-Dividend + Black-76 Greeks Engine active over DhanHQ v2 live chain.",
+      reason: `InvestIQ Proprietary BSM-Dividend + Black-76 Greeks Engine active over ${md.connected ? md.providerLabel : "Groww Market Data API"}.`,
       documentationUrl: "https://www.investiqq.me/",
       canStreamLiveData: true,
     };
@@ -174,60 +193,99 @@ export function getInvestiqGreeksEngineStatus(): ProviderStatusInfo {
   return {
     providerName: "InvestIQ Proprietary Engine",
     isAuthorized: false,
-    status: "CONFIG_MISSING",
+    status: st.isExpired ? "TOKEN_EXPIRED" : st.configured || md.configured ? "UNAUTHORIZED_OR_UNAVAILABLE" : "CONFIG_MISSING",
     reason:
-      "InvestIQ Proprietary Greeks Engine is waiting for DhanHQ v2 credentials in Admin Panel -> API Keys.",
-    documentationUrl: "https://dhanhq.co/docs/v2/",
+      md.lastError ||
+      st.lastError ||
+      "InvestIQ Proprietary Greeks Engine is waiting for Groww Market Data API or an authorized Market Data Provider in Admin Panel -> API Keys.",
+    documentationUrl: "https://groww.in/trade-api/docs/curl",
     canStreamLiveData: false,
   };
 }
 
 /**
- * Check DhanHQ Provider Status
+ * Check Market Data Provider status from canonical stores.
  */
-export function getDhanProviderStatus(): ProviderStatusInfo {
-  const creds = getDhanCredentials();
-  if (creds?.clientId && creds?.accessToken) {
+export function getMarketDataProviderInfo(): ProviderStatusInfo {
+  const md = getMarketDataProviderStatus();
+  const groww = getUnifiedGrowwStatus();
+  const providerName: ProviderStatusInfo["providerName"] =
+    md.provider === "upstox"
+      ? "Upstox v2"
+      : md.provider === "custom_rest"
+        ? "Authorized Market Data Feed"
+        : "Groww Market Data API";
+
+  if (md.connected || (groww.connected && !groww.isExpired)) {
     return {
-      providerName: "DhanHQ",
+      providerName,
       isAuthorized: true,
       status: "ACTIVE",
-      reason: "DhanHQ API v2 client credentials active.",
-      documentationUrl: "https://dhanhq.co/docs/v2/",
+      reason: `${md.connected ? md.providerLabel : "Groww Market Data API"} connected for quotes, option chains, and historical candles.`,
+      documentationUrl:
+        md.provider === "upstox"
+          ? "https://upstox.com/developer/api-documentation/"
+          : "https://groww.in/trade-api/docs/curl",
       canStreamLiveData: true,
     };
   }
   return {
-    providerName: "DhanHQ",
+    providerName,
     isAuthorized: false,
-    status: "CONFIG_MISSING",
-    reason: "DHAN_ACCESS_TOKEN not configured or token expired.",
-    documentationUrl: "https://dhanhq.co/docs/v2/",
+    status: groww.isExpired
+      ? "TOKEN_EXPIRED"
+      : md.configured || groww.configured
+        ? "UNAUTHORIZED_OR_UNAVAILABLE"
+        : "CONFIG_MISSING",
+    reason: md.lastError || groww.lastError || "Market Data Provider disconnected.",
+    documentationUrl: "https://groww.in/trade-api/docs/curl",
     canStreamLiveData: false,
   };
 }
 
 /**
- * Check Upstox Provider Status
+ * Check Groww Market Data Provider Status from the canonical token store.
  */
-export function getUpstoxProviderStatus(): ProviderStatusInfo {
-  const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
-  if (token) {
+export function getGrowwProviderStatus(): ProviderStatusInfo {
+  const st = getUnifiedGrowwStatus();
+  if (st.connected && !st.isExpired) {
     return {
-      providerName: "Upstox",
+      providerName: "Groww Market Data API",
       isAuthorized: true,
       status: "ACTIVE",
-      reason: "Upstox API v2 access token configured.",
-      documentationUrl: "https://upstox.com/developer/api-documentation/",
+      reason: st.expiringSoon
+        ? `Groww Market Data API active (expires in ${st.minutesRemaining}m at 06:00 AM IST).`
+        : "Groww Market Data API active (read-only market data endpoints only).",
+      documentationUrl: "https://groww.in/trade-api/docs/curl",
       canStreamLiveData: true,
     };
   }
+  if (st.isExpired || st.statusCode === "TOKEN_EXPIRED") {
+    return {
+      providerName: "Groww Market Data API",
+      isAuthorized: false,
+      status: "TOKEN_EXPIRED",
+      reason: st.lastError || `Groww Access Token expired (${st.validUntil ?? "06:00 AM IST daily"}).`,
+      documentationUrl: "https://groww.in/trade-api/docs/curl",
+      canStreamLiveData: false,
+    };
+  }
+  if (st.configured) {
+    return {
+      providerName: "Groww Market Data API",
+      isAuthorized: false,
+      status: "UNAUTHORIZED_OR_UNAVAILABLE",
+      reason: st.lastError || st.feedSource,
+      documentationUrl: "https://groww.in/trade-api/docs/curl",
+      canStreamLiveData: false,
+    };
+  }
   return {
-    providerName: "Upstox",
+    providerName: "Groww Market Data API",
     isAuthorized: false,
     status: "CONFIG_MISSING",
-    reason: "UPSTOX_ACCESS_TOKEN environment variable not set.",
-    documentationUrl: "https://upstox.com/developer/api-documentation/",
+    reason: "Groww API credentials are not connected in Admin Panel.",
+    documentationUrl: "https://groww.in/trade-api/docs/curl",
     canStreamLiveData: false,
   };
 }
@@ -249,18 +307,6 @@ const GLOBAL_UNDERLYINGS: Record<string, { feed: string | null; label: string }>
   NDX: { feed: "_NDX", label: "NDX" },
   DOWJONES: { feed: null, label: "DJI" },
   DJI: { feed: null, label: "DJI" },
-};
-
-const UPSTOX_LABEL_ALIAS: Record<string, string> = {
-  NIFTY: "NIFTY",
-  NIFTY50: "NIFTY",
-  BANKNIFTY: "BANKNIFTY",
-  NIFTYBANK: "BANKNIFTY",
-  FINNIFTY: "FINNIFTY",
-  MIDCPNIFTY: "MIDCPNIFTY",
-  MIDCAPNIFTY: "MIDCPNIFTY",
-  SENSEX: "SENSEX",
-  BANKEX: "BANKEX",
 };
 
 /** Static levels used ONLY by the ALLOW_MOCK_DATA model chain. */
@@ -286,8 +332,6 @@ function canonicalSymbol(symbol: string): string {
     .replace(/[^A-Z0-9]/g, "")
     .slice(0, 24);
 }
-
-const istToday = (now: number) => new Date(now + 330 * 60_000).toISOString().slice(0, 10);
 
 /* ----------------------------------------------------------------------------------------- */
 /* Normalisation                                                                             */
@@ -492,127 +536,295 @@ function assembleChain(a: AssembleArgs): NormalizedOptionChain | null {
 /* Providers                                                                                 */
 /* ----------------------------------------------------------------------------------------- */
 
-async function tryDhan(
+async function tryGrowwChain(
   cleanSym: string,
   expiry: string | undefined,
   spotHint: number | undefined,
   now: number,
   failures: string[],
 ): Promise<NormalizedOptionChain | null> {
-  if (!getDhanCredentials()) {
-    failures.push("DhanHQ: credentials not configured.");
-    return null;
-  }
-  if (!getDhanInstrument(cleanSym)) {
-    failures.push(`DhanHQ: no instrument mapping for ${cleanSym}.`);
-    return null;
-  }
-  const parsed = await getDhanOptionChain(cleanSym, expiry);
-  if (!parsed) {
-    failures.push("DhanHQ: option chain unavailable.");
-    return null;
-  }
-  const spot = pos(parsed.spot) ?? pos(spotHint) ?? 0;
-  const list = (await getDhanExpiryList(cleanSym)) ?? [parsed.expiry];
-  const marketOpen = isMarketOpenAt(new Date(now), false);
-  const chain = assembleChain({
-    symbol: cleanSym,
-    spot,
-    expiry: parsed.expiry,
-    availableExpiries: list,
-    rows: parsed.rows,
-    provider: "DhanHQ v2",
-    dataSource: "dhan",
-    freshnessStatus: classifyFreshness({ asOfMs: now, nowMs: now, marketOpen, feed: "realtime" }),
-    providerTimestamp: now,
-    now,
-    notes: [
-      "Streamed via authorized DhanHQ API v2 option chain",
-      "Greeks are provider-supplied where available, otherwise Black-Scholes (r=6.8%) from provider IV",
-    ],
-    isSimulated: false,
-  });
-  if (!chain) failures.push("DhanHQ: option chain had no usable rows or spot.");
-  return chain;
-}
-
-function upstoxLegFrom(s: UpstoxOptionSide): ParsedChainLeg {
-  return {
-    ltp: pos(s.ltp),
-    oi: s.oi,
-    prevOi: s.prevOi,
-    volume: s.volume,
-    iv: pos(s.iv),
-    bid: pos(s.bid),
-    bidQty: pos(s.bidQty),
-    ask: pos(s.ask),
-    askQty: pos(s.askQty),
-    delta: s.delta || undefined,
-    gamma: s.gamma || undefined,
-    theta: s.theta || undefined,
-    vega: s.vega || undefined,
-  };
-}
-
-async function tryUpstox(
-  cleanSym: string,
-  expiry: string | undefined,
-  now: number,
-  failures: string[],
-): Promise<NormalizedOptionChain | null> {
-  const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
-  if (!token) {
-    failures.push("Upstox: UPSTOX_ACCESS_TOKEN not configured.");
-    return null;
-  }
-  const label = UPSTOX_LABEL_ALIAS[cleanSym];
-  const instrumentKey = INDEX_UNDERLYINGS.find((u) => u.label === label)?.key;
-  if (!instrumentKey) {
-    failures.push(`Upstox: no index mapping for ${cleanSym}.`);
+  await ensureGrowwCredentialsLoaded();
+  const st = getUnifiedGrowwStatus();
+  if (!st.configured || !st.connected || st.isExpired) {
+    failures.push(st.lastError || "Groww Market Data API: credentials not connected.");
     return null;
   }
   try {
-    const expiries = await fetchUpstoxExpiries(instrumentKey, token);
-    const chosen =
-      expiry && isValidExpiry(expiry) ? expiry : pickNearestExpiry(expiries, istToday(now));
-    if (!chosen) {
-      failures.push("Upstox: no expiries available.");
+    const target = resolveGrowwUnderlyingKey(cleanSym);
+    const expiries = await fetchGrowwUiExpiries(target.instrumentKey);
+    const today = new Date(now + 330 * 60_000).toISOString().slice(0, 10);
+    const targetExpiry =
+      (expiry && isValidExpiry(expiry) ? expiry : undefined) ||
+      pickNearestExpiry(expiries, today) ||
+      expiries[0];
+    if (!targetExpiry) {
+      failures.push(`Groww API: no expiries available for ${cleanSym}.`);
       return null;
     }
-    const raw: UpstoxOptionChain = await fetchUpstoxOptionChain(instrumentKey, chosen, token);
+    const raw = await fetchGrowwUiOptionChain(target.instrumentKey, targetExpiry);
+    if (!raw || raw.rows.length === 0) {
+      failures.push(`Groww API: empty option chain for ${cleanSym} (${targetExpiry}).`);
+      return null;
+    }
+    recordGrowwMarketDataSuccess(cleanSym);
+    const parsedRows: ParsedChainRow[] = raw.rows.map((r) => ({
+      strike: r.strike,
+      ce: {
+        ltp: r.call.ltp,
+        bid: r.call.bid ?? undefined,
+        bidQty: r.call.bidQty ?? undefined,
+        ask: r.call.ask ?? undefined,
+        askQty: r.call.askQty ?? undefined,
+        oi: r.call.oi,
+        prevOi: r.call.prevOi,
+        volume: r.call.volume,
+        iv: r.call.iv,
+        delta: r.call.delta,
+        gamma: r.call.gamma,
+        theta: r.call.theta,
+        vega: r.call.vega,
+        rho: r.call.rho ?? 0,
+      },
+      pe: {
+        ltp: r.put.ltp,
+        bid: r.put.bid ?? undefined,
+        bidQty: r.put.bidQty ?? undefined,
+        ask: r.put.ask ?? undefined,
+        askQty: r.put.askQty ?? undefined,
+        oi: r.put.oi,
+        prevOi: r.put.prevOi,
+        volume: r.put.volume,
+        iv: r.put.iv,
+        delta: r.put.delta,
+        gamma: r.put.gamma,
+        theta: r.put.theta,
+        vega: r.put.vega,
+        rho: r.put.rho ?? 0,
+      },
+    }));
+    const spot = pos(raw.spot) ?? pos(spotHint) ?? 0;
     const marketOpen = isMarketOpenAt(new Date(now), false);
     const chain = assembleChain({
       symbol: cleanSym,
-      spot: raw.spot,
-      expiry: raw.expiry,
+      spot,
+      expiry: targetExpiry,
+      availableExpiries: expiries.length > 0 ? expiries : [targetExpiry],
+      rows: parsedRows,
+      provider: "Groww API",
+      dataSource: raw.stale ? "groww-cache" : "groww",
+      freshnessStatus: raw.stale
+        ? marketOpen
+          ? "STALE"
+          : "MARKET_CLOSED"
+        : classifyFreshness({ asOfMs: raw.generatedAt || now, nowMs: now, marketOpen, feed: "realtime" }),
+      providerTimestamp: raw.generatedAt || now,
+      now,
+      notes: [
+        "Streamed via authorized Groww Market Data API v1 option chain",
+        "InvestIQ calculates independent BSM-Dividend / Black-76 Greeks & IV validation over market inputs",
+      ],
+      isSimulated: false,
+    });
+    if (!chain) failures.push("Groww API: option chain had no usable rows or spot.");
+    return chain;
+  } catch (e) {
+    const msg = safeErrorMessage(e, "Groww option chain failed");
+    failures.push(`Groww API: ${msg}`);
+    return null;
+  }
+}
+
+async function tryUpstoxChain(
+  cleanSym: string,
+  expiry: string | undefined,
+  spotHint: number | undefined,
+  now: number,
+  failures: string[],
+): Promise<NormalizedOptionChain | null> {
+  const store = getMarketDataStoreState();
+  if (!store.accessToken) {
+    failures.push("Upstox v2: access token not configured.");
+    return null;
+  }
+  try {
+    const key = await resolveUpstoxInstrumentKey(cleanSym, store.accessToken);
+    if (!key) {
+      failures.push(`Upstox v2: no instrument key mapping for ${cleanSym}.`);
+      return null;
+    }
+    const expiries = await fetchUpstoxExpiries(key, store.accessToken);
+    const today = new Date(now + 330 * 60_000).toISOString().slice(0, 10);
+    const targetExpiry =
+      expiry && expiries.includes(expiry) ? expiry : (pickNearestExpiry(expiries, today) ?? expiries[0]);
+    if (!targetExpiry) {
+      failures.push(`Upstox v2: no active expiries for ${cleanSym}.`);
+      return null;
+    }
+    const raw = await fetchUpstoxOptionChain(key, targetExpiry, store.accessToken);
+    if (!raw || raw.rows.length === 0) {
+      failures.push("Upstox v2: option chain returned empty rows.");
+      return null;
+    }
+    recordMarketDataTick(cleanSym);
+    const parsedRows: ParsedChainRow[] = raw.rows.map((r) => ({
+      strike: r.strike,
+      ce: {
+        ltp: r.call.ltp,
+        bid: r.call.bid,
+        bidQty: r.call.bidQty,
+        ask: r.call.ask,
+        askQty: r.call.askQty,
+        oi: r.call.oi,
+        prevOi: r.call.prevOi,
+        volume: r.call.volume,
+        iv: r.call.iv,
+        delta: r.call.delta,
+        gamma: r.call.gamma,
+        theta: r.call.theta,
+        vega: r.call.vega,
+      },
+      pe: {
+        ltp: r.put.ltp,
+        bid: r.put.bid,
+        bidQty: r.put.bidQty,
+        ask: r.put.ask,
+        askQty: r.put.askQty,
+        oi: r.put.oi,
+        prevOi: r.put.prevOi,
+        volume: r.put.volume,
+        iv: r.put.iv,
+        delta: r.put.delta,
+        gamma: r.put.gamma,
+        theta: r.put.theta,
+        vega: r.put.vega,
+      },
+    }));
+    const marketOpen = isMarketOpenAt(new Date(now), false);
+    const chain = assembleChain({
+      symbol: cleanSym,
+      spot: pos(raw.spot) ?? pos(spotHint) ?? 0,
+      expiry: targetExpiry,
       availableExpiries: expiries,
-      rows: raw.rows.map((r) => ({
-        strike: r.strike,
-        ce: upstoxLegFrom(r.call),
-        pe: upstoxLegFrom(r.put),
-      })),
+      rows: parsedRows,
       provider: "Upstox v2",
       dataSource: raw.stale ? "upstox-cache" : "upstox",
       freshnessStatus: raw.stale
         ? marketOpen
           ? "STALE"
           : "MARKET_CLOSED"
-        : classifyFreshness({ asOfMs: raw.generatedAt, nowMs: now, marketOpen, feed: "realtime" }),
+        : classifyFreshness({ asOfMs: raw.generatedAt || now, nowMs: now, marketOpen, feed: "realtime" }),
       providerTimestamp: raw.generatedAt || now,
       now,
-      notes: ["Streamed via Upstox API v2 feed"],
+      notes: [
+        "Streamed via authorized Upstox v2 Option Chain API",
+        "InvestIQ calculates independent BSM Greeks & IV validation over market inputs",
+      ],
       isSimulated: false,
     });
-    if (!chain) failures.push("Upstox: option chain had no usable rows or spot.");
+    if (!chain) failures.push("Upstox v2: option chain had no usable rows or spot.");
     return chain;
   } catch (e) {
-    failures.push(
-      e instanceof UpstoxAuthError
-        ? "Upstox: access token rejected (expired)."
-        : `Upstox: ${safeErrorMessage(e, "request failed", [token])}`,
-    );
+    const msg = safeErrorMessage(e, "Upstox option chain failed", [store.accessToken]);
+    recordMarketDataError(msg);
+    failures.push(`Upstox v2: ${msg}`);
     return null;
   }
+}
+
+async function tryCustomRestChain(
+  cleanSym: string,
+  expiry: string | undefined,
+  spotHint: number | undefined,
+  now: number,
+  failures: string[],
+): Promise<NormalizedOptionChain | null> {
+  const store = getMarketDataStoreState();
+  if (!store.baseUrl) {
+    failures.push("Custom Market Data feed URL not configured.");
+    return null;
+  }
+  try {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    const secret = store.accessToken || store.apiKey;
+    if (secret) {
+      headers.Authorization = `Bearer ${secret}`;
+      headers["x-api-key"] = secret;
+    }
+    const qs = new URLSearchParams({ symbol: cleanSym, ...(expiry ? { expiry } : {}) });
+    const res = await fetchWithRetry(
+      `${store.baseUrl}/option-chain?${qs.toString()}`,
+      { headers },
+      { timeoutMs: 10_000, retries: 1 },
+    );
+    if (!res.ok) {
+      const msg = `Authorized Market Feed returned HTTP ${res.status}`;
+      recordMarketDataError(msg);
+      failures.push(msg);
+      return null;
+    }
+    const j = (await res.json()) as {
+      spot?: number;
+      expiry?: string;
+      availableExpiries?: string[];
+      rows?: ParsedChainRow[];
+    };
+    const rows = Array.isArray(j.rows) ? j.rows : [];
+    const targetExpiry = j.expiry || expiry || "";
+    const spot = pos(j.spot) ?? pos(spotHint) ?? 0;
+    if (!targetExpiry || rows.length === 0 || spot <= 0) {
+      failures.push("Authorized Market Feed returned incomplete option chain.");
+      return null;
+    }
+    recordMarketDataTick(cleanSym);
+    const marketOpen = isMarketOpenAt(new Date(now), false);
+    return assembleChain({
+      symbol: cleanSym,
+      spot,
+      expiry: targetExpiry,
+      availableExpiries: Array.isArray(j.availableExpiries) ? j.availableExpiries : [targetExpiry],
+      rows,
+      provider: "Authorized Market Feed",
+      dataSource: "custom_rest",
+      freshnessStatus: classifyFreshness({ asOfMs: now, nowMs: now, marketOpen, feed: "realtime" }),
+      providerTimestamp: now,
+      now,
+      notes: ["Streamed via Authorized External Market Data Feed"],
+      isSimulated: false,
+    });
+  } catch (e) {
+    const msg = safeErrorMessage(e, "Custom Market Feed request failed");
+    recordMarketDataError(msg);
+    failures.push(msg);
+    return null;
+  }
+}
+
+async function tryIndianMarketData(
+  cleanSym: string,
+  expiry: string | undefined,
+  spotHint: number | undefined,
+  now: number,
+  failures: string[],
+): Promise<NormalizedOptionChain | null> {
+  await Promise.all([ensureGrowwCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
+  const provider = resolveActiveMarketDataProvider();
+
+  if (provider === "upstox") {
+    return tryUpstoxChain(cleanSym, expiry, spotHint, now, failures);
+  }
+  if (provider === "custom_rest") {
+    return tryCustomRestChain(cleanSym, expiry, spotHint, now, failures);
+  }
+  if (provider === "groww") {
+    return tryGrowwChain(cleanSym, expiry, spotHint, now, failures);
+  }
+
+  const growwSt = getUnifiedGrowwStatus();
+  failures.push(
+    growwSt.lastError ||
+      "Groww Market Data API is DISCONNECTED. Connect Groww API credentials or an alternative Market Data Provider in Admin Panel -> API Keys.",
+  );
+  return null;
 }
 
 function globalFeedEnabled(): boolean {
@@ -818,7 +1030,7 @@ function generateBaselineNormalizedOptionChain(
     now,
     notes: [
       "SIMULATED: model-generated chain (ALLOW_MOCK_DATA=true). Prices, OI and volume are not market data.",
-      "Connect DhanHQ or Upstox credentials for live broker data",
+      "Connect Groww Market Data API credentials for live broker data",
       ...failures,
     ],
     isSimulated: true,
@@ -836,6 +1048,11 @@ const CHAIN_STALE_MAX_MS = 10 * 60_000;
 const chainCache = new TtlCache<NormalizedOptionChain>(40);
 const inflight = new Map<string, Promise<NormalizedOptionChain>>();
 
+subscribeMarketDataReconnect(() => {
+  chainCache.clear();
+  inflight.clear();
+});
+
 async function resolveChain(
   cleanSym: string,
   expiry: string | undefined,
@@ -850,8 +1067,7 @@ async function resolveChain(
   if (isGlobal) {
     chain = await tryGlobal(cleanSym, expiry, now, failures);
   } else {
-    chain = await tryDhan(cleanSym, expiry, spotHint, now, failures);
-    if (!chain) chain = await tryUpstox(cleanSym, expiry, now, failures);
+    chain = await tryIndianMarketData(cleanSym, expiry, spotHint, now, failures);
   }
 
   if (chain) {
@@ -930,6 +1146,6 @@ export async function getNormalizedOptionChain(
 export const optionsDataProvider = {
   getOptionChain: getNormalizedOptionChain,
   getGreeksEngineStatus: getInvestiqGreeksEngineStatus,
-  getDhanStatus: getDhanProviderStatus,
-  getUpstoxStatus: getUpstoxProviderStatus,
+  getMarketDataStatus: getMarketDataProviderInfo,
+  getGrowwStatus: getGrowwProviderStatus,
 };

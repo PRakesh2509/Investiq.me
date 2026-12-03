@@ -4,7 +4,7 @@ import { ArrowRight, BarChart3, Bitcoin, Brain, DollarSign, Search, Sparkles } f
 import { DisclaimerModal, useDisclaimerAcknowledged } from "@/components/DisclaimerModal";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
-import { getDhanQuotes } from "@/lib/dhan.functions";
+import { getIndianStockQuotes } from "@/lib/indian-stocks.functions";
 import { formatINR } from "@/lib/market-data";
 const logoAsset = { url: "/investiq-logo.png" };
 
@@ -86,7 +86,7 @@ export default function LandingPage() {
   const [query, setQuery] = useState("");
   const [showSuggest, setShowSuggest] = useState(false);
   const [quotes, setQuotes] = useState<LiveQuote[]>([]);
-  const fetchQuotes = getDhanQuotes;
+  const fetchQuotes = getIndianStockQuotes;
   const market = useMarketStatus();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -462,7 +462,7 @@ export default function LandingPage() {
                 {
                   icon: BarChart3,
                   title: "Live charts & F&O signals",
-                  body: "Real-time DhanHQ marketfeed with CPR, Camarilla and pivot-confluence F&O setups.",
+                  body: "Real-time Groww Market Data feed with CPR, Camarilla and pivot-confluence F&O setups.",
                   lead: false,
                 },
                 {

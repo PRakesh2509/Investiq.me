@@ -43,7 +43,7 @@ function remember(key: string) {
 
 async function getClient(): Promise<LooseClient | null> {
   try {
-    const { tryGetServiceClient } = await import("@/integrations/supabase/client.server");
+    const { tryGetServiceClient } = await import("../integrations/supabase/client.server.ts");
     return tryGetServiceClient() as unknown as LooseClient | null;
   } catch (e) {
     console.error("[hook-dedupe] service client import failed:", (e as Error).message);

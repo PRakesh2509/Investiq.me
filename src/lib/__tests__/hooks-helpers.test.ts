@@ -22,7 +22,7 @@ import {
   sendMessage,
   sendToMany,
 } from "../telegram.server.ts";
-import { toCleanSymbol } from "../dhan-quotes.server.ts";
+import { toCleanGrowwSymbol } from "../groww-quotes.server.ts";
 
 /* ------------------------------- cron-auth -------------------------------- */
 
@@ -298,11 +298,11 @@ test("sendToMany isolates per-recipient failures", async () => {
   assert.equal(res.errors.length, 1);
 });
 
-/* --------------------------------- dhan-quotes ---------------------------------- */
+/* -------------------------------- groww-quotes ---------------------------------- */
 
-test("toCleanSymbol normalizes tickers", () => {
-  assert.equal(toCleanSymbol("TCS"), "TCS");
-  assert.equal(toCleanSymbol("^NIFTY"), "NIFTY");
-  assert.equal(toCleanSymbol("RELIANCE.NS"), "RELIANCE");
-  assert.equal(toCleanSymbol("INFY.BO"), "INFY");
+test("toCleanGrowwSymbol normalizes tickers", () => {
+  assert.equal(toCleanGrowwSymbol("TCS"), "TCS");
+  assert.equal(toCleanGrowwSymbol("^NIFTY"), "NIFTY");
+  assert.equal(toCleanGrowwSymbol("RELIANCE.NS"), "RELIANCE");
+  assert.equal(toCleanGrowwSymbol("INFY.BO"), "INFY");
 });

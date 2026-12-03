@@ -1,11 +1,11 @@
 /**
  * F&O Market Data Service (`fnoMarketDataService`)
  *
- * Implements Phase 1 & 2: Continuous ingestion of authorized Indian F&O market data.
- * Interfaces with authorized brokers (DhanHQ API v2 / Upstox API v2 / Baseline).
+ * Implements continuous ingestion of authorized Indian F&O market data.
+ * Interfaces with Groww Market Data API v1 (primary) / Upstox v2 / Authorized Feed.
  *
  * Integrity rules:
- * - Candles are REAL (DhanHQ) or absent; they are never synthesised.
+ * - Candles are REAL (Groww) or absent; they are never synthesised.
  * - Futures price / volume have no feed here and are reported as null (not estimated).
  * - A baseline/simulated option chain is flagged (`isSimulated`) so downstream gates can
  *   refuse to treat it as tradeable market data.
@@ -28,6 +28,7 @@ import {
 import { candleDataService, type CandleResult } from "./candleDataService.ts";
 import { TtlSingleFlightCache } from "./ttlSingleFlightCache.ts";
 import { DataUnavailableError } from "./dataUnavailableError.ts";
+import { subscribeMarketDataReconnect } from "../market-data-store.server.ts";
 
 export interface FnoMarketSnapshot {
   instrument: string;
@@ -57,7 +58,7 @@ export interface FnoMarketSnapshot {
   /** True when the option chain is a locally generated baseline rather than a broker feed. */
   isSimulated: boolean;
   dataSource: "LIVE_BROKER" | "DELAYED_FEED" | "SIMULATED_BASELINE";
-  /** Machine-readable source reported by the provider layer (e.g. "dhan", "upstox", "cboe-delayed"). */
+  /** Machine-readable source reported by the provider layer (e.g. "groww", "cboe-delayed"). */
   providerDataSource?: string;
   chainTimestamp: string;
   validation: MarketDataValidationReport;
@@ -72,7 +73,12 @@ export interface FnoMarketSnapshot {
 export function isSimulatedChain(chain: NormalizedOptionChain): boolean {
   const flagged = (chain as { isSimulated?: boolean }).isSimulated;
   if (typeof flagged === "boolean") return flagged;
-  return chain.provider !== "DhanHQ v2" && chain.provider !== "Upstox v2";
+  return (
+    chain.provider !== "Groww API" &&
+    chain.provider !== "Upstox v2" &&
+    chain.provider !== "Authorized Market Feed" &&
+    chain.provider !== "CBOE / CME Global"
+  );
 }
 
 /**
@@ -130,25 +136,32 @@ function describeProvider(chain: NormalizedOptionChain, isGlobal: boolean): Prov
     };
   }
   if (!simulated) {
-    const isUpstox = chain.provider === "Upstox v2";
+    const providerName =
+      chain.provider === "Upstox v2"
+        ? "Upstox v2"
+        : chain.provider === "Authorized Market Feed"
+          ? "Authorized Market Data Feed"
+          : "Groww Market Data API";
+    const docUrl =
+      chain.provider === "Upstox v2"
+        ? "https://upstox.com/developer/api-documentation/"
+        : "https://groww.in/trade-api/docs/curl";
     return {
-      providerName: isUpstox ? "Upstox" : "DhanHQ",
+      providerName,
       isAuthorized: true,
       status: "ACTIVE",
-      reason: `${chain.provider} broker option chain active.`,
-      documentationUrl: isUpstox
-        ? "https://upstox.com/developer/api-documentation/"
-        : "https://dhanhq.co/docs/v2/",
+      reason: `${chain.provider} option chain active.`,
+      documentationUrl: docUrl,
       canStreamLiveData: true,
     };
   }
   return {
-    providerName: isGlobal ? "CBOE / CME" : "DhanHQ",
+    providerName: isGlobal ? "CBOE / CME" : "Groww Market Data API",
     isAuthorized: false,
     status: "CONFIG_MISSING",
     reason:
       "No live provider feed for this instrument. Any option prices, OI and bid/ask are a model-generated baseline and are not tradeable market data.",
-    documentationUrl: isGlobal ? "https://www.cboe.com" : "https://dhanhq.co/docs/v2/",
+    documentationUrl: isGlobal ? "https://www.cboe.com" : "https://groww.in/trade-api/docs/curl",
     canStreamLiveData: false,
   };
 }
@@ -258,6 +271,13 @@ export class FnoMarketDataService {
       cacheTtlMs: this.CACHE_TTL_MS,
     };
   }
+
+  public clearCache(): void {
+    this.cache.clear();
+  }
 }
 
 export const fnoMarketDataService = new FnoMarketDataService();
+subscribeMarketDataReconnect(() => {
+  fnoMarketDataService.clearCache();
+});

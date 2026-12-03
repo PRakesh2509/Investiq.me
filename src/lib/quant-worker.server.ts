@@ -3,19 +3,25 @@ import {
   calculateImpliedVolatility,
   calculateTimeToExpiryYears,
   fitQuadraticIvSmile,
+  summarizeChainGreeksInputs,
+  validateGreeksMarketInputs,
   type DteConvention,
   type GreeksPricingModel,
   type IvSmoothingMode,
   type OptionPriceSource,
 } from "./greeks-service.ts";
+import { GROWW_UNDERLYINGS } from "./groww-chain-adapter.server.ts";
 import {
-  ensureDhanCredentialsLoaded,
-  getDhanChartCandles,
-  getDhanCredentials,
-} from "./dhan.server.ts";
-import { getDhanTokenStatus, INDEX_SPECS } from "./dhan-instrument-master.server.ts";
+  ensureGrowwCredentialsLoaded,
+  getUnifiedGrowwStatus,
+} from "./groww-token-store.server.ts";
 import {
-  getDhanProviderStatus,
+  ensureMarketDataProviderLoaded,
+  getMarketDataProviderStatus,
+} from "./market-data-store.server.ts";
+import { getInstrumentBars } from "./market-data-provider.server.ts";
+import {
+  getMarketDataProviderInfo,
   getNormalizedOptionChain,
   type NormalizedOptionChain,
   type NormalizedOptionLeg,
@@ -146,6 +152,11 @@ function solveLegRawIv(
   return { mark, iv: solved > 0 ? solved : null };
 }
 
+function resolveLotSize(code: string, wsName: string): number {
+  const fromGroww = GROWW_UNDERLYINGS.find((u) => u.label === code || u.name.toUpperCase() === wsName);
+  return fromGroww?.lotSize ?? WORKSTATION_INSTRUMENTS[wsName]?.lotSize ?? 25;
+}
+
 function evalProprietaryLeg(leg: NormalizedOptionLeg, ivPct: number | null, p: LegEvalParams) {
   if (!ivPct || ivPct <= 0 || p.spot <= 0 || p.timeToExpiryYears <= 0) return null;
   const g = calculateGreeks({
@@ -167,6 +178,7 @@ function evalProprietaryLeg(leg: NormalizedOptionLeg, ivPct: number | null, p: L
     gamma: +g.gamma.toFixed(6),
     theta: +g.theta.toFixed(4),
     vega: +g.vega.toFixed(4),
+    rho: +g.rho.toFixed(4),
     vanna: g.vanna,
     charm: g.charm,
     volga: g.volga,
@@ -175,24 +187,33 @@ function evalProprietaryLeg(leg: NormalizedOptionLeg, ivPct: number | null, p: L
 
 export function getWorkerQuantHealth() {
   const session = tradingSessionService.getSessionInfo(new Date(), "NIFTY 50");
-  const dhan = getDhanProviderStatus();
-  const token = getDhanTokenStatus();
-  const creds = getDhanCredentials();
+  const token = getUnifiedGrowwStatus();
+  const md = getMarketDataProviderStatus();
+  const marketConnected = md.connected || (token.connected && !token.isExpired);
   return {
     status: "ok",
     service: "InvestIQ Proprietary Quantitative Engine",
     model_version: "INVESTIQ_PROPRIETARY_GBS_v2.0",
-    data_source: "dhan",
-    dhan_credentials_configured: Boolean(creds?.clientId && creds?.accessToken),
+    data_source: md.provider !== "none" ? md.providerLabel : "groww",
+    groww_credentials_configured: token.configured,
+    groww_market_data_api: token.connected && !token.isExpired ? "CONNECTED" : "DISCONNECTED",
+    market_data_provider: md.status,
+    quant_engine: "RUNNING",
     session: { phase: session.phase, description: session.sessionText },
     health: {
-      authenticated: dhan.isAuthorized && !token.isExpired,
-      ws_connected: false,
+      authenticated: marketConnected,
+      token_validated: token.tokenValidated,
+      validated_at: token.validatedAt,
+      feed_connected: marketConnected,
+      last_tick_at: md.lastTickAt ?? token.lastMarketDataAt,
+      expiring_soon: token.expiringSoon,
+      minutes_remaining: token.minutesRemaining,
+      ws_connected: marketConnected,
       ws_reconnect_count: 0,
-      is_stale: false,
-      last_error: token.isExpired ? "Dhan access token expired — renew in Admin Panel" : null,
+      is_stale: !marketConnected,
+      last_error: marketConnected ? null : (md.lastError ?? token.lastError),
       redis_connected: false,
-      db_connected: false,
+      db_connected: token.persistedSource === "database",
     },
     timestamp: new Date().toISOString(),
   };
@@ -210,21 +231,25 @@ export async function getWorkerGeekView(params: {
   priceSource?: OptionPriceSource;
   ivMode?: IvSmoothingMode;
 }): Promise<GeekViewPayload> {
-  await ensureDhanCredentialsLoaded();
+  await Promise.all([ensureGrowwCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
   const code = normalizeUnderlyingCode(params.underlying);
   const wsName = WORKSTATION_LABEL_MAP[code] ?? code;
   const optionType = params.optionType ?? "ALL";
   const strikeWindow = params.strikeWindow ?? 10;
   const session = tradingSessionService.getSessionInfo(new Date(), wsName);
+  const mdStatus = getMarketDataProviderStatus();
+  const growwStatus = getUnifiedGrowwStatus();
   const health = getWorkerQuantHealth().health;
 
-  if (!health.authenticated && getDhanTokenStatus().statusCode === "NOT_CONNECTED") {
+  if (!mdStatus.connected && (!growwStatus.connected || growwStatus.isExpired)) {
     return {
       available: false,
-      status: "DHAN_NOT_CONNECTED",
+      status: "MARKET_DATA_DISCONNECTED",
       underlying: code,
       reason:
-        "DhanHQ API key is not connected. Add Client ID and Access Token in Admin Panel -> API Keys or Connect Dhan.",
+        mdStatus.lastError ||
+        growwStatus.lastError ||
+        "Groww Market Data API is DISCONNECTED. Configure Groww API credentials in Admin Panel -> API Keys.",
       session: { phase: session.phase, description: session.sessionText },
       health,
     };
@@ -236,9 +261,9 @@ export async function getWorkerGeekView(params: {
   } catch (err) {
     return {
       available: false,
-      status: "DHAN_UNAVAILABLE",
+      status: "GROWW_UNAVAILABLE",
       underlying: code,
-      reason: err instanceof Error ? err.message : "Failed to load option chain from Dhan.",
+      reason: err instanceof Error ? err.message : "Failed to load option chain from Groww.",
       session: { phase: session.phase, description: session.sessionText },
       health,
     };
@@ -247,10 +272,10 @@ export async function getWorkerGeekView(params: {
   if (chain.unavailable || chain.isSimulated || !chain.rows.length || chain.underlyingPrice <= 0) {
     return {
       available: false,
-      status: "DHAN_UNAVAILABLE",
+      status: "GROWW_UNAVAILABLE",
       underlying: code,
       reason:
-        chain.dataQualityNotes?.join(" · ") || "DhanHQ option chain unavailable or token expired.",
+        chain.dataQualityNotes?.join(" · ") || "Groww option chain unavailable or token expired.",
       session: { phase: session.phase, description: session.sessionText },
       health,
     };
@@ -273,7 +298,7 @@ export async function getWorkerGeekView(params: {
       : (DIVIDEND_YIELDS[code] ?? 0.01);
   const tYears = calculateTimeToExpiryYears(expiryDate, now, dteBasis);
   const forwardPrice = +(spot * Math.exp((r - q) * tYears)).toFixed(2);
-  const lotSize = INDEX_SPECS[code]?.lotSize ?? WORKSTATION_INSTRUMENTS[wsName]?.lotSize ?? 25;
+  const lotSize = resolveLotSize(code, wsName);
 
   const evalParams: LegEvalParams = {
     spot,
@@ -285,11 +310,16 @@ export async function getWorkerGeekView(params: {
     priceSource,
   };
 
-  // Daily historical candles for real HV-20 (best effort, null when unavailable)
+  // Daily historical candles from active Market Data Provider for real HV-20 (best effort, null when unavailable)
   let hv20: number | null = null;
   try {
-    const dailyCandles = await getDhanChartCandles(code, "1mo");
-    hv20 = dailyCandles?.length ? computeHistoricalVol20(dailyCandles.map((c) => c.price)) : null;
+    const barRes = await getInstrumentBars({
+      symbol: code,
+      range: "1mo",
+      isGlobal: false,
+      groww: { symbol: code, range: "1mo", minutes: 1440 },
+    });
+    hv20 = barRes?.bars?.length ? computeHistoricalVol20(barRes.bars.map((b) => b.close)) : null;
   } catch {
     hv20 = null;
   }
@@ -311,12 +341,48 @@ export async function getWorkerGeekView(params: {
   const validationEntries: NonNullable<GeekViewPayload["greeks_validation"]>["entries"] = [];
   const buildupSummary: Record<string, number> = {};
 
-  // First pass: independently solve raw IV per strike using InvestIQ's own solver
+  const inputValidationChecks: Array<{ valid: boolean; crossed?: boolean; errors?: string[]; solvedIv?: number | null }> = [];
   const prelim = visibleRows.map((row) => {
+    const ceCheck = validateGreeksMarketInputs({
+      spot,
+      strike: row.strike,
+      timeToExpiryYears: tYears,
+      type: "CE",
+      ltp: row.ce.ltp,
+      bid: row.ce.bid,
+      ask: row.ce.ask,
+      riskFreeRate: r,
+      dividendYield: q,
+    });
+    const peCheck = validateGreeksMarketInputs({
+      spot,
+      strike: row.strike,
+      timeToExpiryYears: tYears,
+      type: "PE",
+      ltp: row.pe.ltp,
+      bid: row.pe.bid,
+      ask: row.pe.ask,
+      riskFreeRate: r,
+      dividendYield: q,
+    });
     const ceSolved = solveLegRawIv(row.ce, evalParams);
     const peSolved = solveLegRawIv(row.pe, evalParams);
     const rawCeIv = ceSolved.iv ?? (row.ce.impliedVolatility > 0 ? row.ce.impliedVolatility : null);
     const rawPeIv = peSolved.iv ?? (row.pe.impliedVolatility > 0 ? row.pe.impliedVolatility : null);
+    inputValidationChecks.push(
+      {
+        valid: ceCheck.valid,
+        crossed: ceCheck.errors.some((e) => e.includes("Crossed market")),
+        errors: ceCheck.errors,
+        solvedIv: rawCeIv,
+      },
+      {
+        valid: peCheck.valid,
+        crossed: peCheck.errors.some((e) => e.includes("Crossed market")),
+        errors: peCheck.errors,
+        solvedIv: rawPeIv,
+      },
+    );
     return {
       row,
       ceMark: ceSolved.mark,
@@ -325,6 +391,7 @@ export async function getWorkerGeekView(params: {
       rawPeIv,
     };
   });
+  const inputValidationSummary = summarizeChainGreeksInputs({ spot, results: inputValidationChecks });
 
   const smoothCeMap =
     ivMode === "QUADRATIC_SMILE"
@@ -385,6 +452,8 @@ export async function getWorkerGeekView(params: {
     const peTheta = peCalc?.theta ?? row.pe.theta;
     const ceVega = ceCalc?.vega ?? row.ce.vega;
     const peVega = peCalc?.vega ?? row.pe.vega;
+    const ceRho = ceCalc?.rho ?? row.ce.rho ?? null;
+    const peRho = peCalc?.rho ?? row.pe.rho ?? null;
     const vanna =
       ceCalc && peCalc
         ? +((ceCalc.vanna + peCalc.vanna) / 2).toFixed(5)
@@ -423,6 +492,8 @@ export async function getWorkerGeekView(params: {
     if (row.ce.greeksSource === "PROVIDER_SUPPLIED") {
       const ivDiff = ceIv !== null ? +Math.abs(ceIv - row.ce.impliedVolatility).toFixed(3) : null;
       const dDiff = +Math.abs(ceDelta - row.ce.delta).toFixed(4);
+      const rDiff =
+        ceRho !== null && Number.isFinite(row.ce.rho) ? +Math.abs(ceRho - row.ce.rho).toFixed(4) : null;
       const pDiff =
         ceCalc?.price !== undefined && ceMark > 0
           ? +Math.abs(ceCalc.price - ceMark).toFixed(2)
@@ -434,11 +505,14 @@ export async function getWorkerGeekView(params: {
         strike_price: row.strike,
         option_type: "CE",
         calculated_iv: ceIv,
-        dhan_iv: row.ce.impliedVolatility,
+        provider_iv: row.ce.impliedVolatility,
         iv_abs_diff: ivDiff,
         calculated_delta: ceDelta,
-        dhan_delta: row.ce.delta,
+        provider_delta: row.ce.delta,
         delta_abs_diff: dDiff,
+        calculated_rho: ceRho,
+        provider_rho: row.ce.rho ?? null,
+        rho_abs_diff: rDiff,
         market_price: ceMark > 0 ? +ceMark.toFixed(2) : null,
         theoretical_price: ceCalc?.price ?? null,
         price_abs_diff: pDiff,
@@ -448,6 +522,8 @@ export async function getWorkerGeekView(params: {
     if (row.pe.greeksSource === "PROVIDER_SUPPLIED") {
       const ivDiff = peIv !== null ? +Math.abs(peIv - row.pe.impliedVolatility).toFixed(3) : null;
       const dDiff = +Math.abs(peDelta - row.pe.delta).toFixed(4);
+      const rDiff =
+        peRho !== null && Number.isFinite(row.pe.rho) ? +Math.abs(peRho - row.pe.rho).toFixed(4) : null;
       const pDiff =
         peCalc?.price !== undefined && peMark > 0
           ? +Math.abs(peCalc.price - peMark).toFixed(2)
@@ -459,11 +535,14 @@ export async function getWorkerGeekView(params: {
         strike_price: row.strike,
         option_type: "PE",
         calculated_iv: peIv,
-        dhan_iv: row.pe.impliedVolatility,
+        provider_iv: row.pe.impliedVolatility,
         iv_abs_diff: ivDiff,
         calculated_delta: peDelta,
-        dhan_delta: row.pe.delta,
+        provider_delta: row.pe.delta,
         delta_abs_diff: dDiff,
+        calculated_rho: peRho,
+        provider_rho: row.pe.rho ?? null,
+        rho_abs_diff: rDiff,
         market_price: peMark > 0 ? +peMark.toFixed(2) : null,
         theoretical_price: peCalc?.price ?? null,
         price_abs_diff: pDiff,
@@ -490,6 +569,8 @@ export async function getWorkerGeekView(params: {
       pe_theta: maskPe ? null : peTheta,
       ce_vega: maskCe ? null : ceVega,
       pe_vega: maskPe ? null : peVega,
+      ce_rho: maskCe ? null : ceRho,
+      pe_rho: maskPe ? null : peRho,
       vanna,
       ce_charm: maskCe ? null : ceCharm,
       pe_charm: maskPe ? null : peCharm,
@@ -595,7 +676,7 @@ export async function getWorkerGeekView(params: {
     forward_price: forwardPrice,
     lot_size: lotSize,
     updated_at: tsIso,
-    source: `InvestIQ ${model === "BLACK_76_FUTURES" ? "Black-76" : "BSM-Div"} over DhanHQ · updated ${formatIstClock(now)} IST`,
+    source: `InvestIQ ${model === "BLACK_76_FUTURES" ? "Black-76" : "BSM-Div"} over ${chain.provider} · updated ${formatIstClock(now)} IST`,
     algorithm_config: {
       engine: "InvestIQ Proprietary Quantitative Greeks Engine",
       model,
@@ -666,16 +747,42 @@ export async function getWorkerGeekView(params: {
       pcr_history: pcrHistory,
       iv_term_structure:
         atmIv !== null ? [{ expiry: expiryDate, atm_iv: atmIv, dte_days: dteDays }] : [],
+      skew_curve: smile.map((pt) => ({
+        strike: pt.strike,
+        moneyness_pct: spot > 0 ? +(((pt.strike - spot) / spot) * 100).toFixed(2) : 0,
+        ce_iv: pt.ce_iv,
+        pe_iv: pt.pe_iv,
+        call_put_skew:
+          pt.pe_iv != null && pt.ce_iv != null ? +(pt.pe_iv - pt.ce_iv).toFixed(2) : null,
+      })),
+      expiry_wise_greeks: [
+        {
+          expiry: expiryDate,
+          dte_days: dteDays,
+          atm_strike: chain.atmStrike,
+          atm_iv: atmIv,
+          ce_delta: atmRow?.ce_delta ?? null,
+          pe_delta: atmRow?.pe_delta ?? null,
+          ce_gamma: atmRow?.ce_gamma ?? null,
+          ce_theta: atmRow?.ce_theta ?? null,
+          pe_theta: atmRow?.pe_theta ?? null,
+          ce_vega: atmRow?.ce_vega ?? null,
+          ce_rho: atmRow?.ce_rho ?? null,
+          pe_rho: atmRow?.pe_rho ?? null,
+        },
+      ],
       futures_vs_spot: {
         available: false,
         reason:
-          "Dhan futures scrip feed requires backend python worker or direct futures quote subscription.",
+          "Futures scrip feed requires Python FastAPI Quant Engine or direct futures quote subscription.",
       },
     },
     greeks_validation: {
       timestamp: tsIso,
       calculation_source: "INVESTIQ_PROPRIETARY_GBS_ENGINE",
       model_version: modelVersionStr,
+      engine_status: inputValidationSummary.status,
+      input_validation: inputValidationSummary,
       compared_contracts: validationEntries.length,
       mean_abs_iv_diff: ivDiffs.length
         ? +(ivDiffs.reduce((a, b) => a + b, 0) / ivDiffs.length).toFixed(3)
@@ -695,7 +802,7 @@ export async function getWorkerQuantTerminal(params: {
   underlying?: string;
   expiry?: string;
 }): Promise<QuantTerminalPayload> {
-  await ensureDhanCredentialsLoaded();
+  await ensureGrowwCredentialsLoaded();
   const code = normalizeUnderlyingCode(params.underlying);
   const wsName = WORKSTATION_LABEL_MAP[code] ?? code;
   const session = tradingSessionService.getSessionInfo(new Date(), wsName);
@@ -707,12 +814,22 @@ export async function getWorkerQuantTerminal(params: {
       optionsGreeksDataService.getGreeksSnapshot(wsName, params.expiry),
     ]);
 
-    if (marketSnapshot.isSimulated || marketSnapshot.rows.length === 0) {
+    if (
+      marketSnapshot.isSimulated ||
+      marketSnapshot.rows.length === 0 ||
+      marketSnapshot.validation.freshnessStatus === "STALE" ||
+      !marketSnapshot.validation.isValid
+    ) {
       return {
         available: false,
-        status: "DHAN_UNAVAILABLE",
+        status: marketSnapshot.isSimulated
+          ? "SIMULATED_DATA_BLOCKED"
+          : marketSnapshot.validation.freshnessStatus === "STALE"
+            ? "STALE_DATA"
+            : "MARKET_DATA_UNAVAILABLE",
         underlying: code,
-        reason: "Live non-simulated DhanHQ option chain is unavailable for candidate generation.",
+        reason:
+          "Live trading signals blocked: market data is stale, missing, simulated, or failed validation.",
         session: { phase: session.phase, description: session.sessionText },
         health,
       };
@@ -879,9 +996,9 @@ export async function getWorkerQuantTerminal(params: {
       underlying: code,
       expiry_date: marketSnapshot.expiryDate,
       spot_price: marketSnapshot.underlyingPrice,
-      lot_size: INDEX_SPECS[code]?.lotSize ?? WORKSTATION_INSTRUMENTS[wsName]?.lotSize ?? 25,
+      lot_size: resolveLotSize(code, wsName),
       updated_at: now.toISOString(),
-      source: `Source: Dhan · updated ${formatIstClock(now)} IST`,
+      source: `Source: ${getMarketDataProviderInfo().providerName} · updated ${formatIstClock(now)} IST`,
       session: { phase: session.phase, description: session.sessionText },
       health,
       score: {
@@ -904,7 +1021,7 @@ export async function getWorkerQuantTerminal(params: {
   } catch (err) {
     return {
       available: false,
-      status: "DHAN_UNAVAILABLE",
+      status: "GROWW_UNAVAILABLE",
       underlying: code,
       reason: err instanceof Error ? err.message : "Quant terminal engine unavailable.",
       session: { phase: session.phase, description: session.sessionText },

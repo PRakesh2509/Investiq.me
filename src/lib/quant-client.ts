@@ -44,6 +44,8 @@ export interface GeekStrikeRow {
   pe_theta: number | null;
   ce_vega: number | null;
   pe_vega: number | null;
+  ce_rho?: number | null;
+  pe_rho?: number | null;
   vanna?: number | null;
   ce_charm?: number | null;
   pe_charm?: number | null;
@@ -163,6 +165,27 @@ export interface GeekViewPayload {
     }>;
     pcr_history: Array<{ ts: string; pcr: number | null; spot: number }>;
     iv_term_structure: Array<{ expiry: string; atm_iv: number; dte_days: number }>;
+    skew_curve?: Array<{
+      strike: number;
+      moneyness_pct: number;
+      ce_iv: number | null;
+      pe_iv: number | null;
+      call_put_skew: number | null;
+    }>;
+    expiry_wise_greeks?: Array<{
+      expiry: string;
+      dte_days: number;
+      atm_strike: number;
+      atm_iv: number | null;
+      ce_delta: number | null;
+      pe_delta: number | null;
+      ce_gamma: number | null;
+      ce_theta: number | null;
+      pe_theta: number | null;
+      ce_vega: number | null;
+      ce_rho: number | null;
+      pe_rho: number | null;
+    }>;
     futures_vs_spot: {
       available: boolean;
       reason?: string;
@@ -183,6 +206,14 @@ export interface GeekViewPayload {
     timestamp: string;
     calculation_source: string;
     model_version: string;
+    engine_status?: "VALID" | "INVALID INPUTS";
+    input_validation?: {
+      status: "VALID" | "INVALID INPUTS";
+      validContracts: number;
+      invalidContracts: number;
+      crossedMarkets: number;
+      errors: string[];
+    };
     compared_contracts: number;
     mean_abs_iv_diff: number | null;
     mean_abs_delta_diff: number | null;
@@ -191,11 +222,14 @@ export interface GeekViewPayload {
       strike_price: number;
       option_type: "CE" | "PE";
       calculated_iv: number | null;
-      dhan_iv: number | null;
+      provider_iv: number | null;
       iv_abs_diff: number | null;
       calculated_delta: number | null;
-      dhan_delta: number | null;
+      provider_delta: number | null;
       delta_abs_diff: number | null;
+      calculated_rho?: number | null;
+      provider_rho?: number | null;
+      rho_abs_diff?: number | null;
       market_price?: number | null;
       theoretical_price?: number | null;
       price_abs_diff?: number | null;

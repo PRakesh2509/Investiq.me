@@ -19,10 +19,9 @@ import {
 import {
   aggregateBars,
   parseCboeChainText,
-  parseDhanCandles,
-  parseDhanExpiryList,
-  parseDhanMarketFeed,
-  parseDhanOptionChain,
+  parseGrowwCandles,
+  parseGrowwExpiryList,
+  parseGrowwOptionChain,
   parseOccSymbol,
 } from "../provider-parsers.ts";
 
@@ -218,94 +217,62 @@ describe("OHLCV aggregation", () => {
   });
 });
 
-describe("DhanHQ parsing", () => {
-  test("market feed rows keyed by segment and id", () => {
-    const rows = parseDhanMarketFeed({
-      status: "success",
-      data: {
-        NSE_EQ: {
-          "2885": {
-            last_price: 1400.5,
-            ohlc: { open: 1390, high: 1410, low: 1385, close: 1395 },
-            volume: 99,
-          },
-        },
-        IDX_I: { "13": { last_price: 25000 } },
+describe("Groww Market Data parsing", () => {
+  test("candles accept seconds or milliseconds arrays", () => {
+    const out = parseGrowwCandles({
+      status: "SUCCESS",
+      payload: {
+        candles: [
+          [1_700_000_000, 100, 105, 99, 104, 1500],
+          [1_700_000_060_000, 104, 108, 103, 107.5, 2200],
+        ],
       },
     });
-    assert.equal(rows.length, 2);
-    const rel = rows.find((r) => r.securityId === 2885);
-    assert.deepEqual(
-      { s: rel?.segment, p: rel?.lastPrice, c: rel?.close, v: rel?.volume },
-      { s: "NSE_EQ", p: 1400.5, c: 1395, v: 99 },
-    );
-    assert.deepEqual(parseDhanMarketFeed({ data: "nope" }), []);
-  });
-
-  test("candles accept seconds or milliseconds", () => {
-    const out = parseDhanCandles({
-      timestamp: [1_700_000_000, 1_700_000_060_000],
-      open: [1, 2],
-      high: [2, 3],
-      low: [0, 1],
-      close: [1.5, 2.5],
-      volume: [5, 6],
-    });
+    assert.equal(out.length, 2);
     assert.equal(out[0].t, 1_700_000_000_000);
     assert.equal(out[1].t, 1_700_000_060_000);
-    assert.equal(out[1].price, 2.5);
+    assert.equal(out[1].price, 107.5);
+    assert.equal(parseGrowwCandles({ candles: "nope" }).length, 0);
   });
 
-  test("option chain: oc keyed by strike (v2 shape)", () => {
-    const parsed = parseDhanOptionChain({
-      status: "success",
-      data: {
-        last_price: 25642.8,
-        oc: {
-          "25700.000000": {
-            ce: {
-              last_price: 100,
-              oi: 1000,
-              previous_oi: 800,
-              implied_volatility: 11.2,
-              greeks: { delta: 0.4, gamma: 0.001, theta: -10, vega: 12 },
-              top_bid_price: 99,
-              top_ask_price: 101,
+  test("option chain parses strikes keyed object and rejects empty input", () => {
+    const parsed = parseGrowwOptionChain({
+      status: "SUCCESS",
+      payload: {
+        underlying_ltp: 24642.8,
+        expiry_date: "2026-12-10",
+        strikes: {
+          "24700": {
+            CE: {
+              ltp: 100,
+              open_interest: 1000,
+              prev_oi: 800,
+              greeks: { delta: 0.4, gamma: 0.001, theta: -10, vega: 12, rho: 1.8, iv: 11.2 },
             },
-            pe: { last_price: 120, oi: 2000, previous_oi: 2500 },
+            PE: { ltp: 120, open_interest: 2000, prev_oi: 2500 },
           },
-          "25650.000000": { ce: { last_price: 130 }, pe: { last_price: 90 } },
+          "24650": { CE: { ltp: 130 }, PE: { ltp: 90 } },
         },
       },
     });
     assert.ok(parsed);
-    assert.equal(parsed.spot, 25642.8);
+    assert.equal(parsed.spot, 24642.8);
     assert.deepEqual(
       parsed.rows.map((r) => r.strike),
-      [25650, 25700],
+      [24650, 24700],
     );
     assert.equal(parsed.rows[1].ce.delta, 0.4);
+    assert.equal(parsed.rows[1].ce.rho, 1.8);
     assert.equal(parsed.rows[1].ce.prevOi, 800);
-    assert.equal(parsed.rows[1].ce.bid, 99);
-  });
-
-  test("option chain: legacy array shape and empty/garbage input", () => {
-    const parsed = parseDhanOptionChain({
-      data: {
-        last_price: 100,
-        option_chains: [{ strike_price: 100, ce: { ltp: 5 }, pe: { ltp: 4 } }],
-      },
-    });
-    assert.equal(parsed?.rows[0].ce.ltp, 5);
-    assert.equal(parseDhanOptionChain({ data: { oc: {} } }), null);
-    assert.equal(parseDhanOptionChain(null), null);
+    assert.equal(parseGrowwOptionChain({ payload: { strikes: {} } }), null);
+    assert.equal(parseGrowwOptionChain(null), null);
   });
 
   test("expiry list keeps valid dates only, sorted", () => {
-    assert.deepEqual(parseDhanExpiryList({ data: ["2026-11-05", "bad", "2026-10-29", 5] }), [
-      "2026-10-29",
-      "2026-11-05",
-    ]);
+    assert.deepEqual(
+      parseGrowwExpiryList({ payload: { expiries: ["2026-12-10", "bad", "2026-12-03", 5] } }),
+      ["2026-12-03", "2026-12-10"],
+    );
   });
 });
 

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { SECTOR_PALETTE, titleize } from "./constants";
-import type { Holdings } from "./types";
+import type { SectorAllocationData } from "./types";
 
 type SectorGroup = {
   name: string;
@@ -10,45 +10,25 @@ type SectorGroup = {
   companies: { symbol: string; name: string; pct: number }[];
 };
 
-export function SectorsTab({ holdings }: { holdings: Holdings | null }) {
+export function SectorsTab({ sectorData }: { sectorData: SectorAllocationData | null }) {
   const [selected, setSelected] = useState<string | null>(null);
 
   const groups = useMemo<SectorGroup[]>(() => {
-    if (!holdings || !holdings.ok) return [];
-    const totalVal =
-      holdings.summary?.totalCurrent ||
-      (holdings.holdings ?? []).reduce((acc, h) => acc + (h.currentValue || 0), 0) ||
-      1;
-    const buckets = new Map<string, { symbol: string; name: string; pct: number }[]>();
-    for (const h of holdings.holdings ?? []) {
-      const key = (h as any).sector || "Portfolio Holdings";
-      const arr = buckets.get(key) ?? [];
-      const pct = Number((((h.currentValue || 0) / totalVal) * 100).toFixed(2));
-      arr.push({ symbol: h.symbol, name: (h as any).name || h.symbol, pct });
-      buckets.set(key, arr);
-    }
-    let list: SectorGroup[] = Array.from(buckets.entries()).map(([sec, companies], i) => ({
-      name: sec,
-      percentage: Number(companies.reduce((a, b) => a + b.pct, 0).toFixed(2)),
+    if (!sectorData || !sectorData.ok) return [];
+    const swList = sectorData.sectorWeightings ?? [];
+    const list: SectorGroup[] = swList.map((sw, i) => ({
+      name: titleize(sw.name),
+      percentage: Number(sw.pct.toFixed(2)),
       color: SECTOR_PALETTE[i % SECTOR_PALETTE.length],
-      companies: companies.sort((a, b) => b.pct - a.pct),
+      companies: [],
     }));
-    const swList = (holdings.sectorWeightings as Array<{ name: string; pct: number }> | undefined) ?? [];
-    if (list.length === 0 || (list.length === 1 && list[0].name === "Portfolio Holdings" && swList.length > 0)) {
-      list = swList.map((sw, i) => ({
-        name: titleize(sw.name),
-        percentage: Number(sw.pct.toFixed(2)),
-        color: SECTOR_PALETTE[i % SECTOR_PALETTE.length],
-        companies: [],
-      }));
-    }
     return list.sort((a, b) => b.percentage - a.percentage);
-  }, [holdings]);
+  }, [sectorData]);
 
-  if (!holdings)
+  if (!sectorData)
     return (
       <p className="rounded-2xl border border-border bg-surface/40 p-5 text-center text-xs text-muted-foreground">
-        Loading trending sectors and holdings…
+        Loading sector allocation…
       </p>
     );
   if (groups.length === 0)
@@ -64,14 +44,14 @@ export function SectorsTab({ holdings }: { holdings: Holdings | null }) {
     <div className="rounded-2xl border border-border bg-surface/40 p-5">
       <div className="mb-4 flex items-center justify-between">
         <div>
-          <p className="text-sm font-semibold text-foreground">Trending Sectors & ETF Holdings</p>
+          <p className="text-sm font-semibold text-foreground">Sector Classification</p>
           <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-            Sector allocation pie chart with company list
+            Exchange sector weighting breakdown
           </p>
         </div>
-        {holdings.ok && (
+        {sectorData.ok && (
           <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-            {(holdings as any).name || "Dhan Portfolio"}
+            {sectorData.name || "NSE Equity"}
           </span>
         )}
       </div>

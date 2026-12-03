@@ -2,7 +2,7 @@ import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { NIFTY_UNIVERSE, sectorOf } from "@/lib/nifty-universe";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
-import { fetchDhanQuotes } from "@/lib/dhan-quotes.server";
+import { fetchGrowwQuotes } from "@/lib/groww-quotes.server";
 
 interface Quote {
   symbol: string;
@@ -15,9 +15,9 @@ interface Quote {
   low52: number;
 }
 
-// 100% DhanHQ live marketfeed quote provider
+// Groww live marketfeed quote provider
 async function fetchAll(): Promise<Quote[]> {
-  const raw = await fetchDhanQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
+  const raw = await fetchGrowwQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
   const out: Quote[] = [];
   NIFTY_UNIVERSE.forEach((s, i) => {
     const q = raw[i];

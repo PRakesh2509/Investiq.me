@@ -61,11 +61,6 @@ export interface AdminSettings {
   externalTradingEndpoint: string;
   autoPushTradesEnabled: boolean;
   autoPushIntervalSeconds: number;
-
-  // DhanHQ Broker Configuration
-  dhanClientId: string;
-  /** Secret: DhanHQ Access Token (24-hr JWT token). Kept in memory/session. */
-  dhanAccessToken: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -77,7 +72,6 @@ const SECRET_FIELDS = [
   "telegramBotToken",
   "nseFnoApiKey",
   "globalApiKey",
-  "dhanAccessToken",
 ] as const;
 
 const defaultSettings: AdminSettings = {
@@ -103,8 +97,6 @@ const defaultSettings: AdminSettings = {
   externalTradingEndpoint: DEFAULT_LOVABLE_ENDPOINT,
   autoPushTradesEnabled: true,
   autoPushIntervalSeconds: 30,
-  dhanClientId: "1114340693",
-  dhanAccessToken: "",
 };
 
 const emptyKeyInfo: KeyInfo = { configured: false, createdAt: null, lastUsedAt: null };

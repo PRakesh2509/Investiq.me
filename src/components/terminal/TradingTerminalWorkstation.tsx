@@ -1,11 +1,10 @@
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { useAdmin } from "@/context/AdminContext";
 import { adminPost } from "../adminFetch";
 import { WORKSTATION_INSTRUMENTS } from "@/lib/terminal-workstation.functions";
-import { DhanConnectModal } from "@/components/DhanConnectModal";
 import { LiveGeekViewPanel } from "@/components/option-chain/LiveGeekViewPanel";
 import GeopoliticalMacroIntelligence from "./GeopoliticalMacroIntelligence";
 import BacktestValidationModal from "./BacktestValidationModal";
@@ -13,7 +12,10 @@ import { REFRESH_INTERVAL_MS, type TF } from "./workstation/constants";
 import type { ChartToggles, ChartType } from "./workstation/types";
 import { useWorkstationFeed } from "./workstation/useWorkstationFeed";
 import { useOptionCalculator } from "./workstation/useOptionCalculator";
-import { WorkstationHeader, type WorkstationDhanStatus } from "./workstation/WorkstationHeader";
+import {
+  WorkstationHeader,
+  type WorkstationBrokerStatus,
+} from "./workstation/WorkstationHeader";
 import { InstrumentTabs } from "./workstation/InstrumentTabs";
 import { SpotHero } from "./workstation/SpotHero";
 import { SignalBanner } from "./workstation/SignalBanner";
@@ -26,6 +28,7 @@ import { GlobalTradingViewBoard } from "./workstation/GlobalTradingViewBoard";
 import { StatusStrip } from "./workstation/StatusStrip";
 
 export default function TradingTerminalWorkstation() {
+  const navigate = useNavigate();
   const { isAdmin } = useAdmin();
   const [instrument, setInstrument] = useState<string>("NIFTY 50");
   const [tf, setTf] = useState<TF>("1M");
@@ -34,24 +37,35 @@ export default function TradingTerminalWorkstation() {
   const [sendingAlert, setSendingAlert] = useState<boolean>(false);
   const [setupActive, setSetupActive] = useState<boolean>(true);
   const [isBacktestModalOpen, setIsBacktestModalOpen] = useState<boolean>(false);
-  const [dhanModalOpen, setDhanModalOpen] = useState<boolean>(false);
-  const [dhanStatus, setDhanStatus] = useState<WorkstationDhanStatus | null>(null);
-  const [dhanRefreshNonce, setDhanRefreshNonce] = useState<number>(0);
+  const [brokerStatus, setBrokerStatus] = useState<WorkstationBrokerStatus | null>(null);
+  const [feedRefreshNonce, setFeedRefreshNonce] = useState<number>(0);
 
-  const loadDhanStatus = useCallback(async () => {
+  const loadBrokerStatus = useCallback(async () => {
     try {
-      const r = await fetch("/api/dhan/status", { headers: { Accept: "application/json" } });
+      const r = await fetch("/api/groww/status", { headers: { Accept: "application/json" } });
       if (!r.ok) return;
-      const s = (await r.json()) as WorkstationDhanStatus;
-      setDhanStatus(s);
+      const s = (await r.json()) as WorkstationBrokerStatus;
+      setBrokerStatus(s);
     } catch {
       /* ignore transient network error */
     }
   }, []);
 
   useEffect(() => {
-    void loadDhanStatus();
-  }, [loadDhanStatus]);
+    void loadBrokerStatus();
+    const timer = setInterval(() => void loadBrokerStatus(), 30_000);
+    const onRefreshEvent = () => {
+      void loadBrokerStatus();
+      setFeedRefreshNonce((n) => n + 1);
+    };
+    window.addEventListener("focus", onRefreshEvent);
+    window.addEventListener("investiq-groww-updated", onRefreshEvent);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onRefreshEvent);
+      window.removeEventListener("investiq-groww-updated", onRefreshEvent);
+    };
+  }, [loadBrokerStatus]);
 
   // Technical indicator overlays
   const [toggles, setToggles] = useState<ChartToggles>({
@@ -120,141 +134,139 @@ export default function TradingTerminalWorkstation() {
         onSendAlert={handleSendTelegramAlert}
         isFullscreen={isFullscreen}
         onToggleFullscreen={() => setIsFullscreen((prev) => !prev)}
-        dhanStatus={dhanStatus}
-        onOpenDhanModal={() => setDhanModalOpen(true)}
+        brokerStatus={brokerStatus}
+        onOpenConnectModal={() => navigate("/desktop/admin")}
       />
 
       <InstrumentTabs instrument={instrument} setInstrument={setInstrument} />
 
       {!cfg.isGlobal &&
-        (dhanStatus?.configured === false ||
+        (brokerStatus?.configured === false ||
           data?.tokenStatus?.configured === false ||
-          data?.grade === "DHAN_NOT_CONNECTED") && (
+          data?.grade === "GROWW_NOT_CONNECTED") && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/40 p-3.5 text-xs text-rose-200 shadow-md backdrop-blur"
         >
           <div className="space-y-0.5">
             <div className="font-bold uppercase tracking-wider text-rose-400">
-              🔌 DHAN API KEY NOT CONNECTED
+              🔌 GROWW MARKET DATA API NOT CONNECTED
             </div>
             <p className="text-rose-200/90">
-              No active DhanHQ Access Token is connected on the server. Save your Client ID and
-              24-hr Access Token in <strong>Admin Panel → API Keys</strong> or click{" "}
-              <strong>Connect Dhan</strong> to stream live F&amp;O feeds, candles, option chain
-              &amp; Greeks charts.
+              No active Groww Market Data API credential is configured on the server. Add your
+              Groww API credentials in <strong>Admin Panel → API Keys</strong> (market data only,
+              personal account excluded) to stream live F&amp;O feeds, candles, option chain &amp;
+              Greeks.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setDhanModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-rose-600 transition"
-            >
-              Connect Dhan Now
-            </button>
             <Link
               to="/desktop/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-background/60 px-3 py-1.5 font-mono text-xs font-semibold text-rose-200 hover:bg-rose-500/20 transition"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-rose-600 transition"
             >
-              Admin API Keys
+              Connect Groww in Admin
             </Link>
           </div>
         </div>
       )}
 
       {!cfg.isGlobal &&
-        (data?.tokenStatus?.isExpired || dhanStatus?.statusCode === "TOKEN_EXPIRED") && (
+        brokerStatus?.expiringSoon &&
+        !brokerStatus?.statusCode?.includes("EXPIRED") &&
+        brokerStatus?.statusCode !== "AUTH_REJECTED" && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-950/35 p-3.5 text-xs text-amber-200 shadow-md backdrop-blur"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="font-bold uppercase tracking-wider text-amber-400">
+              ⏳ GROWW TOKEN EXPIRING SOON:
+            </span>
+            <span>
+              Your Groww Access Token expires in{" "}
+              <strong>{brokerStatus.minutesRemaining ?? "under 30"} min</strong> (
+              {brokerStatus.validUntil ?? "06:00 AM IST"}). Renew it now in Admin Panel to avoid feed interruption.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/desktop/admin"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-slate-950 shadow hover:bg-amber-400 transition"
+            >
+              Renew in Admin Panel
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {!cfg.isGlobal &&
+        (data?.tokenStatus?.isExpired ||
+          brokerStatus?.statusCode === "TOKEN_EXPIRED" ||
+          brokerStatus?.statusCode === "AUTH_REJECTED") && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/40 p-3.5 text-xs text-rose-300 shadow-md backdrop-blur"
         >
           <div className="flex items-center gap-2.5">
             <span className="font-bold uppercase tracking-wider text-rose-400">
-              🚨 DHAN ACCESS TOKEN EXPIRED:
+              {brokerStatus?.statusCode === "AUTH_REJECTED"
+                ? "🚨 GROWW AUTHENTICATION REJECTED:"
+                : "🚨 GROWW ACCESS TOKEN EXPIRED:"}
             </span>
             <span>
-              Daily token renewal required (
-              {(data?.tokenStatus?.validUntil ?? dhanStatus?.validUntil)
-                ? `expired: ${data?.tokenStatus?.validUntil ?? dhanStatus?.validUntil}`
-                : "daily 24h cycle"}
-              ). Update your token in Admin Panel or Connect Dhan to resume live F&amp;O feeds.
+              {(brokerStatus?.lastError ?? brokerStatus?.authError ?? data?.tokenStatus?.authError)
+                ? `${brokerStatus?.lastError ?? brokerStatus?.authError ?? data?.tokenStatus?.authError} · `
+                : ""}
+              {(data?.tokenStatus?.validUntil ?? brokerStatus?.validUntil)
+                ? `(${data?.tokenStatus?.validUntil ?? brokerStatus?.validUntil}) `
+                : ""}
+              Update credentials in Admin Panel to resume live F&amp;O feeds.
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setDhanModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-rose-600 transition"
-            >
-              Update Token / Connect Dhan
-            </button>
             <Link
               to="/desktop/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-background/60 px-3 py-1.5 font-mono text-xs font-semibold text-rose-200 hover:bg-rose-500/20 transition"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-rose-600 transition"
             >
-              Admin API Keys
+              Open Admin API Keys
             </Link>
           </div>
         </div>
       )}
 
       {!cfg.isGlobal &&
-        (data?.tokenStatus?.statusCode === "DATA_PLAN_REQUIRED" ||
-          dhanStatus?.statusCode === "DATA_PLAN_REQUIRED") && (
+        (!data || data.grade === "GROWW_UNAVAILABLE" || data.spotPrice <= 0) &&
+        (data?.tokenStatus?.statusCode === "APPROVAL_REQUIRED" ||
+          data?.tokenStatus?.statusCode === "SUBSCRIPTION_INACTIVE" ||
+          brokerStatus?.statusCode === "APPROVAL_REQUIRED" ||
+          brokerStatus?.statusCode === "SUBSCRIPTION_INACTIVE") && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-950/30 p-3.5 text-xs text-amber-200 shadow-md backdrop-blur"
         >
           <div className="space-y-0.5">
             <span className="font-bold uppercase tracking-wider text-amber-400">
-              ℹ️ DHAN TOKEN VALID · FREE PLAN ACTIVE (DATA APIs PLAN REQUIRED):
+              ℹ️ GROWW APPROVAL OR SUBSCRIPTION REQUIRED:
             </span>{" "}
             <span>
               {data?.tokenStatus?.authError ??
-                dhanStatus?.authError ??
-                "This API requires a Data APIs Plan. Current plan: Free Plan"}{" "}
-              (JWT valid until {data?.tokenStatus?.validUntil ?? dhanStatus?.validUntil ?? "today"}).
-              Enable Data APIs on web.dhan.co for NSE feeds — or switch to{" "}
+                brokerStatus?.authError ??
+                "Groww daily approval (before 06:00 AM IST reset) or Market Data API permission is required — or switch to"}{" "}
               <strong>GLOBAL (S&amp;P 500, NASDAQ 100, DOW JONES)</strong> for live TradingView
               data.
             </span>
           </div>
-          <button
-            onClick={() => setDhanModalOpen(true)}
+          <Link
+            to="/desktop/admin"
             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-amber-950 hover:bg-amber-400 transition"
           >
-            Check Dhan Status
-          </button>
+            Check Groww Status
+          </Link>
         </div>
       )}
 
       {!cfg.isGlobal &&
-        (data?.tokenStatus?.statusCode === "AUTH_REJECTED" ||
-          dhanStatus?.statusCode === "AUTH_REJECTED") && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-950/30 p-3.5 text-xs text-amber-200 shadow-md backdrop-blur"
-        >
-          <div className="space-y-0.5">
-            <span className="font-bold uppercase tracking-wider text-amber-400">
-              ⚠️ DHAN DATA API REJECTED REQUEST:
-            </span>{" "}
-            <span>
-              {data?.tokenStatus?.authError ?? dhanStatus?.authError ?? "HTTP 401 on Data API"} (JWT
-              valid until {data?.tokenStatus?.validUntil ?? dhanStatus?.validUntil ?? "today"}).
-              Verify Dhan Data API subscription and Client ID match.
-            </span>
-          </div>
-          <button
-            onClick={() => setDhanModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-amber-950 hover:bg-amber-400 transition"
-          >
-            Re-Verify / Update Key
-          </button>
-        </div>
-      )}
-
-      {!cfg.isGlobal &&
-        data?.grade === "DHAN_UNAVAILABLE" &&
+        data?.grade === "GROWW_UNAVAILABLE" &&
         data?.tokenStatus?.statusCode === "CONNECTED" && (
         <div
           role="alert"
@@ -262,7 +274,7 @@ export default function TradingTerminalWorkstation() {
         >
           <div className="flex items-center gap-2">
             <span className="font-bold uppercase tracking-wider text-amber-400">
-              ⚠️ DHAN FEED STATUS:
+              ⚠️ GROWW FEED STATUS:
             </span>
             <span>
               {data.rationale} · Last check: <strong>{data.timestampIst}</strong>
@@ -272,7 +284,7 @@ export default function TradingTerminalWorkstation() {
             onClick={() => refresh(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/20 px-3 py-1 font-mono text-xs font-bold text-amber-200 hover:bg-amber-500/30 transition"
           >
-            Retry Dhan Feed
+            Retry Groww Feed
           </button>
         </div>
       )}
@@ -382,8 +394,8 @@ export default function TradingTerminalWorkstation() {
             expiry={data?.selectedExpiry || undefined}
             optionFilter="ALL"
             strikeWindow={10}
-            onOpenConnect={() => setDhanModalOpen(true)}
-            refreshSignal={dhanRefreshNonce}
+            onOpenConnect={() => navigate("/desktop/admin")}
+            refreshSignal={feedRefreshNonce}
           />
 
           <QuantCandidatesPanel instrument={instrument} />
@@ -402,17 +414,6 @@ export default function TradingTerminalWorkstation() {
         report={intelligence?.backtestReport ?? null}
         isOpen={isBacktestModalOpen}
         onClose={() => setIsBacktestModalOpen(false)}
-      />
-
-      {/* DhanHQ Direct Connection & Token Renewal Modal */}
-      <DhanConnectModal
-        isOpen={dhanModalOpen}
-        onClose={() => setDhanModalOpen(false)}
-        onStatusChange={() => {
-          void loadDhanStatus();
-          setDhanRefreshNonce((n) => n + 1);
-          void refresh(true);
-        }}
       />
 
       <StatusStrip

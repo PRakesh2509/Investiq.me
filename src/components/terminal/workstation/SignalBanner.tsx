@@ -65,7 +65,7 @@ export function SignalBanner({ data, curSymbol }: { data: WorkstationData; curSy
 
         <div className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface/80 px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
           <Shield className="h-3.5 w-3.5 text-primary" />
-          <span>Source: {data.dataSource ?? "Dhan · Live Feed"}</span>
+          <span>Source: {data.dataSource ?? "Groww · Live Feed"}</span>
         </div>
       </div>
 

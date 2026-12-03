@@ -417,9 +417,10 @@ export default function IPOTracker() {
           Master Accuracy &amp; Verifiable Data Standards
         </p>
         <p>
-          • <strong>Data Sources:</strong> Prospectus filings (DRHP/RHP) with SEBI, exchange
-          subscription reports (NSE/BSE), and audited 3-year financials. Zero fabricated
-          subscription figures or synthetic financial statements.
+          • <strong>Data Sources:</strong> Prospectus filings (DRHP/RHP) with SEBI, official NSE/BSE
+          exchange subscription feeds, and audited 3-year financials. Note: Groww Trade API provides no
+          IPO endpoints — all IPO data is sourced independently from exchange monitors with zero
+          fabricated subscription or financial figures.
         </p>
         <p>
           • <strong>5-Factor AI Model:</strong> Subscription Demand (30%), Financial Quality (25%),

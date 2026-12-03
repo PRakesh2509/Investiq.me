@@ -11,8 +11,17 @@ import {
 } from "recharts";
 import { getFundData, parseMfApiResponse } from "@/lib/funds.functions";
 import { FUNDS } from "@/lib/funds";
-import { getDhanNews } from "@/lib/dhan.functions";
 import { ChevronLeft, RefreshCw } from "lucide-react";
+
+type FundNewsState = {
+  ok: boolean;
+  items: Array<{
+    title: string;
+    link: string;
+    publisher: string;
+    providerPublishTime: number;
+  }>;
+};
 
 const RANGES = [
   { id: "1mo", label: "1M", days: 30 },
@@ -27,13 +36,12 @@ const RANGES = [
 export default function FundDetail() {
   const { code = "" } = useParams<{ code: string }>();
   const fetchFund = getFundData;
-  const fetchNews = getDhanNews;
   const [hist, setHist] = useState<{ date: string; nav: number }[]>([]);
   const [schemeName, setSchemeName] = useState<string>("");
   const [fundHouse, setFundHouse] = useState<string>("");
   const [range, setRange] = useState(RANGES[3]);
   const [loading, setLoading] = useState(false);
-  const [news, setNews] = useState<Awaited<ReturnType<typeof getDhanNews>> | null>(null);
+  const [news, setNews] = useState<FundNewsState | null>(null);
   const [tab, setTab] = useState<"overview" | "news">("overview");
 
   const meta = useMemo(() => {
@@ -76,20 +84,8 @@ export default function FundDetail() {
 
   useEffect(() => {
     if (!meta) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const q = meta.name.split(" ").slice(0, 4).join(" ");
-        const n = await fetchNews({ data: { query: q, count: 10 } });
-        if (!cancelled) setNews(n);
-      } catch (e) {
-        console.warn("[desktop.fund.$code] news failed", e);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [meta, fetchNews]);
+    setNews({ ok: true, items: [] });
+  }, [meta]);
 
   const trimmed = useMemo(() => {
     if (!hist.length) return [];

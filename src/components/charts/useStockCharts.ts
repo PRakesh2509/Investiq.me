@@ -1,44 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  getDhanFundamentals,
-  getDhanFinancials,
-  getDhanNews,
-  getDhanHoldings,
-} from "@/lib/dhan.functions";
 import { getLiveStockChart, type StockChartMeta } from "@/lib/indian-stocks.functions";
+import { getQuantApiBase } from "@/lib/quant-client";
 import type { INTERVALS, Point } from "./constants";
-import type { Financials, Fundamentals, Holdings, News } from "./types";
+import type { Financials, Fundamentals, News, SectorAllocationData } from "./types";
 
 type IntervalOption = (typeof INTERVALS)[number];
 
-const failed = (e: unknown) =>
-  ({ ok: false, error: e instanceof Error ? e.message : "Request failed" }) as const;
-
 /**
- * Price series (100% Dhan-backed) plus fundamentals, financials, news and
- * holdings for a symbol. Only real server data is returned; on failure `error` is set
- * and `data` stays empty (no synthetic series).
+ * Price series (Groww Market Data API / Authorized Feed) plus optional stock intelligence
+ * metadata when the Python Quant Engine is reachable. Only real server data is returned.
  */
 export function useStockCharts(symbol: string, interval: IntervalOption, live: boolean) {
   const [data, setData] = useState<Point[]>([]);
   const [stockMeta, setStockMeta] = useState<StockChartMeta | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [feedSource, setFeedSource] = useState<string>("Checking DhanHQ Feed...");
+  const [feedSource, setFeedSource] = useState<string>("Checking Groww Feed...");
   const [statusCode, setStatusCode] = useState<string | null>(null);
   const [isSimulated, setIsSimulated] = useState(false);
   const [fund, setFund] = useState<Fundamentals | null>(null);
   const [fin, setFin] = useState<Financials | null>(null);
   const [news, setNews] = useState<News | null>(null);
-  const [holdings, setHoldings] = useState<Holdings | null>(null);
+  const [sectorData, setSectorData] = useState<SectorAllocationData | null>(null);
 
   const fetchLiveChart = getLiveStockChart;
-  const fetchFund = getDhanFundamentals;
-  const fetchFin = getDhanFinancials;
-  const fetchNews = getDhanNews;
-  const fetchHoldings = getDhanHoldings;
-
-  // Ignore responses that belong to a previous symbol/range selection.
   const requestId = useRef(0);
 
   const load = useCallback(async () => {
@@ -52,15 +37,15 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
       if (res.ok && res.points.length) {
         setData(res.points);
         if (res.meta) setStockMeta(res.meta);
-        setFeedSource(res.feedSource || "DhanHQ Live Direct Feed");
+        setFeedSource(res.feedSource || "Groww Live Direct Feed");
         setStatusCode("CONNECTED");
         setIsSimulated(Boolean(res.isSimulated));
         setError(null);
         return;
       }
-      setFeedSource(res.feedSource || "DhanHQ Unavailable");
+      setFeedSource(res.feedSource || "Groww Feed Unavailable");
       setStatusCode(res.statusCode || null);
-      setError(res.error || `Live price data for ${symbol} is unavailable from DhanHQ.`);
+      setError(res.error || `Live price data for ${symbol} is unavailable from Groww.`);
     } catch (e) {
       if (id !== requestId.current) return;
       setError(e instanceof Error && e.message ? e.message : `Could not load ${symbol}.`);
@@ -69,7 +54,6 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
     }
   }, [symbol, interval, fetchLiveChart]);
 
-  // New symbol: drop everything from the previous one before loading.
   useEffect(() => {
     setData([]);
     setStockMeta(null);
@@ -77,7 +61,7 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
     setFund(null);
     setFin(null);
     setNews(null);
-    setHoldings(null);
+    setSectorData(null);
   }, [symbol]);
 
   useEffect(() => {
@@ -90,27 +74,65 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
     return () => window.clearInterval(id);
   }, [live, load]);
 
-  // Fundamentals + news + holdings whenever the symbol changes.
   useEffect(() => {
     let cancelled = false;
     const cleanSym = symbol.replace(/\.NS$/i, "").replace(/\.BO$/i, "").replace(/^\^/, "");
+    const quantBase = getQuantApiBase();
+    if (!quantBase) {
+      setFund({ ok: false, error: "Stock fundamentals metadata pending live feed." });
+      setFin({ ok: false, error: "Quarterly statements not configured on Worker." });
+      setNews({ ok: false, items: [] });
+      setSectorData({ ok: false, sectorWeightings: [] });
+      return;
+    }
+
     (async () => {
-      const [f, fi, n, h] = await Promise.allSettled([
-        fetchFund({ data: { symbol: cleanSym } }),
-        fetchFin({ data: { symbol: cleanSym } }),
-        fetchNews({ data: { query: cleanSym, count: 12 } }),
-        fetchHoldings({ data: { symbol: cleanSym } }),
-      ]);
-      if (cancelled) return;
-      setFund(f.status === "fulfilled" ? f.value : (failed(f.reason) as unknown as Fundamentals));
-      setFin(fi.status === "fulfilled" ? fi.value : (failed(fi.reason) as unknown as Financials));
-      setNews(n.status === "fulfilled" ? n.value : (failed(n.reason) as unknown as News));
-      setHoldings(h.status === "fulfilled" ? h.value : (failed(h.reason) as unknown as Holdings));
+      try {
+        const res = await fetch(`${quantBase}/api/stocks/${encodeURIComponent(cleanSym)}/intelligence`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (cancelled) return;
+        if (res.ok) {
+          const payload = (await res.json()) as Record<string, unknown>;
+          const f = payload.fundamentals as Record<string, unknown> | undefined;
+          setFund(
+            f
+              ? {
+                  ok: true,
+                  name: typeof f.name === "string" ? f.name : cleanSym,
+                  sector: typeof f.sector === "string" ? f.sector : undefined,
+                  summary: typeof f.summary === "string" ? f.summary : undefined,
+                  peTTM: typeof f.pe_ttm === "number" ? f.pe_ttm : undefined,
+                  pbRatio: typeof f.pb_ratio === "number" ? f.pb_ratio : undefined,
+                  roe: typeof f.roe === "number" ? f.roe : undefined,
+                  marketCap: typeof f.market_cap === "number" ? f.market_cap : undefined,
+                }
+              : { ok: false, error: "Fundamentals unavailable" },
+          );
+          setFin({ ok: false });
+          setNews({ ok: false, items: [] });
+          setSectorData({
+            ok: Boolean(f?.sector),
+            name: cleanSym,
+            sectorWeightings: f?.sector ? [{ name: String(f.sector), pct: 100 }] : [],
+          });
+          return;
+        }
+      } catch {
+        /* ignore optional python stock intelligence errors */
+      }
+      if (!cancelled) {
+        setFund({ ok: false });
+        setFin({ ok: false });
+        setNews({ ok: false, items: [] });
+        setSectorData({ ok: false, sectorWeightings: [] });
+      }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [symbol, fetchFund, fetchFin, fetchNews, fetchHoldings]);
+  }, [symbol]);
 
   return {
     data,
@@ -124,7 +146,7 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
     fund,
     fin,
     news,
-    holdings,
+    sectorData,
     reload: load,
   };
 }

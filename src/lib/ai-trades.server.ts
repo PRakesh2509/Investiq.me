@@ -41,8 +41,8 @@ type Side = {
   oi: number;
   prevOi: number;
   oiChange: number;
-  bid: number;
-  ask: number;
+  bid: number | null;
+  ask: number | null;
   iv: number;
   delta: number;
   gamma: number;
@@ -59,6 +59,8 @@ export type Chain = {
   totalCallOi: number;
   totalPutOi: number;
   rows: Row[];
+  stale?: boolean;
+  isSimulated?: boolean;
 };
 
 function condense(chain: Chain, span = 8) {
@@ -72,8 +74,8 @@ function condense(chain: Chain, span = 8) {
     strike: r.strike,
     ce: {
       ltp: r1(r.call.ltp),
-      bid: r1(r.call.bid),
-      ask: r1(r.call.ask),
+      bid: r1(r.call.bid ?? 0),
+      ask: r1(r.call.ask ?? 0),
       oi: r.call.oi,
       oiChg: r.call.oiChange,
       vol: r.call.volume,
@@ -83,8 +85,8 @@ function condense(chain: Chain, span = 8) {
     },
     pe: {
       ltp: r1(r.put.ltp),
-      bid: r1(r.put.bid),
-      ask: r1(r.put.ask),
+      bid: r1(r.put.bid ?? 0),
+      ask: r1(r.put.ask ?? 0),
       oi: r.put.oi,
       oiChg: r.put.oiChange,
       vol: r.put.volume,
@@ -186,6 +188,15 @@ function normalizeTrades(raw: unknown, chain?: Chain, symbol = "NIFTY"): Premium
 }
 
 export async function generatePremiumTrades(symbol: string, chain: Chain): Promise<AiTradePlan> {
+  if (chain.isSimulated) {
+    throw new Error("Refusing to generate live trading signals from simulated market data.");
+  }
+  if (chain.stale) {
+    throw new Error("Refusing to generate live trading signals from stale option chain data.");
+  }
+  if (!Number.isFinite(chain.spot) || chain.spot <= 0 || !chain.rows?.length) {
+    throw new Error("Refusing to generate live trading signals with missing spot or empty option chain.");
+  }
   const clean = (v: string | undefined) => (v ? v.replace(/^["']|["']$/g, "").trim() : "");
   const geminiKey = clean(process.env["GEMINI_API_KEY"]);
   const lovableKey = clean(process.env["LOVABLE_API_KEY"]);
@@ -608,41 +619,48 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
     defaultSpot = 13000;
   }
 
-  // 1. Primary: Direct authorized DhanHQ Live Option Chain (Real-time Broker feed)
+  // 1. Primary: Direct authorized Groww Live Option Chain (Real-time Broker feed)
   try {
-    const { getDhanCredentials, getDhanOptionChain } = await import("./dhan.server.ts");
-    const creds = getDhanCredentials();
-    if (creds?.accessToken) {
-      const dhanChain = await getDhanOptionChain(cleanLabel);
-      if (dhanChain && dhanChain.rows?.length > 0) {
-        const spot = dhanChain.spot && dhanChain.spot > 0 ? dhanChain.spot : defaultSpot;
+    const { ensureGrowwCredentialsLoaded, recordGrowwMarketDataSuccess } = await import(
+      "./groww-token-store.server.ts"
+    );
+    const { fetchGrowwUiExpiries, fetchGrowwUiOptionChain, resolveGrowwUnderlyingKey } =
+      await import("./groww-chain-adapter.server.ts");
+    const creds = await ensureGrowwCredentialsLoaded();
+    if (creds?.configured && creds?.connected && !creds?.isExpired) {
+      const target = resolveGrowwUnderlyingKey(cleanLabel);
+      const expiries = await fetchGrowwUiExpiries(target.instrumentKey);
+      const expiry = expiries[0] || nextThursdayISO();
+      const growwChain = await fetchGrowwUiOptionChain(target.instrumentKey, expiry);
+      if (growwChain && growwChain.rows?.length > 0) {
+        recordGrowwMarketDataSuccess(cleanLabel);
+        const spot = growwChain.spot && growwChain.spot > 0 ? growwChain.spot : defaultSpot;
         const atmStrike = Math.round(spot / step) * step;
-        const expiry = dhanChain.expiry || nextThursdayISO();
         const tY = calculateTimeToExpiryYears(expiry);
 
         let totalCallOi = 0;
         let totalPutOi = 0;
 
-        const rows: Row[] = dhanChain.rows.map((r) => {
+        const rows: Row[] = growwChain.rows.map((r) => {
           const strike = r.strike;
-          const ceLtp = r.ce.ltp ?? 0;
-          const peLtp = r.pe.ltp ?? 0;
-          const ceOi = r.ce.oi ?? 0;
-          const peOi = r.pe.oi ?? 0;
+          const ceLtp = r.call.ltp ?? 0;
+          const peLtp = r.put.ltp ?? 0;
+          const ceOi = r.call.oi ?? 0;
+          const peOi = r.put.oi ?? 0;
           totalCallOi += ceOi;
           totalPutOi += peOi;
 
-          const cIv = r.ce.iv && r.ce.iv > 0 ? r.ce.iv : 14.5;
-          const pIv = r.pe.iv && r.pe.iv > 0 ? r.pe.iv : 14.5;
+          const cIv = r.call.iv && r.call.iv > 0 ? r.call.iv : 14.5;
+          const pIv = r.put.iv && r.put.iv > 0 ? r.put.iv : 14.5;
 
           const cGk =
-            r.ce.delta !== undefined && r.ce.theta !== undefined
-              ? { delta: r.ce.delta, gamma: r.ce.gamma ?? 0, theta: r.ce.theta, vega: r.ce.vega ?? 0, price: ceLtp }
+            r.call.delta !== undefined && r.call.theta !== undefined
+              ? { delta: r.call.delta, gamma: r.call.gamma ?? 0, theta: r.call.theta, vega: r.call.vega ?? 0, price: ceLtp }
               : calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: cIv / 100, type: "CE" });
 
           const pGk =
-            r.pe.delta !== undefined && r.pe.theta !== undefined
-              ? { delta: r.pe.delta, gamma: r.pe.gamma ?? 0, theta: r.pe.theta, vega: r.pe.vega ?? 0, price: peLtp }
+            r.put.delta !== undefined && r.put.theta !== undefined
+              ? { delta: r.put.delta, gamma: r.put.gamma ?? 0, theta: r.put.theta, vega: r.put.vega ?? 0, price: peLtp }
               : calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: pIv / 100, type: "PE" });
 
           return {
@@ -650,12 +668,12 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
             call: {
               ltp: ceLtp > 0 ? ceLtp : Math.round(Math.max(1, cGk.price) * 100) / 100,
               close: ceLtp > 0 ? ceLtp : Math.round(Math.max(1, cGk.price * 0.98) * 100) / 100,
-              volume: r.ce.volume ?? 0,
+              volume: r.call.volume ?? 0,
               oi: ceOi,
-              prevOi: r.ce.prevOi ?? ceOi,
-              oiChange: ceOi - (r.ce.prevOi ?? ceOi),
-              bid: r.ce.bid ?? (ceLtp > 0 ? Math.round(ceLtp * 0.99 * 100) / 100 : 0),
-              ask: r.ce.ask ?? (ceLtp > 0 ? Math.round(ceLtp * 1.01 * 100) / 100 : 0),
+              prevOi: r.call.prevOi ?? ceOi,
+              oiChange: ceOi - (r.call.prevOi ?? ceOi),
+              bid: r.call.bid ?? (ceLtp > 0 ? Math.round(ceLtp * 0.99 * 100) / 100 : 0),
+              ask: r.call.ask ?? (ceLtp > 0 ? Math.round(ceLtp * 1.01 * 100) / 100 : 0),
               iv: cIv,
               delta: cGk.delta,
               gamma: cGk.gamma,
@@ -665,12 +683,12 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
             put: {
               ltp: peLtp > 0 ? peLtp : Math.round(Math.max(1, pGk.price) * 100) / 100,
               close: peLtp > 0 ? peLtp : Math.round(Math.max(1, pGk.price * 0.98) * 100) / 100,
-              volume: r.pe.volume ?? 0,
+              volume: r.put.volume ?? 0,
               oi: peOi,
-              prevOi: r.pe.prevOi ?? peOi,
-              oiChange: peOi - (r.pe.prevOi ?? peOi),
-              bid: r.pe.bid ?? (peLtp > 0 ? Math.round(peLtp * 0.99 * 100) / 100 : 0),
-              ask: r.pe.ask ?? (peLtp > 0 ? Math.round(peLtp * 1.01 * 100) / 100 : 0),
+              prevOi: r.put.prevOi ?? peOi,
+              oiChange: peOi - (r.put.prevOi ?? peOi),
+              bid: r.put.bid ?? (peLtp > 0 ? Math.round(peLtp * 0.99 * 100) / 100 : 0),
+              ask: r.put.ask ?? (peLtp > 0 ? Math.round(peLtp * 1.01 * 100) / 100 : 0),
               iv: pIv,
               delta: pGk.delta,
               gamma: pGk.gamma,
@@ -710,16 +728,16 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
       }
     }
   } catch (err) {
-    console.warn(`[ai-trades] Dhan live option chain error for ${cleanLabel}:`, (err as Error).message);
+    console.warn(`[ai-trades] Groww live option chain error for ${cleanLabel}:`, (err as Error).message);
   }
 
-  // 2. Secondary: Dhan Live OHLC marketfeed tick for spot price
+  // 2. Secondary: Groww Live Quote for spot price
   let liveSpot = defaultSpot;
   try {
-    const { getDhanOhlc } = await import("./dhan.server.ts");
-    const ohlc = await getDhanOhlc([cleanLabel]);
-    if (ohlc?.[cleanLabel]?.price && ohlc[cleanLabel].price > 0) {
-      liveSpot = ohlc[cleanLabel].price;
+    const { fetchGrowwQuote } = await import("./groww-quotes.server.ts");
+    const q = await fetchGrowwQuote(cleanLabel);
+    if (q && q.price > 0) {
+      liveSpot = q.price;
     }
   } catch {
     // Proceed with calibrated baseline

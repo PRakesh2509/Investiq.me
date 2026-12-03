@@ -3,15 +3,26 @@ import { DataQualityBadges } from "@/components/DataQualityBadges";
 import { useSecondsSince } from "./hooks";
 import type { WorkstationData } from "./types";
 
-export interface WorkstationDhanStatus {
+export interface WorkstationBrokerStatus {
   connected: boolean;
   configured: boolean;
+  tokenPresent?: boolean;
+  tokenValidated?: boolean;
+  validatedAt?: string | null;
+  feedConnected?: boolean;
+  lastTickAt?: string | null;
+  lastError?: string | null;
+  expiringSoon?: boolean;
+  minutesRemaining?: number;
+  authStatus?: string;
   statusCode?:
     | "NOT_CONNECTED"
     | "CONNECTED"
     | "TOKEN_EXPIRED"
     | "AUTH_REJECTED"
-    | "DATA_PLAN_REQUIRED";
+    | "APPROVAL_REQUIRED"
+    | "SUBSCRIPTION_INACTIVE"
+    | "UNVALIDATED";
   validUntil?: string | null;
   hoursRemaining?: number;
   authError?: string | null;
@@ -31,8 +42,8 @@ export function WorkstationHeader({
   onSendAlert,
   isFullscreen,
   onToggleFullscreen,
-  dhanStatus,
-  onOpenDhanModal,
+  brokerStatus,
+  onOpenConnectModal,
 }: {
   data: WorkstationData | null;
   stale: boolean;
@@ -42,11 +53,11 @@ export function WorkstationHeader({
   onSendAlert: () => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
-  dhanStatus?: WorkstationDhanStatus | null;
-  onOpenDhanModal?: () => void;
+  brokerStatus?: WorkstationBrokerStatus | null;
+  onOpenConnectModal?: () => void;
 }) {
   const tokenH =
-    dhanStatus ??
+    brokerStatus ??
     (data?.tokenStatus
       ? {
           connected: Boolean(
@@ -85,26 +96,38 @@ export function WorkstationHeader({
         {tokenH && (
           <button
             type="button"
-            onClick={onOpenDhanModal}
+            onClick={onOpenConnectModal}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-mono text-[11px] font-semibold transition ${
-              tokenH.connected
+              tokenH.connected && !tokenH.expiringSoon
                 ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
-                : !tokenH.configured
-                  ? "border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
-                  : "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                : tokenH.expiringSoon
+                  ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                  : !tokenH.configured
+                    ? "border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+                    : "border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
             }`}
-            title="Click to configure or renew DhanHQ API credentials"
+            title={
+              tokenH.lastError ??
+              tokenH.authError ??
+              (tokenH.lastTickAt
+                ? `Last live tick: ${new Date(tokenH.lastTickAt).toLocaleTimeString()}`
+                : "Click to configure or renew Groww Market Data API credentials in Admin Panel")
+            }
           >
             <PlugZap className="h-3.5 w-3.5" />
             {tokenH.connected
-              ? `DHAN API CONNECTED${tokenH.hoursRemaining ? ` (${tokenH.hoursRemaining}h)` : ""}`
+              ? tokenH.expiringSoon
+                ? `GROWW EXPIRING (${tokenH.minutesRemaining ?? 0}m left)`
+                : `GROWW API CONNECTED${tokenH.hoursRemaining ? ` (${tokenH.hoursRemaining}h)` : ""}`
               : !tokenH.configured
-                ? "DHAN API: NOT CONNECTED"
-                : tokenH.statusCode === "DATA_PLAN_REQUIRED"
-                  ? "DHAN FREE PLAN (NO DATA API)"
-                  : tokenH.statusCode === "AUTH_REJECTED"
-                    ? "DHAN DATA API REJECTED"
-                    : "DHAN TOKEN EXPIRED"}
+                ? "GROWW API: NOT CONNECTED"
+                : tokenH.statusCode === "APPROVAL_REQUIRED"
+                  ? "GROWW: DAILY APPROVAL REQUIRED"
+                  : tokenH.statusCode === "SUBSCRIPTION_INACTIVE"
+                    ? "GROWW: DATA SUBSCRIPTION REQUIRED"
+                    : tokenH.statusCode === "AUTH_REJECTED"
+                      ? "GROWW AUTH REJECTED"
+                      : "GROWW TOKEN EXPIRED"}
           </button>
         )}
 

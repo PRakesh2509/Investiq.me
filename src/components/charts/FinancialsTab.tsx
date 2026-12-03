@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { SectorsTab } from "./SectorsTab";
-import type { Financials, Holdings } from "./types";
+import type { Financials, SectorAllocationData } from "./types";
 
 type FinRow = { date: string; ts: number; revenue: number; profit: number };
 type FinFilter = "both" | "revenue" | "profit";
@@ -174,10 +174,10 @@ function FinancialsChart({
 
 export function FinancialsTab({
   fin,
-  holdings,
+  sectorData,
 }: {
   fin: Financials | null;
-  holdings: Holdings | null;
+  sectorData: SectorAllocationData | null;
 }) {
   const [filter, setFilter] = useState<FinFilter>("both");
   const updatedAt = useMemo(
@@ -200,7 +200,7 @@ export function FinancialsTab({
 
   return (
     <div className="mt-5 space-y-4">
-      <SectorsTab holdings={holdings} />
+      <SectorsTab sectorData={sectorData} />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex gap-2">
@@ -229,8 +229,7 @@ export function FinancialsTab({
         </p>
       ) : !hasFinancials ? (
         <p className="rounded-2xl border border-border bg-surface/40 p-5 text-center text-xs text-muted-foreground">
-          Quarterly and yearly company results are unavailable for this ETF. Sector allocation and
-          company holdings are shown above.
+          Quarterly and yearly financial results are unavailable for this symbol.
         </p>
       ) : (
         <>

@@ -114,7 +114,7 @@ export function calculateOptionCharges(
   sellPremiumTurnover: number,
   ordersCount = 2,
 ): StatutoryTaxesAndCharges {
-  // Flat ₹20 per executed order (discount broker standard like Dhan / Zerodha)
+  // Flat ₹20 per executed order (SEBI-registered discount broker simulation baseline)
   const brokerage = ordersCount * 20;
 
   // STT on options: 0.125% on sell side premium turnover

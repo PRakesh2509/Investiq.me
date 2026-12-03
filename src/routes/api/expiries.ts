@@ -1,41 +1,52 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
+import {
+  GrowwChainUnavailableError,
+  fetchGrowwUiExpiries,
+} from "../../lib/groww-chain-adapter.server.ts";
+import { safeErrorMessage } from "../../lib/provider-utils.ts";
 
 export const Route = defineApiRoute("/api/expiries")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const { getAccessToken, fetchExpiries, MissingEnvError, UpstoxAuthError } =
-          await import("@/lib/upstox.server");
-        const { isValidInstrumentKey, safeErrorMessage } = await import("@/lib/provider-utils");
         try {
           const url = new URL(request.url);
-          const instrumentKey = url.searchParams.get("instrument_key");
+          const instrumentKey = (url.searchParams.get("instrument_key") ?? "").trim();
           if (!instrumentKey) {
             return Response.json(
               { ok: false, error: "instrument_key is required" },
               { status: 400 },
             );
           }
-          if (!isValidInstrumentKey(instrumentKey)) {
+          if (instrumentKey.length > 64 || !/^[A-Za-z0-9_| &-]+$/.test(instrumentKey)) {
             return Response.json({ ok: false, error: "invalid instrument_key" }, { status: 400 });
           }
-          const expiries = await fetchExpiries(instrumentKey, getAccessToken());
+
+          const expiries = await fetchGrowwUiExpiries(instrumentKey);
           return Response.json(
-            { ok: true, expiries, dataSource: "upstox", isSimulated: false },
+            { ok: true, expiries, dataSource: "groww", isSimulated: false },
             { headers: { "cache-control": "no-store" } },
           );
         } catch (e) {
-          if (e instanceof RangeError) {
-            return Response.json({ ok: false, error: e.message }, { status: 400 });
+          if (e instanceof GrowwChainUnavailableError) {
+            return Response.json(
+              {
+                ok: false,
+                error: e.message,
+                tokenExpired: e.tokenExpired,
+                planRestricted: e.planRestricted,
+                statusCode: e.statusCode,
+                missing: e.missing,
+              },
+              { status: e.status, headers: { "cache-control": "no-store" } },
+            );
           }
           const err = e as Error;
-          const tokenExpired = err instanceof UpstoxAuthError;
-          const missing = err instanceof MissingEnvError ? err.missing : undefined;
           const message = safeErrorMessage(err, "expiries unavailable");
           console.error("[expiries]", message);
           return Response.json(
-            { ok: false, error: message, tokenExpired, missing },
-            { status: tokenExpired ? 401 : 500 },
+            { ok: false, error: message, tokenExpired: false },
+            { status: 500 },
           );
         }
       },

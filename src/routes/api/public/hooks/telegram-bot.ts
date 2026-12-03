@@ -17,7 +17,12 @@ import {
   parseChatIds,
   sendMessage as tgSend,
 } from "@/lib/telegram.server";
-import { fetchDhanDailyCloses, fetchDhanQuote, fetchDhanQuotes, type DhanQuoteResult } from "@/lib/dhan-quotes.server";
+import {
+  fetchGrowwDailyCloses,
+  fetchGrowwQuote,
+  fetchGrowwQuotes,
+  type GrowwNormalizedQuote,
+} from "@/lib/groww-quotes.server";
 
 // Interactive Telegram bot webhook. Register with a secret so Telegram signs every call
 // with the X-Telegram-Bot-Api-Secret-Token header (must equal TELEGRAM_WEBHOOK_SECRET):
@@ -47,8 +52,6 @@ function smaLast(closes: number[], n: number): number {
   const last = smaSeries(closes, n)[closes.length - 1];
   return last ?? closes[closes.length - 1] ?? 0;
 }
-
-import dhanScripMap from "@/lib/dhan-scrip-map.json" with { type: "json" };
 
 const COMMON_ALIASES: Record<string, string> = {
   IFCI: "IFCI",
@@ -156,10 +159,7 @@ export function resolveSymbol(input: string): string {
   );
   if (direct) return direct.symbol;
 
-  // Dhan scrip map check (over 10,000 Indian NSE stocks)
-  const scripMapObj = dhanScripMap as Record<string, number>;
-  if (scripMapObj[q]) return q;
-  if (stripped && scripMapObj[stripped]) return stripped;
+  // Groww quotes support direct NSE ticker symbols (fallback clean uppercase ticker)
 
   // Loose match by name contains
   const loose = q
@@ -179,14 +179,14 @@ function fmt(n: number, digits = 2) {
 async function handleSearch(token: string, chatId: number, input: string) {
   let symbol = resolveSymbol(input.slice(0, 40));
   let safeSymbol = escapeHtml(symbol);
-  let [q, closes] = await Promise.all([fetchDhanQuote(symbol), fetchDhanDailyCloses(symbol, 90)]);
+  let [q, closes] = await Promise.all([fetchGrowwQuote(symbol), fetchGrowwDailyCloses(symbol, 90)]);
 
   // If quote not found, try stripping exchange suffix
   if (!q || !q.price) {
     const cleanSymbol = symbol.replace(/\.(NS|BO)$/i, "");
     const [cleanQ, cleanCloses] = await Promise.all([
-      fetchDhanQuote(cleanSymbol),
-      fetchDhanDailyCloses(cleanSymbol, 90),
+      fetchGrowwQuote(cleanSymbol),
+      fetchGrowwDailyCloses(cleanSymbol, 90),
     ]);
     if (cleanQ && cleanQ.price) {
       symbol = cleanSymbol;
@@ -205,7 +205,7 @@ async function handleSearch(token: string, chatId: number, input: string) {
     return;
   }
   const price = q.price;
-  const closePrices = closes.map((c) => c.close);
+  const closePrices = closes;
   const rsi = rsi14(closePrices);
   const s20 = smaLast(closePrices, 20);
   const s200 = smaLast(closePrices, 200);
@@ -248,10 +248,10 @@ async function handleSearch(token: string, chatId: number, input: string) {
   await sendMessage(token, chatId, lines.join("\n"));
 }
 
-type UniverseQuote = DhanQuoteResult & { base: string; sector: string };
+type UniverseQuote = GrowwNormalizedQuote & { base: string; sector: string };
 
 async function fetchUniverseQuotes(): Promise<UniverseQuote[]> {
-  const quotes = await fetchDhanQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
+  const quotes = await fetchGrowwQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
   const out: UniverseQuote[] = [];
   NIFTY_UNIVERSE.forEach((s, i) => {
     const q = quotes[i];
@@ -329,89 +329,22 @@ async function handleFno(token: string, chatId: number, symbolArg?: string) {
   await sendMessage(token, chatId, `🔍 <i>Analyzing InvestIQ Proprietary Greeks & option chain for ${sym}...</i>`);
 
   try {
-    const quote = await fetchDhanQuote(sym);
-    const step = sym === "BANKNIFTY" ? 100 : 50;
-    const defaultSpot = sym === "BANKNIFTY" ? 54700 : 22980;
-    const spot = quote?.price ?? defaultSpot;
-    const atmStrike = Math.round(spot / step) * step;
-
-    const { calculateGreeks, calculateTimeToExpiryYears } = await import("@/lib/greeks-service.ts");
-    const { nextThursdayISO } = await import("@/lib/provider-utils.ts");
+    const {
+      fetchGrowwUiExpiries,
+      fetchGrowwUiOptionChain,
+      resolveGrowwUnderlyingKey,
+    } = await import("@/lib/groww-chain-adapter.server.ts");
     const { generatePremiumTrades, sendFnoAlerts } = await import("@/lib/ai-trades.server.ts");
 
-    const expiry = nextThursdayISO();
-    const tY = calculateTimeToExpiryYears(expiry);
-    const rows = [];
-    let totalCallOi = 0;
-    let totalPutOi = 0;
-
-    for (let i = -10; i <= 10; i++) {
-      const strike = atmStrike + i * step;
-      const moneyness = (strike - spot) / spot;
-      const cIv = Math.max(8.0, Math.min(45.0, 14.5 - moneyness * 12 + moneyness * moneyness * 45));
-      const pIv = Math.max(8.0, Math.min(50.0, 14.5 - moneyness * 16 + moneyness * moneyness * 60));
-
-      const cGk = calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: cIv / 100, type: "CE" });
-      const pGk = calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: pIv / 100, type: "PE" });
-
-      const dist = Math.abs(strike - spot);
-      const decay = Math.exp(-dist / (step * 6));
-      const cOi = Math.round((strike >= atmStrike ? 850000 : 320000) * decay + 45000);
-      const pOi = Math.round((strike <= atmStrike ? 920000 : 280000) * decay + 50000);
-      totalCallOi += cOi;
-      totalPutOi += pOi;
-
-      const r2 = (n: number) => Math.round(n * 100) / 100;
-      const r4 = (n: number) => Math.round(n * 10000) / 10000;
-
-      rows.push({
-        strike,
-        call: {
-          ltp: r2(Math.max(1, cGk.price)),
-          close: r2(Math.max(1, cGk.price * 0.98)),
-          volume: Math.round(cOi * 0.6),
-          oi: cOi,
-          prevOi: Math.round(cOi * 0.92),
-          oiChange: Math.round(cOi * 0.08),
-          bid: r2(cGk.price * 0.995),
-          ask: r2(cGk.price * 1.005),
-          iv: r2(cIv),
-          delta: r2(cGk.delta),
-          gamma: r4(cGk.gamma),
-          theta: r2(cGk.theta),
-          vega: r2(cGk.vega),
-        },
-        put: {
-          ltp: r2(Math.max(1, pGk.price)),
-          close: r2(Math.max(1, pGk.price * 0.98)),
-          volume: Math.round(pOi * 0.6),
-          oi: pOi,
-          prevOi: Math.round(pOi * 0.92),
-          oiChange: Math.round(pOi * 0.08),
-          bid: r2(pGk.price * 0.995),
-          ask: r2(pGk.price * 1.005),
-          iv: r2(pIv),
-          delta: r2(pGk.delta),
-          gamma: r4(pGk.gamma),
-          theta: r2(pGk.theta),
-          vega: r2(pGk.vega),
-        },
-      });
+    const target = resolveGrowwUnderlyingKey(sym);
+    const expiries = await fetchGrowwUiExpiries(target.instrumentKey);
+    const expiry = expiries[0];
+    if (!expiry) {
+      await sendMessage(token, chatId, `⚠️ Live Groww expiries unavailable for ${sym}.`);
+      return;
     }
-
-    const pcr = totalCallOi > 0 ? Number((totalPutOi / totalCallOi).toFixed(2)) : 1.0;
-    const chain = {
-      expiry,
-      spot,
-      atmStrike,
-      pcr,
-      maxPain: atmStrike,
-      totalCallOi,
-      totalPutOi,
-      rows,
-    };
-
-    const plan = await generatePremiumTrades(sym, chain);
+    const uiChain = await fetchGrowwUiOptionChain(target.instrumentKey, expiry);
+    const plan = await generatePremiumTrades(sym, uiChain);
     // Send strictly top 1 best trade to prevent overflow
     await sendFnoAlerts(plan, [String(chatId)], 1);
   } catch (err: any) {
