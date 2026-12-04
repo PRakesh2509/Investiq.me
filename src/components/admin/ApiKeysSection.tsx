@@ -16,13 +16,15 @@ export function ApiKeysSection() {
   const { fresh, busy, rotate, revoke, dismiss } = useKeyActions();
   const { testingEndpoint, testResult, setTestResult, runLiveTest } = useApiKeyTester();
   const [serverGrowwConnected, setServerGrowwConnected] = useState(false);
+  const [serverGrowwConfigured, setServerGrowwConfigured] = useState(false);
 
   const refreshGrowwCount = useCallback(() => {
     void fetch("/api/groww/status", { headers: { "Cache-Control": "no-store" } })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { connected?: boolean; configured?: boolean; tokenPresent?: boolean } | null) => {
+      .then((d: { connected?: boolean; configured?: boolean; isExpired?: boolean } | null) => {
         if (d) {
-          setServerGrowwConnected(Boolean(d.tokenPresent ?? (d.connected || d.configured)));
+          setServerGrowwConnected(Boolean(d.connected && !d.isExpired));
+          setServerGrowwConfigured(Boolean(d.configured));
         }
       })
       .catch(() => {});
@@ -48,6 +50,7 @@ export function ApiKeysSection() {
             <h3 className="font-display text-lg font-semibold">API Key Management</h3>
             <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">
               {activeCount} Active Credential{activeCount === 1 ? "" : "s"}
+              {serverGrowwConfigured && !serverGrowwConnected ? " · Groww Key Linked" : ""}
             </span>
           </div>
           <p className="mt-1 text-xs text-muted-foreground max-w-2xl leading-relaxed">

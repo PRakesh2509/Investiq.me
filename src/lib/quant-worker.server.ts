@@ -802,11 +802,27 @@ export async function getWorkerQuantTerminal(params: {
   underlying?: string;
   expiry?: string;
 }): Promise<QuantTerminalPayload> {
-  await ensureGrowwCredentialsLoaded();
+  await Promise.all([ensureGrowwCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
   const code = normalizeUnderlyingCode(params.underlying);
   const wsName = WORKSTATION_LABEL_MAP[code] ?? code;
   const session = tradingSessionService.getSessionInfo(new Date(), wsName);
+  const mdStatus = getMarketDataProviderStatus();
+  const growwStatus = getUnifiedGrowwStatus();
   const health = getWorkerQuantHealth().health;
+
+  if (!mdStatus.connected && (!growwStatus.connected || growwStatus.isExpired)) {
+    return {
+      available: false,
+      status: "GROWW_UNAVAILABLE",
+      underlying: code,
+      reason:
+        mdStatus.lastError ||
+        growwStatus.lastError ||
+        "Groww Market Data API is not connected. Configure Groww API credentials in Admin Panel -> API Keys.",
+      session: { phase: session.phase, description: session.sessionText },
+      health,
+    };
+  }
 
   try {
     const [marketSnapshot, greeksSnapshot] = await Promise.all([
@@ -1019,11 +1035,13 @@ export async function getWorkerQuantTerminal(params: {
       execution_separated: true,
     };
   } catch (err) {
+    const fallbackReason = getMarketDataProviderStatus().lastError || getUnifiedGrowwStatus().lastError;
+    const msg = err instanceof Error ? err.message : "Quant terminal engine unavailable.";
     return {
       available: false,
       status: "GROWW_UNAVAILABLE",
       underlying: code,
-      reason: err instanceof Error ? err.message : "Quant terminal engine unavailable.",
+      reason: fallbackReason && msg.startsWith("Greeks unavailable") ? fallbackReason : msg,
       session: { phase: session.phase, description: session.sessionText },
       health,
     };

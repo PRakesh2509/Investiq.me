@@ -120,6 +120,8 @@ interface InstrumentMetrics {
   totalTicks: number;
   errorCount: number;
   lastError?: string;
+  lastWarnMsg?: string;
+  lastWarnAt?: number;
   lastTickDurationMs: number;
   startedAt: string;
 }
@@ -294,7 +296,11 @@ export class InvestiqContinuousEngine {
       m.errorCount++;
       m.lastError = err instanceof Error ? err.message : String(err);
       m.lastTickDurationMs = this.deps.now() - t0;
-      console.warn(`[InvestiqContinuousEngine] ${instrument}: ${m.lastError}`);
+      if (m.lastWarnMsg !== m.lastError || !m.lastWarnAt || t0 - m.lastWarnAt > 300_000) {
+        m.lastWarnMsg = m.lastError;
+        m.lastWarnAt = t0;
+        console.warn(`[InvestiqContinuousEngine] ${instrument}: ${m.lastError}`);
+      }
       const session = (() => {
         try {
           return this.deps.getSession(instrument, t0);

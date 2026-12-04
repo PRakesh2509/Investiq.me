@@ -86,8 +86,9 @@ export class OptionsGreeksDataService {
       configOverrides,
     );
     if (rawGreeks.unavailable || rawGreeks.points.length === 0) {
+      const detail = rawGreeks.dataQualityNotes?.[0];
       throw new DataUnavailableError(
-        `Greeks unavailable for ${instrument}`,
+        detail ? `${instrument}: ${detail}` : `Greeks unavailable for ${instrument}`,
         rawGreeks.dataQualityNotes ?? [],
       );
     }

@@ -224,7 +224,19 @@ export function GrowwConnectionPanel() {
       {status?.lastError && (
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200 flex items-start gap-2">
           <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-          <span>{status.lastError}</span>
+          <div className="space-y-1">
+            <div>{status.lastError}</div>
+            {status.authStatus === "SUBSCRIPTION_REQUIRED" && (
+              <div className="text-[11px] text-amber-200/90">
+                Your Groww API Key &amp; Secret authenticated cleanly, but Groww&apos;s server rejected
+                Market Data endpoints (`HTTP 403`) because this key does not yet have Market Data API
+                permissions active. Enable Trading/Market Data access under{" "}
+                <strong>Groww Web -&gt; Profile -&gt; Settings -&gt; Trading APIs</strong>, or
+                select an alternative feed in <strong>Alternative Authorized Market Data Provider</strong>{" "}
+                below.
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -236,7 +248,8 @@ export function GrowwConnectionPanel() {
           </label>
           <input
             type="password"
-            autoComplete="off"
+            name="groww-api-key"
+            autoComplete="new-password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder="Paste Groww API Key"
@@ -249,7 +262,8 @@ export function GrowwConnectionPanel() {
           </label>
           <input
             type="password"
-            autoComplete="off"
+            name="groww-api-secret"
+            autoComplete="new-password"
             value={apiSecret}
             onChange={(e) => setApiSecret(e.target.value)}
             placeholder="Paste Groww API Secret"

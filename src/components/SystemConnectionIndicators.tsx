@@ -64,6 +64,18 @@ export function SystemConnectionIndicators({
   }, [load]);
 
   const growwOk = status?.growwMarketDataApi === "CONNECTED";
+  const growwSubMissing = !growwOk && status?.groww?.authStatus === "SUBSCRIPTION_REQUIRED";
+  const growwApprovalNeeded = !growwOk && status?.groww?.authStatus === "APPROVAL_REQUIRED";
+  const growwPendingWarn = growwSubMissing || growwApprovalNeeded;
+  const growwLabel = !status
+    ? "CHECKING"
+    : growwOk
+      ? "CONNECTED"
+      : growwSubMissing
+        ? "SUBSCRIPTION REQUIRED"
+        : growwApprovalNeeded
+          ? "APPROVAL REQUIRED"
+          : status.growwMarketDataApi;
   const mdOk = status?.marketDataProvider === "CONNECTED";
   const quantOk = (status?.quantEngine ?? "RUNNING") === "RUNNING";
   const greeksOk = status?.greeksEngine === "VALID";
@@ -88,10 +100,10 @@ export function SystemConnectionIndicators({
             ? `Groww Market Data API active (Expires ${status?.groww?.expiresAtIst ?? "06:00 AM IST"})`
             : status?.groww?.lastError || "Connect Groww Market Data credentials in Admin Panel -> API Keys"
         }
-        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(growwOk)}`}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(growwOk, growwPendingWarn)}`}
       >
-        <span className={`h-1.5 w-1.5 rounded-full ${dotCls(growwOk)}`} />
-        GROWW MARKET DATA API: {status ? status.growwMarketDataApi : "CHECKING"}
+        <span className={`h-1.5 w-1.5 rounded-full ${dotCls(growwOk, growwPendingWarn)}`} />
+        GROWW MARKET DATA API: {growwLabel}
       </span>
 
       <span
