@@ -542,6 +542,8 @@ export async function generateAndValidateGrowwToken(input: {
 
     const json = (await res.json().catch(() => ({}))) as {
       token?: string;
+      sessionName?: string;
+      expiry?: string;
       payload?: { token?: string };
       error?: { displayMessage?: string; message?: string };
     };
@@ -563,6 +565,35 @@ export async function generateAndValidateGrowwToken(input: {
       };
     }
     accessToken = mintedToken;
+    if (apiKey && (apiSecret || totpSecret)) {
+      store.disconnected = false;
+      store.record.apiKey = apiKey;
+      store.record.apiSecret = apiSecret;
+      store.record.totpSecret = totpSecret;
+      store.record.tokenExpiry =
+        extractGrowwJwtExpiryIso(accessToken) ?? (json.expiry ? String(json.expiry) : nextGrowwDailyExpiryIso());
+      store.record.updatedAt = new Date().toISOString();
+    }
+  }
+
+  // Decode strictly non-secret role/session info from JWT claims for actionable diagnostics
+  let tokenRoles = "";
+  try {
+    const parts = accessToken.split(".");
+    if (parts.length === 3) {
+      const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      const pad = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+      const claims = JSON.parse(atob(pad)) as { sub?: unknown };
+      const sub =
+        typeof claims.sub === "string"
+          ? (JSON.parse(claims.sub) as { role?: unknown })
+          : (claims.sub as { role?: unknown } | undefined);
+      if (typeof sub?.role === "string" && sub.role.trim()) {
+        tokenRoles = sub.role.trim();
+      }
+    }
+  } catch {
+    // Non-fatal claim parse
   }
 
   // Verify token & market data eligibility using allowlisted read-only market-data endpoints
@@ -610,9 +641,10 @@ export async function generateAndValidateGrowwToken(input: {
   }
 
   if (!anyProbeOk) {
+    const roleHint = tokenRoles ? ` [token roles: ${tokenRoles}]` : "";
     const detail =
       lastProbeStatus === 401 || lastProbeStatus === 403
-        ? `${lastProbeMsg} (Ensure Groww Trading / Market Data API subscription is active and approved for today in Groww Cloud.)`
+        ? `Groww token authenticated${roleHint}, but Market Data returned HTTP ${lastProbeStatus} (${lastProbeMsg}). Enable Market Data API subscription/permissions on your Groww Cloud API key.`
         : lastProbeMsg;
     recordGrowwFailure(detail, lastProbeStatus);
     return {
