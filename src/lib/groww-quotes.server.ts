@@ -108,10 +108,13 @@ export async function growwApiGetJson<T = Record<string, unknown>>(
     try {
       const res = await fetch(safeUrl, {
         headers: {
+          "x-request-id": crypto.randomUUID(),
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
           "x-api-version": "1.0",
           "x-client-id": "growwapi",
+          "x-client-platform": "growwapi-python-client",
+          "x-client-platform-version": "1.5.0",
         },
       });
       const json = (await res.json().catch(() => null)) as

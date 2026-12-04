@@ -380,13 +380,16 @@ export function recordGrowwFailure(message: string, httpStatus?: number): void {
   const clean = sanitizeGrowwMessage(message, store.record);
   store.record.lastError = clean;
   store.record.lastErrorAt = new Date().toISOString();
-  if (httpStatus === 401 || /expired|invalid token/i.test(clean)) {
-    store.record.authStatus = "EXPIRED";
-  } else if (httpStatus === 403 || /subscription|plan/i.test(clean)) {
+  const hadActiveToken = Boolean(store.record.accessToken);
+  if (/approval/i.test(clean)) {
+    store.record.authStatus = "APPROVAL_REQUIRED";
+  } else if (httpStatus === 403 || /subscription|plan|forbidden/i.test(clean)) {
     store.record.authStatus = "SUBSCRIPTION_REQUIRED";
     store.record.subscriptionStatus = "SUBSCRIPTION_REQUIRED";
-  } else if (/approval/i.test(clean)) {
-    store.record.authStatus = "APPROVAL_REQUIRED";
+  } else if (hadActiveToken && (httpStatus === 401 || /expired|invalid token/i.test(clean))) {
+    store.record.authStatus = "EXPIRED";
+  } else if (httpStatus === 401) {
+    store.record.authStatus = "AUTH_ERROR";
   } else {
     store.record.authStatus = "AUTH_ERROR";
   }
@@ -444,9 +447,22 @@ async function generateTotpCode(totpSecret: string): Promise<string> {
   return String(bin % 1_000_000).padStart(6, "0");
 }
 
+function buildGrowwSdkHeaders(bearer: string): Record<string, string> {
+  return {
+    "x-request-id": crypto.randomUUID(),
+    Authorization: `Bearer ${bearer}`,
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "x-client-id": "growwapi",
+    "x-client-platform": "growwapi-python-client",
+    "x-client-platform-version": "1.5.0",
+    "x-api-version": "1.0",
+  };
+}
+
 /**
  * Mints a daily access token from Groww via POST https://api.groww.in/v1/token/api/access
- * and verifies Market Data API access exclusively via `/v1/historical/expiries`.
+ * and verifies Market Data API access exclusively via allowlisted market-data endpoints.
  */
 export async function generateAndValidateGrowwToken(input: {
   apiKey?: string;
@@ -462,17 +478,10 @@ export async function generateAndValidateGrowwToken(input: {
   let accessToken = (input.accessToken ?? "").trim();
 
   if (!accessToken) {
-    if (!apiKey) {
-      recordGrowwFailure("Groww API Key or daily Access Token is required.");
-      return { ok: false, message: "Groww API Key or daily Access Token is required.", status: getUnifiedGrowwStatus() };
-    }
-    if (!totpSecret && !apiSecret) {
-      recordGrowwFailure("Provide Groww API Secret, TOTP Secret, or a daily Access Token.");
-      return {
-        ok: false,
-        message: "Provide Groww API Secret, TOTP Secret, or a daily Access Token.",
-        status: getUnifiedGrowwStatus(),
-      };
+    if (!apiKey || (!totpSecret && !apiSecret)) {
+      const msg = "Both Groww API Key and Groww API Secret are required.";
+      recordGrowwFailure(msg);
+      return { ok: false, message: msg, status: getUnifiedGrowwStatus() };
     }
 
     const tokenUrl = assertAllowedGrowwEndpoint("https://api.groww.in/v1/token/api/access");
@@ -487,27 +496,24 @@ export async function generateAndValidateGrowwToken(input: {
 
     const res = await fetch(tokenUrl, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "x-api-version": "1.0",
-        "x-client-id": "growwapi",
-      },
+      headers: buildGrowwSdkHeaders(apiKey),
       body: JSON.stringify(bodyPayload),
     });
 
     const json = (await res.json().catch(() => ({}))) as {
       token?: string;
+      payload?: { token?: string };
       error?: { displayMessage?: string; message?: string };
     };
-    if (!res.ok || !json.token) {
+    const mintedToken = String(json.token ?? json.payload?.token ?? "").trim();
+    if (!res.ok || !mintedToken) {
       const rawErr =
         json.error?.displayMessage ||
         json.error?.message ||
         `Groww auth endpoint returned HTTP ${res.status}`;
       const suffix =
         !totpSecret && (res.status === 401 || res.status === 403)
-          ? " (Daily approval on Groww Cloud may be pending before generating a daily token.)"
+          ? " — check API Key / API Secret and ensure daily API approval is enabled in Groww Cloud (Profile -> Settings -> Trading APIs)."
           : "";
       recordGrowwFailure(`${rawErr}${suffix}`, res.status);
       return {
@@ -516,34 +522,53 @@ export async function generateAndValidateGrowwToken(input: {
         status: getUnifiedGrowwStatus(),
       };
     }
-    accessToken = String(json.token).trim();
+    accessToken = mintedToken;
   }
 
-  // Verify token & market data eligibility using allowlisted market-data endpoint (NEVER profile/portfolio)
-  const probeUrl = assertAllowedGrowwEndpoint(
-    "https://api.groww.in/v1/historical/expiries?exchange=NSE&underlying_symbol=NIFTY",
-  );
-  const probeRes = await fetch(probeUrl, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: "application/json",
-      "x-api-version": "1.0",
-      "x-client-id": "growwapi",
-    },
-  });
-  const probeBody = (await probeRes.json().catch(() => ({}))) as {
-    status?: string;
-    error?: { displayMessage?: string; message?: string };
-  };
-  if (!probeRes.ok || probeBody.status === "FAILURE") {
-    const errMsg =
+  // Verify token & market data eligibility using allowlisted read-only market-data endpoints
+  // (Live Quote first, then year-qualified F&O Expiries; NEVER personal account/profile endpoints)
+  const currentYear = new Date().getUTCFullYear();
+  const probeUrls = [
+    assertAllowedGrowwEndpoint(
+      "https://api.groww.in/v1/live-data/quote?exchange=NSE&segment=CASH&trading_symbol=NIFTY",
+    ),
+    assertAllowedGrowwEndpoint(
+      `https://api.groww.in/v1/historical/expiries?exchange=NSE&underlying_symbol=NIFTY&year=${currentYear}`,
+    ),
+  ];
+
+  let anyProbeOk = false;
+  let lastProbeStatus = 0;
+  let lastProbeMsg = "";
+
+  for (const probeUrl of probeUrls) {
+    const probeRes = await fetch(probeUrl, {
+      headers: buildGrowwSdkHeaders(accessToken),
+    });
+    const probeBody = (await probeRes.json().catch(() => ({}))) as {
+      status?: string;
+      error?: { displayMessage?: string; message?: string };
+    };
+    if (probeRes.ok && probeBody.status !== "FAILURE") {
+      anyProbeOk = true;
+      break;
+    }
+    lastProbeStatus = probeRes.status;
+    lastProbeMsg =
       probeBody.error?.displayMessage ||
       probeBody.error?.message ||
       `Groww Market Data verification failed (HTTP ${probeRes.status})`;
-    recordGrowwFailure(errMsg, probeRes.status);
+  }
+
+  if (!anyProbeOk) {
+    const detail =
+      lastProbeStatus === 401 || lastProbeStatus === 403
+        ? `${lastProbeMsg} (Ensure Groww Trading / Market Data API subscription is active and approved for today in Groww Cloud.)`
+        : lastProbeMsg;
+    recordGrowwFailure(detail, lastProbeStatus);
     return {
       ok: false,
-      message: getUnifiedGrowwStatus().lastError || errMsg,
+      message: getUnifiedGrowwStatus().lastError || detail,
       status: getUnifiedGrowwStatus(),
     };
   }
@@ -567,12 +592,14 @@ export async function generateAndValidateGrowwToken(input: {
     subscriptionStatus: "ACTIVE",
   };
 
-  await persistGrowwRecord(store.record, "active");
+  const persistedToDb = await persistGrowwRecord(store.record, "active");
   await notifyQuantEngineCredentials("groww_connect", store.record);
 
   return {
     ok: true,
-    message: "Groww Market Data API authenticated & verified via allowlisted endpoint.",
+    message: persistedToDb
+      ? "Groww Market Data API authenticated & verified via allowlisted endpoint."
+      : "Groww Market Data API authenticated (in-memory only; verify Supabase migration & service-role key for multi-instance persistence).",
     status: getUnifiedGrowwStatus(),
   };
 }
@@ -586,12 +613,15 @@ export async function disconnectGrowwAccount(): Promise<UnifiedGrowwStatus> {
   return getUnifiedGrowwStatus();
 }
 
-async function persistGrowwRecord(rec: GrowwCredentialRecord, status: "active" | "disconnected") {
+async function persistGrowwRecord(
+  rec: GrowwCredentialRecord,
+  status: "active" | "disconnected",
+): Promise<boolean> {
   try {
     const sb = tryGetServiceClient();
-    if (!sb) return;
+    if (!sb) return false;
     const enc = status === "active" ? await encryptGrowwPayload(JSON.stringify(rec)) : "";
-    await sb.from("broker_credentials").upsert(
+    const { error } = await sb.from("broker_credentials").upsert(
       {
         provider: "groww",
         client_id: rec.apiKey ? `key:${maskGrowwSecret(rec.apiKey)}` : "groww",
@@ -601,8 +631,16 @@ async function persistGrowwRecord(rec: GrowwCredentialRecord, status: "active" |
       },
       { onConflict: "provider" },
     );
+    if (error) {
+      console.warn("[groww-token-store] Supabase persistence error:", error.message);
+      return false;
+    }
+    if (status === "active") {
+      rec.persistedSource = "database";
+    }
+    return true;
   } catch {
-    // Non-fatal if Supabase unavailable
+    return false;
   }
 }
 

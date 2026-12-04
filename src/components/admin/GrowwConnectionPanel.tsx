@@ -39,8 +39,6 @@ export function GrowwConnectionPanel() {
   const [status, setStatus] = useState<GrowwStatusPayload | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
-  const [totpSecret, setTotpSecret] = useState("");
-  const [accessToken, setAccessToken] = useState("");
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
@@ -61,12 +59,8 @@ export function GrowwConnectionPanel() {
   }, [loadStatus]);
 
   const handleConnect = async (action: "save" | "test") => {
-    if (
-      !apiKey.trim() &&
-      !accessToken.trim() &&
-      !status?.configured
-    ) {
-      toast.error("Enter Groww API Key (+ Secret / TOTP Secret) or a Daily Access Token.");
+    if ((!apiKey.trim() || !apiSecret.trim()) && !status?.configured) {
+      toast.error("Enter both Groww API Key and Groww API Secret.");
       return;
     }
     setBusy(true);
@@ -78,8 +72,6 @@ export function GrowwConnectionPanel() {
           action,
           apiKey: apiKey.trim() || undefined,
           apiSecret: apiSecret.trim() || undefined,
-          totpSecret: totpSecret.trim() || undefined,
-          accessToken: accessToken.trim() || undefined,
         }),
       });
       const data = (await res.json()) as GrowwStatusPayload;
@@ -92,8 +84,6 @@ export function GrowwConnectionPanel() {
       // Never retain secrets in browser state after server persistence
       setApiKey("");
       setApiSecret("");
-      setTotpSecret("");
-      setAccessToken("");
       window.dispatchEvent(new CustomEvent("investiq-groww-updated"));
       window.dispatchEvent(new CustomEvent("investiq-market-data-updated"));
     } catch (e) {
@@ -111,8 +101,6 @@ export function GrowwConnectionPanel() {
       setStatus(data);
       setApiKey("");
       setApiSecret("");
-      setTotpSecret("");
-      setAccessToken("");
       window.dispatchEvent(new CustomEvent("investiq-groww-updated"));
       window.dispatchEvent(new CustomEvent("investiq-market-data-updated"));
       toast.success(data.message || "Groww Market Data credentials disconnected.");
@@ -169,9 +157,10 @@ export function GrowwConnectionPanel() {
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground max-w-3xl">
-              Authenticate strictly on the backend for authorized NSE/BSE quotes, historical candles,
-              and option chains. Daily tokens expire automatically at <strong>06:00 AM IST</strong>{" "}
-              (daily Groww Cloud approval applies when not using TOTP). Personal holdings, orders,
+              Authenticate strictly on the backend using your <strong>Groww API Key</strong> and{" "}
+              <strong>API Secret</strong> for authorized NSE/BSE quotes, historical candles, and
+              option chains (tokens expire daily at <strong>06:00 AM IST</strong> — ensure API
+              access &amp; daily approval are enabled in Groww Cloud). Personal holdings, orders,
               funds, profile, and balances are blocked by backend allowlist.
             </p>
           </div>
@@ -239,8 +228,8 @@ export function GrowwConnectionPanel() {
         </div>
       )}
 
-      {/* Credential entry — submitted directly over HTTPS to server and wiped from browser */}
-      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4 text-xs">
+      {/* Credential entry — strictly API Key + API Secret, submitted over HTTPS to backend */}
+      <div className="grid gap-3 md:grid-cols-2 text-xs">
         <div>
           <label className="block font-medium text-muted-foreground mb-1">
             Groww API Key {status?.maskedApiKey ? `(${status.maskedApiKey})` : ""}
@@ -250,46 +239,20 @@ export function GrowwConnectionPanel() {
             autoComplete="off"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder="Backend-only GROWW_API_KEY"
+            placeholder="Paste Groww API Key"
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
         </div>
         <div>
           <label className="block font-medium text-muted-foreground mb-1">
-            API Secret (Daily Approval)
+            Groww API Secret
           </label>
           <input
             type="password"
             autoComplete="off"
             value={apiSecret}
             onChange={(e) => setApiSecret(e.target.value)}
-            placeholder="Backend-only GROWW_API_SECRET"
-            className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
-          />
-        </div>
-        <div>
-          <label className="block font-medium text-muted-foreground mb-1">
-            TOTP Secret (Optional)
-          </label>
-          <input
-            type="password"
-            autoComplete="off"
-            value={totpSecret}
-            onChange={(e) => setTotpSecret(e.target.value)}
-            placeholder="Base32 GROWW_TOTP_SECRET"
-            className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
-          />
-        </div>
-        <div>
-          <label className="block font-medium text-muted-foreground mb-1">
-            Or Direct Daily Access Token
-          </label>
-          <input
-            type="password"
-            autoComplete="off"
-            value={accessToken}
-            onChange={(e) => setAccessToken(e.target.value)}
-            placeholder="Approved daily Groww token"
+            placeholder="Paste Groww API Secret"
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
         </div>
@@ -313,7 +276,7 @@ export function GrowwConnectionPanel() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-primary/40 bg-primary/10 px-3.5 py-2 text-xs font-semibold text-primary hover:bg-primary/20 disabled:opacity-50"
           >
             <Check className="h-3.5 w-3.5" />
-            Generate / Test Token
+            Test Connection
           </button>
           {status?.configured && (
             <button
