@@ -16,6 +16,14 @@ export function getAppBaseUrl(): string {
     typeof process !== "undefined" && process.env ? clean(process.env.PROD_URL) : "";
   if (serverEnv) return serverEnv;
 
+  const vercelProd =
+    typeof process !== "undefined" && process.env
+      ? clean(process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL)
+      : "";
+  if (vercelProd) {
+    return vercelProd.startsWith("http") ? vercelProd : `https://${vercelProd}`;
+  }
+
   const viteEnv = clean(import.meta.env?.VITE_PROD_URL as string | undefined);
   if (viteEnv) return viteEnv;
 

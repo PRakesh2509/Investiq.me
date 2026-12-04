@@ -22,9 +22,10 @@ dist-ssr
 !.env.example
 .data/
 
-# Wrangler / Cloudflare
+# Wrangler / Cloudflare / Vercel
 .wrangler/
 .dev.vars
+.vercel/
 
 # Editor directories and files
 .vscode/*

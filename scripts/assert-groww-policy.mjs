@@ -39,6 +39,7 @@ const IGNORE_DIRS = new Set([
   ".output",
   "dist",
   ".wrangler",
+  ".vercel",
   ".nitro",
   ".tanstack",
   "__pycache__",

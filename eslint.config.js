@@ -12,6 +12,7 @@ export default tseslint.config(
       ".output",
       ".vinxi",
       ".wrangler",
+      ".vercel",
       "quant-engine",
       "src/integrations/supabase/types.ts",
     ],
