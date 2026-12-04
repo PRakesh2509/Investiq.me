@@ -75,6 +75,8 @@ export interface UnifiedGrowwStatus {
 
 interface InternalGrowwStore {
   loadedAt: number;
+  lastAutoMintAttemptAt?: number;
+  autoMintPromise?: Promise<void> | null;
   disconnected: boolean;
   record: GrowwCredentialRecord;
 }
@@ -264,7 +266,36 @@ export async function ensureGrowwCredentialsLoaded(force = false): Promise<Unifi
   if (!store.disconnected) {
     hydrateFromEnv(store);
   }
+  await maybeAutoMintDailyToken(store);
   return getUnifiedGrowwStatus();
+}
+
+async function maybeAutoMintDailyToken(store: InternalGrowwStore): Promise<void> {
+  if (store.disconnected) return;
+  const r = store.record;
+  if (!r.apiKey || (!r.apiSecret && !r.totpSecret)) return;
+  const expMs = r.tokenExpiry ? Date.parse(r.tokenExpiry) : NaN;
+  const expired = Boolean(r.accessToken && Number.isFinite(expMs) && Date.now() >= expMs);
+  if (r.accessToken && !expired) return;
+
+  const now = Date.now();
+  if (store.lastAutoMintAttemptAt && now - store.lastAutoMintAttemptAt < 60_000) {
+    return;
+  }
+  if (!store.autoMintPromise) {
+    store.lastAutoMintAttemptAt = now;
+    store.autoMintPromise = generateAndValidateGrowwToken({
+      apiKey: r.apiKey,
+      apiSecret: r.apiSecret,
+      totpSecret: r.totpSecret,
+    })
+      .then(() => {})
+      .catch(() => {})
+      .finally(() => {
+        store.autoMintPromise = null;
+      });
+  }
+  await store.autoMintPromise;
 }
 
 export function getGrowwCredentialsInternal(): GrowwCredentialRecord | null {
@@ -494,11 +525,20 @@ export async function generateAndValidateGrowwToken(input: {
           timestamp: tsSec,
         };
 
-    const res = await fetch(tokenUrl, {
-      method: "POST",
-      headers: buildGrowwSdkHeaders(apiKey),
-      body: JSON.stringify(bodyPayload),
-    });
+    let res: Response;
+    try {
+      res = await fetch(tokenUrl, {
+        method: "POST",
+        headers: buildGrowwSdkHeaders(apiKey),
+        body: JSON.stringify(bodyPayload),
+        signal: AbortSignal.timeout(6000),
+      });
+    } catch (netErr) {
+      const msg =
+        netErr instanceof Error ? `Groww auth request failed: ${netErr.message}` : "Groww auth network error";
+      recordGrowwFailure(msg);
+      return { ok: false, message: msg, status: getUnifiedGrowwStatus() };
+    }
 
     const json = (await res.json().catch(() => ({}))) as {
       token?: string;
@@ -542,22 +582,31 @@ export async function generateAndValidateGrowwToken(input: {
   let lastProbeMsg = "";
 
   for (const probeUrl of probeUrls) {
-    const probeRes = await fetch(probeUrl, {
-      headers: buildGrowwSdkHeaders(accessToken),
-    });
-    const probeBody = (await probeRes.json().catch(() => ({}))) as {
-      status?: string;
-      error?: { displayMessage?: string; message?: string };
-    };
-    if (probeRes.ok && probeBody.status !== "FAILURE") {
-      anyProbeOk = true;
-      break;
+    try {
+      const probeRes = await fetch(probeUrl, {
+        headers: buildGrowwSdkHeaders(accessToken),
+        signal: AbortSignal.timeout(6000),
+      });
+      const probeBody = (await probeRes.json().catch(() => ({}))) as {
+        status?: string;
+        error?: { displayMessage?: string; message?: string };
+      };
+      if (probeRes.ok && probeBody.status !== "FAILURE") {
+        anyProbeOk = true;
+        break;
+      }
+      lastProbeStatus = probeRes.status;
+      lastProbeMsg =
+        probeBody.error?.displayMessage ||
+        probeBody.error?.message ||
+        `Groww Market Data verification failed (HTTP ${probeRes.status})`;
+    } catch (probeErr) {
+      lastProbeStatus = 502;
+      lastProbeMsg =
+        probeErr instanceof Error
+          ? `Groww probe network error: ${probeErr.message}`
+          : "Groww probe network error";
     }
-    lastProbeStatus = probeRes.status;
-    lastProbeMsg =
-      probeBody.error?.displayMessage ||
-      probeBody.error?.message ||
-      `Groww Market Data verification failed (HTTP ${probeRes.status})`;
   }
 
   if (!anyProbeOk) {
