@@ -43,15 +43,9 @@ jobs:
       - name: Test
         run: bun run test
 
-      # Public (browser) build-time config only. Configure under
-      # Settings > Secrets and variables > Actions > Variables. No secrets are needed to build.
+      # Browser/app URLs fall back cleanly to built-in public config for CI build checks; no repo vars/secrets needed.
       - name: Build
         run: bun run build
-        env:
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
-          VITE_SUPABASE_PROJECT_ID: ${{ vars.VITE_SUPABASE_PROJECT_ID }}
-          VITE_PROD_URL: ${{ vars.VITE_PROD_URL }}
 
   quant-engine:
     name: Python Quant Engine tests
