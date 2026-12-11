@@ -17,6 +17,14 @@
  */
 
 import { getAppBaseUrl } from "./app-url.ts";
+import {
+  isCloudVaultConfigured,
+  readRuntimeEnv,
+  readVaultJson,
+  writeVaultJson,
+} from "./cloud-vault.server.ts";
+
+const API_KEYS_VAULT_KEY = "vault/api-keys.json";
 
 export type KeyScope = "nse" | "global";
 
@@ -40,21 +48,7 @@ const LAST_USED_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 // ---------------------------------------------------------------------------
 
 export function readEnv(name: string): string {
-  // 1. Cloudflare Workers env injected by Nitro onto globalThis.__env__
-  const cfEnv = (globalThis as unknown as { __env__?: Record<string, unknown> }).__env__;
-  if (cfEnv && typeof cfEnv[name] === "string" && (cfEnv[name] as string).trim()) {
-    return (cfEnv[name] as string).trim();
-  }
-  // 2. Direct globalThis binding
-  const g = globalThis as unknown as Record<string, unknown>;
-  if (typeof g[name] === "string" && (g[name] as string).trim()) {
-    return (g[name] as string).trim();
-  }
-  // 3. Node / Vite development process.env
-  if (typeof process !== "undefined" && process?.env && typeof process.env[name] === "string") {
-    return (process.env[name] ?? "").trim();
-  }
-  return "";
+  return readRuntimeEnv(name);
 }
 
 /** Split a comma-separated env value into trimmed, non-empty entries. */
@@ -191,6 +185,11 @@ export function isServiceRoleConfigured(): boolean {
   return Boolean(readEnv("SUPABASE_SERVICE_ROLE_KEY"));
 }
 
+/** True when persistent server-side key storage is available via Supabase OR encrypted Cloud Vault. */
+export function isPersistentKeyStoreConfigured(): boolean {
+  return isServiceRoleConfigured() || isCloudVaultConfigured();
+}
+
 /**
  * Lazily load the service-role Supabase client. Returns null when it is not configured.
  * The tables used here are not in the generated Database types, hence the loose typing.
@@ -212,30 +211,132 @@ export interface StoredKeyInfo {
   keyHash: string;
   createdAt: string | null;
   lastUsedAt: string | null;
+  storageBackend?: "database" | "cloud_vault";
 }
+
+type VaultApiKeysDoc = Partial<
+  Record<
+    KeyScope,
+    {
+      scope: KeyScope;
+      keyHash: string;
+      createdAt: string | null;
+      lastUsedAt: string | null;
+    }
+  >
+>;
 
 export async function readStoredKeys(scopes: KeyScope[]): Promise<StoredKeyInfo[]> {
   const client = await getServiceClient();
-  if (!client) return [];
-  try {
-    const { data, error } = await client
-      .from("api_keys")
-      .select("scope,key_hash,created_at,last_used_at")
-      .in("scope", scopes);
-    if (error || !Array.isArray(data)) {
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from("api_keys")
+        .select("scope,key_hash,created_at,last_used_at")
+        .in("scope", scopes);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data.map((r: Record<string, string | null>) => ({
+          scope: r.scope as KeyScope,
+          keyHash: String(r.key_hash ?? ""),
+          createdAt: r.created_at ?? null,
+          lastUsedAt: r.last_used_at ?? null,
+          storageBackend: "database" as const,
+        }));
+      }
       if (error) console.warn("[api-auth] api_keys read failed:", error.message);
-      return [];
+    } catch (err) {
+      console.warn("[api-auth] api_keys read threw:", (err as Error)?.message);
     }
-    return data.map((r: Record<string, string | null>) => ({
-      scope: r.scope as KeyScope,
-      keyHash: String(r.key_hash ?? ""),
-      createdAt: r.created_at ?? null,
-      lastUsedAt: r.last_used_at ?? null,
-    }));
-  } catch (err) {
-    console.warn("[api-auth] api_keys read threw:", (err as Error)?.message);
-    return [];
   }
+
+  if (isCloudVaultConfigured()) {
+    const vault = await readVaultJson<VaultApiKeysDoc>(API_KEYS_VAULT_KEY);
+    if (vault.found && vault.data) {
+      const out: StoredKeyInfo[] = [];
+      for (const s of scopes) {
+        const entry = vault.data[s];
+        if (entry?.keyHash) {
+          out.push({
+            scope: s,
+            keyHash: entry.keyHash,
+            createdAt: entry.createdAt ?? null,
+            lastUsedAt: entry.lastUsedAt ?? null,
+            storageBackend: "cloud_vault",
+          });
+        }
+      }
+      return out;
+    }
+  }
+
+  return [];
+}
+
+export async function writeStoredKey(
+  scope: KeyScope,
+  keyHash: string,
+  createdAt: string,
+): Promise<boolean> {
+  let saved = false;
+  const client = await getServiceClient();
+  if (client) {
+    try {
+      const { error } = await client.from("api_keys").upsert(
+        {
+          scope,
+          key_hash: keyHash,
+          created_at: createdAt,
+          last_used_at: null,
+        },
+        { onConflict: "scope" },
+      );
+      if (!error) saved = true;
+      else console.warn("[api-auth] api_keys upsert failed:", error.message);
+    } catch (err) {
+      console.warn("[api-auth] api_keys upsert threw:", (err as Error)?.message);
+    }
+  }
+
+  if (isCloudVaultConfigured()) {
+    const existing = (await readVaultJson<VaultApiKeysDoc>(API_KEYS_VAULT_KEY)).data ?? {};
+    const nextDoc: VaultApiKeysDoc = {
+      ...existing,
+      [scope]: {
+        scope,
+        keyHash,
+        createdAt,
+        lastUsedAt: null,
+      },
+    };
+    const vaultOk = await writeVaultJson(API_KEYS_VAULT_KEY, nextDoc);
+    if (vaultOk) saved = true;
+  }
+
+  return saved;
+}
+
+export async function deleteStoredKey(scope: KeyScope): Promise<boolean> {
+  let deleted = false;
+  const client = await getServiceClient();
+  if (client) {
+    try {
+      const { error } = await client.from("api_keys").delete().eq("scope", scope);
+      if (!error) deleted = true;
+      else console.warn("[api-auth] api_keys delete failed:", error.message);
+    } catch (err) {
+      console.warn("[api-auth] api_keys delete threw:", (err as Error)?.message);
+    }
+  }
+
+  if (isCloudVaultConfigured()) {
+    const existing = (await readVaultJson<VaultApiKeysDoc>(API_KEYS_VAULT_KEY)).data ?? {};
+    const nextDoc: VaultApiKeysDoc = { ...existing };
+    delete nextDoc[scope];
+    const vaultOk = await writeVaultJson(API_KEYS_VAULT_KEY, nextDoc);
+    if (vaultOk) deleted = true;
+  }
+
+  return deleted;
 }
 
 async function touchLastUsed(scope: KeyScope, lastUsedAt: string | null): Promise<void> {

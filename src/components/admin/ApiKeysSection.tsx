@@ -71,6 +71,7 @@ export function ApiKeysSection() {
           {keyStatus.storageConfigured === false && (
             <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
               Note: Server-side key rotation requires{" "}
+              <code className="font-mono text-amber-100">BLOB_READ_WRITE_TOKEN</code> or{" "}
               <code className="font-mono text-amber-100">SUPABASE_SERVICE_ROLE_KEY</code> in
               deployment env vars (or pre-configure{" "}
               <code className="font-mono text-amber-100">NSE_FNO_API_KEY</code> /{" "}

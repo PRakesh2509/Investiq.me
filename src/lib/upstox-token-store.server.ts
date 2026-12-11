@@ -13,8 +13,13 @@
 
 import { tryGetServiceClient } from "../integrations/supabase/client.server.ts";
 import { readEnv } from "./api-auth.server.ts";
+import { readVaultJson, writeVaultJson } from "./cloud-vault.server.ts";
 import { assertAllowedUpstoxEndpoint } from "./upstox-allowlist.ts";
 import type { BrokerAuthStatusCode } from "./workstation-config.ts";
+
+const UPSTOX_VAULT_KEY = "vault/upstox-credentials.json";
+const CONNECTED_CACHE_TTL_MS = 15_000;
+const DISCONNECTED_CACHE_TTL_MS = 1_500;
 
 export type UpstoxAuthStatus =
   | "DISCONNECTED"
@@ -29,6 +34,14 @@ export type UpstoxAuthMode =
   | "OAUTH_APP_KEY_SECRET"
   | "UNCONFIGURED";
 
+export type UpstoxPersistedSource =
+  | "database"
+  | "cloud_vault"
+  | "local_store"
+  | "env"
+  | "runtime"
+  | "none";
+
 export interface UpstoxCredentialRecord {
   apiKey: string;
   apiSecret: string;
@@ -41,7 +54,7 @@ export interface UpstoxCredentialRecord {
   lastTickSymbol?: string | null;
   lastError: string | null;
   lastErrorAt?: string | null;
-  persistedSource?: "database" | "local_store" | "env" | "runtime" | "none";
+  persistedSource?: UpstoxPersistedSource;
   authStatus: UpstoxAuthStatus;
   subscriptionStatus: "UNKNOWN" | "ACTIVE" | "AUTH_REQUIRED";
 }
@@ -76,7 +89,7 @@ export interface UnifiedUpstoxStatus {
   lastError: string | null;
   lastErrorAt: string | null;
   authError: string | null;
-  persistedSource: "database" | "local_store" | "env" | "runtime" | "none";
+  persistedSource: UpstoxPersistedSource;
   feedSource: string;
   personalDataAccess: "BLOCKED_BY_ALLOWLIST";
 }
@@ -154,18 +167,40 @@ export function extractUpstoxJwtClaims(token: string): {
     const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
     const json = JSON.parse(atob(padded)) as { exp?: unknown; iat?: unknown; is_extended?: unknown };
-    const exp = typeof json.exp === "number" && Number.isFinite(json.exp) && json.exp > 0 ? json.exp : null;
-    const iat = typeof json.iat === "number" && Number.isFinite(json.iat) && json.iat > 0 ? json.iat : null;
-    const expiryIso = exp ? new Date(exp * 1000).toISOString() : null;
-    const lifetimeHours = exp && iat ? (exp - iat) / 3600 : 0;
-    const isLongLived = Boolean(json.is_extended) || lifetimeHours > 48;
+    const rawExp = typeof json.exp === "number" && Number.isFinite(json.exp) && json.exp > 0 ? json.exp : null;
+    const rawIat = typeof json.iat === "number" && Number.isFinite(json.iat) && json.iat > 0 ? json.iat : null;
+    const expMs = rawExp ? (rawExp > 1e12 ? rawExp : rawExp * 1000) : null;
+    const iatMs = rawIat ? (rawIat > 1e12 ? rawIat : rawIat * 1000) : null;
+    const expiryIso = expMs ? new Date(expMs).toISOString() : null;
+    const lifetimeHours = expMs && iatMs ? (expMs - iatMs) / 3_600_000 : 0;
+    const remainingHours = expMs ? (expMs - Date.now()) / 3_600_000 : 0;
+    const isLongLived = Boolean(json.is_extended) || lifetimeHours > 48 || remainingHours > 48;
     return {
       expiryIso,
-      tokenKind: isLongLived ? "ANALYTICS_1Y" : exp ? "DAILY_OAUTH" : "UNKNOWN",
+      tokenKind: isLongLived ? "ANALYTICS_1Y" : expMs ? "DAILY_OAUTH" : "UNKNOWN",
     };
   } catch {
     return { expiryIso: null, tokenKind: "UNKNOWN" };
   }
+}
+
+/**
+ * Resolves the effective expiry timestamp after a live market-data probe succeeds.
+ * Ensures a validated token remains valid across market hours (09:00 AM - 04:00 PM IST)
+ * and through at least the official 03:30 AM IST reset (or 1-year Analytics expiry).
+ */
+export function resolveVerifiedTokenExpiryIso(
+  jwt: { expiryIso: string | null; tokenKind: UpstoxCredentialRecord["tokenKind"] },
+  nowMs: number = Date.now(),
+): string {
+  const dailyFloorMs = Date.parse(nextUpstoxDailyExpiryIso(nowMs));
+  const jwtExpMs = jwt.expiryIso ? Date.parse(jwt.expiryIso) : NaN;
+  const hasFutureJwt = Number.isFinite(jwtExpMs) && jwtExpMs > nowMs + 60_000;
+  if (jwt.tokenKind === "ANALYTICS_1Y" && hasFutureJwt) {
+    return new Date(jwtExpMs).toISOString();
+  }
+  const effectiveMs = hasFutureJwt ? Math.max(jwtExpMs, dailyFloorMs) : dailyFloorMs;
+  return new Date(effectiveMs).toISOString();
 }
 
 function isNodeRuntime(): boolean {
@@ -193,8 +228,8 @@ async function readLocalNodeStore(): Promise<Partial<UpstoxCredentialRecord> | n
   }
 }
 
-async function writeLocalNodeStore(rec: UpstoxCredentialRecord, disconnected: boolean): Promise<void> {
-  if (!isNodeRuntime() || shouldSkipLocalSideEffects()) return;
+async function writeLocalNodeStore(rec: UpstoxCredentialRecord, disconnected: boolean): Promise<boolean> {
+  if (!isNodeRuntime() || shouldSkipLocalSideEffects()) return false;
   try {
     const fs = await import("node:fs");
     const path = await import("node:path");
@@ -206,8 +241,10 @@ async function writeLocalNodeStore(rec: UpstoxCredentialRecord, disconnected: bo
       mode: 0o600,
     });
     fs.renameSync(tmp, file);
+    return true;
   } catch {
-    /* ignore write failures on read-only FS */
+    /* ignore write failures on read-only serverless FS */
+    return false;
   }
 }
 
@@ -223,6 +260,7 @@ function encryptionSecretSeed(): string {
   return (
     readEnv("ADMIN_SESSION_SECRET") ||
     readEnv("SUPABASE_SERVICE_ROLE_KEY") ||
+    readEnv("BLOB_READ_WRITE_TOKEN") ||
     "investiq-upstox-store-fallback-seed"
   );
 }
@@ -296,80 +334,163 @@ function hydrateFromEnv(store: InternalUpstoxStore): void {
   }
 }
 
-async function persistRecord(rec: UpstoxCredentialRecord, disconnected: boolean): Promise<boolean> {
-  await writeLocalNodeStore(rec, disconnected);
+async function persistRecord(
+  rec: UpstoxCredentialRecord,
+  disconnected: boolean,
+): Promise<UpstoxPersistedSource | null> {
+  const updatedAt = rec.updatedAt || new Date().toISOString();
+  const vaultPayload = {
+    ...rec,
+    updatedAt,
+    disconnected,
+  };
+  const [localSaved, vaultSaved] = await Promise.all([
+    writeLocalNodeStore(rec, disconnected),
+    writeVaultJson(UPSTOX_VAULT_KEY, vaultPayload),
+  ]);
+
+  let dbSaved = false;
   try {
     const sb = tryGetServiceClient();
-    if (!sb) return false;
-    const encrypted = disconnected ? "" : await encryptUpstoxPayload(JSON.stringify(rec));
-    const { error } = await (sb as unknown as { from: (t: string) => any })
-      .from("broker_credentials")
-      .upsert(
-        {
-          provider: "upstox",
-          client_id: maskUpstoxSecret(rec.apiKey) || "upstox-market-data",
-          access_token_enc: encrypted,
-          // Keep status strictly inside ('active', 'disconnected') for baseline CHECK compatibility;
-          // granular authStatus lives inside the encrypted JSON payload.
-          status: disconnected ? "disconnected" : "active",
-          updated_at: rec.updatedAt || new Date().toISOString(),
-        },
-        { onConflict: "provider" },
-      );
-    if (error) {
-      console.warn("[upstox-token-store] supabase broker_credentials upsert failed:", error.message);
-      return false;
+    if (sb) {
+      const encrypted = disconnected ? "" : await encryptUpstoxPayload(JSON.stringify(rec));
+      const { error } = await (sb as unknown as { from: (t: string) => any })
+        .from("broker_credentials")
+        .upsert(
+          {
+            provider: "upstox",
+            client_id: maskUpstoxSecret(rec.apiKey) || "upstox-market-data",
+            access_token_enc: encrypted,
+            // Keep status strictly inside ('active', 'disconnected') for baseline CHECK compatibility;
+            // granular authStatus lives inside the encrypted JSON payload.
+            status: disconnected ? "disconnected" : "active",
+            updated_at: updatedAt,
+          },
+          { onConflict: "provider" },
+        );
+      if (error) {
+        console.warn("[upstox-token-store] supabase broker_credentials upsert failed:", error.message);
+      } else {
+        dbSaved = true;
+      }
     }
-    return true;
   } catch (err) {
     console.warn(
       "[upstox-token-store] supabase persistence skipped:",
       err instanceof Error ? err.message : String(err),
     );
-    return false;
   }
+
+  if (dbSaved) return "database";
+  if (vaultSaved) return "cloud_vault";
+  if (localSaved) return "local_store";
+  return null;
+}
+
+interface LoadedUpstoxSnapshot {
+  source: UpstoxPersistedSource;
+  disconnected: boolean;
+  updatedAtMs: number;
+  record: UpstoxCredentialRecord;
+}
+
+async function readSupabaseUpstoxSnapshot(): Promise<LoadedUpstoxSnapshot | null> {
+  try {
+    const sb = tryGetServiceClient();
+    if (!sb) return null;
+    const { data } = await sb
+      .from("broker_credentials")
+      .select("client_id,access_token_enc,status,updated_at")
+      .eq("provider", "upstox")
+      .maybeSingle();
+    if (!data) return null;
+    const updatedAt = data.updated_at || new Date().toISOString();
+    const updatedAtMs = Date.parse(updatedAt) || 0;
+    if (data.status === "disconnected") {
+      return {
+        source: "database",
+        disconnected: true,
+        updatedAtMs,
+        record: emptyRecord(),
+      };
+    }
+    const rawJson = data.access_token_enc
+      ? await decryptUpstoxPayload(data.access_token_enc)
+      : null;
+    if (!rawJson) return null;
+    const parsed = JSON.parse(rawJson) as Partial<UpstoxCredentialRecord>;
+    return {
+      source: "database",
+      disconnected: false,
+      updatedAtMs: Date.parse(parsed.updatedAt || updatedAt) || updatedAtMs,
+      record: {
+        ...emptyRecord(),
+        ...parsed,
+        persistedSource: "database",
+        updatedAt: data.updated_at || parsed.updatedAt || updatedAt,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readCloudVaultUpstoxSnapshot(): Promise<LoadedUpstoxSnapshot | null> {
+  const vault = await readVaultJson<Partial<UpstoxCredentialRecord> & { disconnected?: boolean }>(
+    UPSTOX_VAULT_KEY,
+  );
+  if (!vault.found || !vault.data) return null;
+  const data = vault.data;
+  const updatedAt = data.updatedAt || new Date().toISOString();
+  const updatedAtMs = Date.parse(updatedAt) || 0;
+  if (data.disconnected) {
+    return {
+      source: "cloud_vault",
+      disconnected: true,
+      updatedAtMs,
+      record: emptyRecord(),
+    };
+  }
+  return {
+    source: "cloud_vault",
+    disconnected: false,
+    updatedAtMs,
+    record: {
+      ...emptyRecord(),
+      ...data,
+      persistedSource: "cloud_vault",
+      updatedAt,
+    },
+  };
 }
 
 export async function ensureUpstoxCredentialsLoaded(force = false): Promise<UnifiedUpstoxStatus> {
   const store = getMemStore();
   const age = Date.now() - store.loadedAt;
-  if (!force && store.loadedAt > 0 && age < 60_000) {
+  const currentlyConnected =
+    !store.disconnected && Boolean(store.record.accessToken) && store.record.authStatus === "CONNECTED";
+  const cacheTtlMs = currentlyConnected ? CONNECTED_CACHE_TTL_MS : DISCONNECTED_CACHE_TTL_MS;
+  if (!force && store.loadedAt > 0 && age < cacheTtlMs) {
     return getUnifiedUpstoxStatus();
   }
 
+  const [dbSnap, vaultSnap] = await Promise.all([
+    readSupabaseUpstoxSnapshot(),
+    readCloudVaultUpstoxSnapshot(),
+  ]);
   store.loadedAt = Date.now();
-  try {
-    const sb = tryGetServiceClient();
-    if (sb) {
-      const { data } = await sb
-        .from("broker_credentials")
-        .select("client_id,access_token_enc,status,updated_at")
-        .eq("provider", "upstox")
-        .maybeSingle();
-      if (data) {
-        if (data.status === "disconnected") {
-          store.disconnected = true;
-          store.record = emptyRecord();
-          return getUnifiedUpstoxStatus();
-        }
-        const rawJson = data.access_token_enc
-          ? await decryptUpstoxPayload(data.access_token_enc)
-          : null;
-        if (rawJson) {
-          const parsed = JSON.parse(rawJson) as Partial<UpstoxCredentialRecord>;
-          store.disconnected = false;
-          store.record = {
-            ...emptyRecord(),
-            ...parsed,
-            persistedSource: "database",
-            updatedAt: data.updated_at || parsed.updatedAt || new Date().toISOString(),
-          };
-          return getUnifiedUpstoxStatus();
-        }
-      }
-    }
-  } catch {
-    /* DB optional */
+
+  const bestRemote =
+    dbSnap && vaultSnap
+      ? vaultSnap.updatedAtMs >= dbSnap.updatedAtMs
+        ? vaultSnap
+        : dbSnap
+      : vaultSnap || dbSnap;
+
+  if (bestRemote) {
+    store.disconnected = bestRemote.disconnected;
+    store.record = bestRemote.record;
+    return getUnifiedUpstoxStatus();
   }
 
   const localRec = await readLocalNodeStore();
@@ -385,6 +506,7 @@ export async function ensureUpstoxCredentialsLoaded(force = false): Promise<Unif
       ...localRec,
       persistedSource: "local_store",
     };
+    return getUnifiedUpstoxStatus();
   }
 
   if (!store.disconnected) {
@@ -541,12 +663,48 @@ export function recordUpstoxFailure(message: string, httpStatus?: number): void 
   const rec = store.record;
   rec.lastError = sanitizeUpstoxMessage(message, rec);
   rec.lastErrorAt = new Date().toISOString();
+  // Only confirmed 401 token expiry should demote authStatus immediately.
+  // Single-endpoint 403s must not disconnect the entire F&O / Stocks session.
   if (httpStatus === 401) {
     rec.authStatus = "EXPIRED";
-  } else if (httpStatus === 403) {
+  }
+}
+
+/**
+ * Verifies against core market-quote endpoints before demoting an active session on HTTP 401/403.
+ * If the core token still probes 200 OK, the failure is isolated to that single request/symbol.
+ */
+export async function confirmAndHandleUpstoxAuthFailure(
+  httpStatus: number,
+  message: string,
+  accessToken: string,
+): Promise<boolean> {
+  const store = getMemStore();
+  const sanitized = sanitizeUpstoxMessage(message, store.record);
+  const probe = await probeUpstoxMarketDataToken(accessToken);
+  if (probe.ok) {
+    // Token is healthy; do not drop global CONNECTED status across pages.
+    store.record.lastError = null;
+    return false;
+  }
+
+  if (probe.status !== 401 && probe.status !== 403 && httpStatus === 403) {
+    return false;
+  }
+
+  const rec = store.record;
+  rec.lastError = sanitized;
+  rec.lastErrorAt = new Date().toISOString();
+  rec.updatedAt = rec.lastErrorAt;
+  if (probe.status === 401 || httpStatus === 401) {
+    rec.authStatus = "EXPIRED";
+  } else {
     rec.authStatus = "AUTH_ERROR";
     rec.subscriptionStatus = "AUTH_REQUIRED";
   }
+  store.loadedAt = Date.now();
+  await persistRecord(rec, false);
+  return true;
 }
 
 /**
@@ -614,8 +772,9 @@ export async function verifyAndSaveUpstoxCredentials(params: {
   const prev = store.record;
   const apiKey = (params.apiKey !== undefined ? params.apiKey : prev.apiKey).trim();
   const apiSecret = (params.apiSecret !== undefined ? params.apiSecret : prev.apiSecret).trim();
-  const apiKeyChanged =
-    params.apiKey !== undefined && params.apiKey.trim().length > 0 && params.apiKey.trim() !== prev.apiKey;
+  const apiKeyChanged = Boolean(
+    prev.apiKey && params.apiKey !== undefined && params.apiKey.trim().length > 0 && params.apiKey.trim() !== prev.apiKey,
+  );
   const rawAccessToken =
     params.accessToken !== undefined
       ? params.accessToken.trim()
@@ -624,7 +783,8 @@ export async function verifyAndSaveUpstoxCredentials(params: {
         : prev.accessToken.trim();
   const accessToken = rawAccessToken;
   const persist = params.persistToStore !== false;
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   if (!accessToken && !(apiKey && apiSecret)) {
     return {
@@ -650,12 +810,13 @@ export async function verifyAndSaveUpstoxCredentials(params: {
     nextRec.subscriptionStatus = "UNKNOWN";
     nextRec.validatedAt = null;
     nextRec.lastError =
-      "Upstox API Key & Secret saved. Click 'Login with Upstox OAuth' or 'Request Mobile/WhatsApp Approval' to mint a token, or paste a 1-year Analytics Token.";
+      "Upstox API Key & Secret saved. Click 'Login with Upstox OAuth' or 'Request App Approval' to mint a token, or paste a 1-year Analytics Token.";
     nextRec.lastErrorAt = nowIso;
     store.record = nextRec;
+    store.loadedAt = nowMs;
     if (persist) {
-      const dbOk = await persistRecord(nextRec, false);
-      if (dbOk) store.record.persistedSource = "database";
+      const savedInto = await persistRecord(nextRec, false);
+      if (savedInto) store.record.persistedSource = savedInto;
     }
     const st = getUnifiedUpstoxStatus();
     return { ok: true, status: st, message: nextRec.lastError };
@@ -663,10 +824,11 @@ export async function verifyAndSaveUpstoxCredentials(params: {
 
   const jwt = extractUpstoxJwtClaims(accessToken);
   nextRec.tokenKind = jwt.tokenKind;
-  nextRec.tokenExpiry = jwt.expiryIso ?? nextUpstoxDailyExpiryIso();
+  nextRec.tokenExpiry = jwt.expiryIso ?? nextUpstoxDailyExpiryIso(nowMs);
 
   const probe = await probeUpstoxMarketDataToken(accessToken);
   if (probe.ok) {
+    nextRec.tokenExpiry = resolveVerifiedTokenExpiryIso(jwt, nowMs);
     nextRec.authStatus = "CONNECTED";
     nextRec.subscriptionStatus = "ACTIVE";
     nextRec.validatedAt = nowIso;
@@ -674,9 +836,10 @@ export async function verifyAndSaveUpstoxCredentials(params: {
     nextRec.lastError = null;
     nextRec.lastErrorAt = null;
     store.record = nextRec;
+    store.loadedAt = nowMs;
     if (persist) {
-      const dbOk = await persistRecord(nextRec, false);
-      if (dbOk) store.record.persistedSource = "database";
+      const savedInto = await persistRecord(nextRec, false);
+      if (savedInto) store.record.persistedSource = savedInto;
     }
     const st = getUnifiedUpstoxStatus();
     return { ok: true, status: st, message: probe.message };
@@ -688,9 +851,10 @@ export async function verifyAndSaveUpstoxCredentials(params: {
   nextRec.lastError = sanitizeUpstoxMessage(probe.message, nextRec);
   nextRec.lastErrorAt = nowIso;
   store.record = nextRec;
+  store.loadedAt = nowMs;
   if (persist) {
-    const dbOk = await persistRecord(nextRec, false);
-    if (dbOk) store.record.persistedSource = "database";
+    const savedInto = await persistRecord(nextRec, false);
+    if (savedInto) store.record.persistedSource = savedInto;
   }
   const st = getUnifiedUpstoxStatus();
   return { ok: false, status: st, message: nextRec.lastError };
@@ -828,7 +992,11 @@ export async function requestUpstoxDailyTokenApproval(): Promise<{
 export async function disconnectUpstoxAccount(): Promise<UnifiedUpstoxStatus> {
   const store = getMemStore();
   store.disconnected = true;
-  store.record = emptyRecord();
+  store.record = {
+    ...emptyRecord(),
+    updatedAt: new Date().toISOString(),
+  };
+  store.loadedAt = Date.now();
   await persistRecord(store.record, true);
   return getUnifiedUpstoxStatus();
 }

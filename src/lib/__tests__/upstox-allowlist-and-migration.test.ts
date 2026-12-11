@@ -9,9 +9,15 @@ import {
   assertAllowedUpstoxEndpoint,
 } from "../upstox-allowlist.ts";
 import {
+  confirmAndHandleUpstoxAuthFailure,
   extractUpstoxJwtClaims,
+  getUnifiedUpstoxStatus,
   maskUpstoxSecret,
   nextUpstoxDailyExpiryIso,
+  recordUpstoxFailure,
+  recordUpstoxMarketDataSuccess,
+  resolveVerifiedTokenExpiryIso,
+  verifyAndSaveUpstoxCredentials,
 } from "../upstox-token-store.server.ts";
 
 describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
@@ -79,6 +85,75 @@ describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
 
     assert.equal(maskUpstoxSecret("supersecretupstoxkey999"), "supers...y999");
     assert.equal(maskUpstoxSecret("abcd12"), "ab***12");
+
+    // Millisecond JWT claims (without iat) should also parse accurately
+    const msExp = Date.now() + 90 * 86400 * 1000;
+    const payMs = Buffer.from(JSON.stringify({ exp: msExp })).toString("base64url");
+    const parsedMs = extractUpstoxJwtClaims(`${hdr}.${payMs}.sig`);
+    assert.equal(parsedMs.tokenKind, "ANALYTICS_1Y");
+    assert.equal(Math.abs(Date.parse(parsedMs.expiryIso ?? "") - msExp) < 1000, true);
+  });
+
+  it("guarantees verified tokens remain valid from 09:00 AM through 04:00 PM IST and isolates single-endpoint 403s", async () => {
+    // 2026-12-11 08:45 AM IST == 2026-12-11T03:15:00.000Z -> next 03:30 AM IST is 2026-12-11T22:00:00.000Z
+    // which is AFTER 2026-12-11 04:00 PM IST (2026-12-11T10:30:00.000Z).
+    const morning845IstMs = Date.UTC(2026, 11, 11, 3, 15, 0);
+    const afternoon400IstMs = Date.UTC(2026, 11, 11, 10, 30, 0);
+    const effectiveExpiry = resolveVerifiedTokenExpiryIso(
+      { expiryIso: new Date(morning845IstMs + 2 * 3600_000).toISOString(), tokenKind: "DAILY_OAUTH" },
+      morning845IstMs,
+    );
+    assert.equal(Date.parse(effectiveExpiry) > afternoon400IstMs, true);
+
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ status: "success", data: { "NSE_INDEX|Nifty 50": { last_price: 25000 } } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+
+      const saveRes = await verifyAndSaveUpstoxCredentials({
+        apiKey: "unit-test-upstox-key",
+        apiSecret: "unit-test-upstox-secret",
+        accessToken: "unit-test-token-123456",
+      });
+      assert.equal(saveRes.ok, true);
+      assert.equal(saveRes.status.connected, true);
+
+      // Transient / single-endpoint 403 must NOT disconnect active F&O/Stocks session
+      recordUpstoxFailure("Upstox API 403: single endpoint restriction", 403);
+      assert.equal(getUnifiedUpstoxStatus().connected, true);
+
+      // Confirmed core probe 200 keeps session connected even if one call returned 403/401
+      const invalidatedOnHealthyCore = await confirmAndHandleUpstoxAuthFailure(
+        403,
+        "Upstox API 403",
+        "unit-test-token-123456",
+      );
+      assert.equal(invalidatedOnHealthyCore, false);
+      assert.equal(getUnifiedUpstoxStatus().connected, true);
+
+      // If core probe actually returns 401, session is properly marked EXPIRED
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ status: "error", message: "Token expired" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+      const invalidatedOnExpired = await confirmAndHandleUpstoxAuthFailure(
+        401,
+        "Expired",
+        "unit-test-token-123456",
+      );
+      assert.equal(invalidatedOnExpired, true);
+      assert.equal(getUnifiedUpstoxStatus().connected, false);
+      assert.equal(getUnifiedUpstoxStatus().isExpired, true);
+
+      recordUpstoxMarketDataSuccess();
+    } finally {
+      globalThis.fetch = origFetch;
+      delete (globalThis as unknown as { __UPSTOX_CRED_STORE__?: unknown }).__UPSTOX_CRED_STORE__;
+    }
   });
 
   it("contains zero legacy banned market-data references anywhere in src/", () => {

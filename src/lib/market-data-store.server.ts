@@ -11,8 +11,11 @@
  */
 
 import { readEnv } from "./api-auth.server.ts";
+import { readVaultJson, writeVaultJson } from "./cloud-vault.server.ts";
 import { tryGetServiceClient } from "../integrations/supabase/client.server.ts";
 import { getUnifiedUpstoxStatus } from "./upstox-token-store.server.ts";
+
+const MD_VAULT_KEY = "vault/market-data.json";
 
 export type MarketDataProviderKind = "none" | "upstox" | "custom_rest";
 
@@ -30,7 +33,7 @@ export interface MarketDataProviderStoreState {
   lastErrorAt: string | null;
   disconnected: boolean;
   generation: number;
-  persistedSource: "database" | "local_store" | "env" | "runtime" | "none";
+  persistedSource: "database" | "cloud_vault" | "local_store" | "env" | "runtime" | "none";
   updatedAt: string | null;
   lastDbLoadedAt: number;
 }
@@ -50,7 +53,7 @@ export interface MarketDataProviderStatus {
   lastTickSymbol: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
-  persistedSource: "database" | "local_store" | "env" | "runtime" | "none";
+  persistedSource: "database" | "cloud_vault" | "local_store" | "env" | "runtime" | "none";
   generation: number;
   capabilities: {
     liveQuotes: boolean;
@@ -66,6 +69,7 @@ export type MarketDataReconnectListener = (info: {
 }) => void | Promise<void>;
 
 const DB_CACHE_TTL_MS = 10_000;
+const DISCONNECTED_MD_CACHE_TTL_MS = 1_500;
 const BROKER_CREDENTIALS_TABLE = "broker_credentials";
 const g = globalThis as unknown as {
   __MARKET_DATA_PROVIDER_STORE__?: MarketDataProviderStoreState;
@@ -334,6 +338,29 @@ async function writeSupabaseMdStore(store: MarketDataProviderStoreState): Promis
   }
 }
 
+async function readVaultMdStore(): Promise<void> {
+  const vault = await readVaultJson<Partial<PersistedMdPayload>>(MD_VAULT_KEY);
+  if (!vault.found || !vault.data) return;
+  applyMdEnvelope(vault.data, "cloud_vault");
+}
+
+async function writeVaultMdStore(store: MarketDataProviderStoreState): Promise<boolean> {
+  const payload: PersistedMdPayload = {
+    v: 1,
+    provider: store.provider,
+    accessToken: store.accessToken,
+    apiKey: store.apiKey,
+    baseUrl: store.baseUrl,
+    providerLabel: store.providerLabel,
+    validatedAt: store.validatedAt,
+    savedAt: store.savedAt,
+    disconnected: store.disconnected,
+    generation: store.generation,
+    updatedAt: store.updatedAt || new Date().toISOString(),
+  };
+  return await writeVaultJson(MD_VAULT_KEY, payload);
+}
+
 function seedMdFromEnv(): void {
   const store = getMarketDataStoreState();
   if (store.disconnected || store.provider !== "none") return;
@@ -368,10 +395,10 @@ export async function ensureMarketDataProviderLoaded(
 ): Promise<MarketDataProviderStoreState> {
   const store = getMarketDataStoreState();
   const now = Date.now();
-  if (forceRefresh || now - store.lastDbLoadedAt > DB_CACHE_TTL_MS) {
+  const ttl = store.provider === "none" ? DISCONNECTED_MD_CACHE_TTL_MS : DB_CACHE_TTL_MS;
+  if (forceRefresh || now - store.lastDbLoadedAt > ttl) {
     store.lastDbLoadedAt = now;
-    await readNodeMdStore();
-    await readSupabaseMdStore();
+    await Promise.all([readNodeMdStore(), readSupabaseMdStore(), readVaultMdStore()]);
   }
   seedMdFromEnv();
   return store;
@@ -440,13 +467,18 @@ export async function saveMarketDataProviderConfig(params: {
   store.updatedAt = nowIso;
   store.lastDbLoadedAt = Date.now();
 
-  const localSaved = await writeNodeMdStore(store);
-  const dbSaved = await writeSupabaseMdStore(store);
+  const [localSaved, dbSaved, vaultSaved] = await Promise.all([
+    writeNodeMdStore(store),
+    writeSupabaseMdStore(store),
+    writeVaultMdStore(store),
+  ]);
   store.persistedSource = dbSaved
     ? "database"
-    : localSaved && isNodeRuntime()
-      ? "local_store"
-      : "runtime";
+    : vaultSaved
+      ? "cloud_vault"
+      : localSaved && isNodeRuntime()
+        ? "local_store"
+        : "runtime";
 
   for (const fn of getListeners()) {
     try {

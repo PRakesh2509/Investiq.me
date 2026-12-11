@@ -215,7 +215,7 @@ export function getWorkerQuantHealth() {
       is_stale: !marketConnected,
       last_error: marketConnected ? null : (md.lastError ?? token.lastError),
       redis_connected: false,
-      db_connected: token.persistedSource === "database",
+      db_connected: token.persistedSource === "database" || token.persistedSource === "cloud_vault",
     },
     timestamp: new Date().toISOString(),
   };

@@ -76,9 +76,10 @@ export const Route = defineApiRoute("/api/admin/upstox")({
         const apiSecret =
           typeof body.apiSecret === "string" ? body.apiSecret.trim() : existing?.apiSecret;
         const apiKeyChanged = Boolean(
-          typeof body.apiKey === "string" &&
+          existing?.apiKey &&
+            typeof body.apiKey === "string" &&
             body.apiKey.trim() &&
-            body.apiKey.trim() !== (existing?.apiKey ?? ""),
+            body.apiKey.trim() !== existing.apiKey,
         );
         const accessToken =
           typeof body.accessToken === "string"

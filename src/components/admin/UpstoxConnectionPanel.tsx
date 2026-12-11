@@ -33,6 +33,7 @@ interface UpstoxStatusPayload {
   minutesRemaining: number;
   expiringSoon: boolean;
   lastError: string | null;
+  persistedSource?: "database" | "cloud_vault" | "local_store" | "env" | "runtime" | "none";
   personalDataAccess: "BLOCKED_BY_ALLOWLIST";
   message?: string;
   error?: string;
@@ -119,6 +120,11 @@ export function UpstoxConnectionPanel() {
         return;
       }
       toast.success(data.message || "Upstox Market Data API authenticated.");
+      if (data.persistedSource === "runtime") {
+        toast.warning(
+          "Connected in current serverless instance only — persistent storage (Cloud Vault / Database) is not attached.",
+        );
+      }
       setAccessToken("");
       setApiKey("");
       setApiSecret("");
@@ -334,11 +340,17 @@ export function UpstoxConnectionPanel() {
           </label>
           <input
             type="password"
-            name="upstox-access-token"
-            autoComplete="new-password"
+            name="upstox_access_token_entry"
+            autoComplete="one-time-code"
+            data-lpignore="true"
+            data-1p-ignore="true"
             value={accessToken}
             onChange={(e) => setAccessToken(e.target.value)}
-            placeholder="Paste 1-Year Analytics or Daily Token"
+            placeholder={
+              status?.tokenPresent
+                ? "Saved on server — paste new token only to replace"
+                : "Paste 1-Year Analytics or Daily Token"
+            }
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
         </div>
@@ -348,11 +360,15 @@ export function UpstoxConnectionPanel() {
           </label>
           <input
             type="password"
-            name="upstox-api-key"
-            autoComplete="new-password"
+            name="upstox_api_key_entry"
+            autoComplete="one-time-code"
+            data-lpignore="true"
+            data-1p-ignore="true"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder="Optional for OAuth / Token Request"
+            placeholder={
+              status?.maskedApiKey ? "Saved on server — enter only to replace" : "Upstox API Key / Client ID"
+            }
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
         </div>
@@ -362,11 +378,17 @@ export function UpstoxConnectionPanel() {
           </label>
           <input
             type="password"
-            name="upstox-api-secret"
-            autoComplete="new-password"
+            name="upstox_api_secret_entry"
+            autoComplete="one-time-code"
+            data-lpignore="true"
+            data-1p-ignore="true"
             value={apiSecret}
             onChange={(e) => setApiSecret(e.target.value)}
-            placeholder="Optional for OAuth / Token Request"
+            placeholder={
+              status?.maskedApiKey
+                ? "Saved on server — enter only to replace"
+                : "Upstox API Secret / Client Secret"
+            }
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
         </div>
@@ -437,7 +459,20 @@ export function UpstoxConnectionPanel() {
           Notifier URL:{" "}
           <code className="text-foreground select-all">{originHint}/api/upstox/notifier</code>
         </span>
-        <span>Zero credentials stored in browser localStorage or React persistence.</span>
+        <span>
+          Zero credentials stored in browser localStorage · Storage:{" "}
+          <strong className="text-foreground">
+            {status?.persistedSource === "cloud_vault"
+              ? "Encrypted Cloud Vault"
+              : status?.persistedSource === "database"
+                ? "Encrypted Database"
+                : status?.persistedSource === "env"
+                  ? "Server Env"
+                  : status?.persistedSource === "local_store"
+                    ? "Local Backend Store"
+                    : "Server Backend"}
+          </strong>
+        </span>
       </div>
     </div>
   );

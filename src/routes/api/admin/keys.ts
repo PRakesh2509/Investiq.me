@@ -2,18 +2,19 @@ import { defineApiRoute } from "../../../lib/api-route.ts";
 import {
   KEY_PREFIX,
   MIN_MANAGED_KEY_LENGTH,
+  deleteStoredKey,
   getEnvKeys,
-  getServiceClient,
-  isServiceRoleConfigured,
+  isPersistentKeyStoreConfigured,
   readStoredKeys,
   sha256Hex,
+  writeStoredKey,
   type KeyScope,
 } from "@/lib/api-auth.server";
 import { adminJson, requireAdmin, requireAdminMutation } from "@/lib/admin-session.server";
 
 const SCOPES: KeyScope[] = ["nse", "global"];
 const STORAGE_UNAVAILABLE =
-  "API key storage is not configured on the server (SUPABASE_SERVICE_ROLE_KEY is missing or the api_keys table is unavailable).";
+  "API key storage is not configured on the server (set BLOB_READ_WRITE_TOKEN or SUPABASE_SERVICE_ROLE_KEY).";
 
 function parseScope(value: unknown): KeyScope | null {
   return value === "nse" || value === "global" ? value : null;
@@ -31,14 +32,15 @@ export const Route = defineApiRoute("/api/admin/keys")({
         const view = (scope: KeyScope) => {
           const row = rows.find((r) => r.scope === scope);
           const envConfigured = getEnvKeys(scope).length > 0;
+          const backend = row?.storageBackend === "cloud_vault" ? "cloud_vault" : "database";
           return {
             configured: Boolean(row) || envConfigured,
             createdAt: row?.createdAt ?? null,
             lastUsedAt: row?.lastUsedAt ?? null,
             source: row
               ? envConfigured
-                ? "database+env"
-                : "database"
+                ? `${backend}+env`
+                : backend
               : envConfigured
                 ? "env"
                 : null,
@@ -47,7 +49,7 @@ export const Route = defineApiRoute("/api/admin/keys")({
         return adminJson({
           nse: view("nse"),
           global: view("global"),
-          storageConfigured: isServiceRoleConfigured(),
+          storageConfigured: isPersistentKeyStoreConfigured(),
         });
       },
 
@@ -82,21 +84,14 @@ export const Route = defineApiRoute("/api/admin/keys")({
           );
         }
 
-        const client = await getServiceClient();
-        if (!client) return adminJson({ ok: false, error: STORAGE_UNAVAILABLE }, 503);
+        if (!isPersistentKeyStoreConfigured()) {
+          return adminJson({ ok: false, error: STORAGE_UNAVAILABLE }, 503);
+        }
 
         const createdAt = new Date().toISOString();
-        const { error } = await client.from("api_keys").upsert(
-          {
-            scope,
-            key_hash: await sha256Hex(key),
-            created_at: createdAt,
-            last_used_at: null,
-          },
-          { onConflict: "scope" },
-        );
-        if (error) {
-          console.warn("[admin/keys] upsert failed:", error.message);
+        const saved = await writeStoredKey(scope, await sha256Hex(key), createdAt);
+        if (!saved) {
+          console.warn("[admin/keys] persistent key write failed for scope:", scope);
           return adminJson({ ok: false, error: STORAGE_UNAVAILABLE }, 503);
         }
         return adminJson({ ok: true, createdAt });
@@ -110,12 +105,13 @@ export const Route = defineApiRoute("/api/admin/keys")({
         const scope = parseScope(new URL(request.url).searchParams.get("scope"));
         if (!scope) return adminJson({ ok: false, error: "scope must be 'nse' or 'global'." }, 400);
 
-        const client = await getServiceClient();
-        if (!client) return adminJson({ ok: false, error: STORAGE_UNAVAILABLE }, 503);
+        if (!isPersistentKeyStoreConfigured()) {
+          return adminJson({ ok: false, error: STORAGE_UNAVAILABLE }, 503);
+        }
 
-        const { error } = await client.from("api_keys").delete().eq("scope", scope);
-        if (error) {
-          console.warn("[admin/keys] delete failed:", error.message);
+        const deleted = await deleteStoredKey(scope);
+        if (!deleted) {
+          console.warn("[admin/keys] persistent key delete failed for scope:", scope);
           return adminJson({ ok: false, error: STORAGE_UNAVAILABLE }, 503);
         }
         return adminJson({

@@ -33,10 +33,10 @@ import {
 } from "./provider-parsers.ts";
 import { assertAllowedUpstoxEndpoint } from "./upstox-allowlist.ts";
 import {
+  confirmAndHandleUpstoxAuthFailure,
   ensureUpstoxCredentialsLoaded,
   getUpstoxCredentialsInternal,
   probeUpstoxMarketDataToken,
-  recordUpstoxFailure,
   recordUpstoxMarketDataSuccess,
 } from "./upstox-token-store.server.ts";
 
@@ -143,8 +143,11 @@ async function upstoxGet(path: string, accessToken: string): Promise<unknown> {
     ]);
     if (res.status === 401 || res.status === 403) {
       const msg = res.status === 401 ? `${TOKEN_EXPIRED_MESSAGE} (${detail})` : `Upstox API 403: ${detail}`;
-      recordUpstoxFailure(msg, res.status);
-      throw new UpstoxAuthError(msg, res.status);
+      const confirmedInvalid = await confirmAndHandleUpstoxAuthFailure(res.status, msg, accessToken);
+      if (confirmedInvalid) {
+        throw new UpstoxAuthError(msg, res.status);
+      }
+      throw new Error(msg);
     }
     throw new Error(`Upstox API ${res.status}: ${detail}`);
   }
