@@ -1,17 +1,17 @@
 import { createServerFn } from "../server-fn.server.ts";
 import { z } from "zod";
-import { fetchGrowwChartCandles } from "../groww-quotes.server.ts";
+import { fetchUpstoxChartCandles } from "../upstox.server.ts";
 import {
-  fetchGrowwUiExpiries,
-  fetchGrowwUiOptionChain,
-  GROWW_UNDERLYINGS,
-  resolveGrowwUnderlyingKey,
-} from "../groww-chain-adapter.server.ts";
+  fetchUpstoxUiExpiries,
+  fetchUpstoxUiOptionChain,
+  UPSTOX_UNDERLYINGS,
+  resolveUpstoxUnderlyingKey,
+} from "../upstox-chain-adapter.server.ts";
 import {
-  ensureGrowwCredentialsLoaded,
-  getUnifiedGrowwStatus,
-  recordGrowwMarketDataSuccess,
-} from "../groww-token-store.server.ts";
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+  recordUpstoxMarketDataSuccess,
+} from "../upstox-token-store.server.ts";
 import { getLiveTick, isIndianMarketOpenNow, formatIstTimestamp } from "../live-feed.server.ts";
 import {
   analyzeGlobalTradingViewTrade,
@@ -21,7 +21,7 @@ import {
   resolveGlobalSpec,
 } from "../tradingview-global.server.ts";
 import { nextThursdayISO, type FreshnessStatus } from "../provider-utils.ts";
-import type { GrowwTokenHealth } from "../workstation-config.ts";
+import type { UpstoxTokenHealth } from "../workstation-config.ts";
 
 export * from "../workstation-config.ts";
 import {
@@ -185,33 +185,33 @@ function calculateMaxPain(strikes: OptionStrikeRow[]): number {
 }
 
 /**
- * Builds the complete institutional workstation snapshot from Groww Market Data Live Feeds.
+ * Builds the complete institutional workstation snapshot from Upstox Market Data Live Feeds.
  */
 export async function getTerminalSnapshot(
   instrument: string,
   selectedExpiry?: string,
 ): Promise<TerminalWorkstationData> {
-  await ensureGrowwCredentialsLoaded();
+  await ensureUpstoxCredentialsLoaded();
   const cfg = WORKSTATION_INSTRUMENTS[instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
-  const gSt = getUnifiedGrowwStatus();
-  const tokenHealth: GrowwTokenHealth = {
-    configured: gSt.configured,
-    validUntil: gSt.validUntil,
-    lastRefreshed: gSt.lastRefreshed,
-    isExpired: gSt.isExpired,
-    hoursRemaining: gSt.hoursRemaining,
-    statusCode: gSt.statusCode,
-    authError: gSt.authError,
-    tokenPresent: gSt.tokenPresent,
-    tokenValidated: gSt.tokenValidated,
-    validatedAt: gSt.validatedAt,
-    savedAt: gSt.savedAt,
-    maskedToken: gSt.maskedToken,
-    feedConnected: gSt.connected,
-    lastTickAt: gSt.lastMarketDataAt,
-    lastError: gSt.lastError,
-    expiringSoon: gSt.expiringSoon,
-    minutesRemaining: gSt.minutesRemaining,
+  const uSt = getUnifiedUpstoxStatus();
+  const tokenHealth: UpstoxTokenHealth = {
+    configured: uSt.configured,
+    validUntil: uSt.validUntil,
+    lastRefreshed: uSt.lastRefreshed,
+    isExpired: uSt.isExpired,
+    hoursRemaining: uSt.hoursRemaining,
+    statusCode: uSt.statusCode,
+    authError: uSt.authError,
+    tokenPresent: uSt.tokenPresent,
+    tokenValidated: uSt.tokenValidated,
+    validatedAt: uSt.validatedAt,
+    savedAt: uSt.savedAt,
+    maskedToken: uSt.maskedToken,
+    feedConnected: uSt.connected,
+    lastTickAt: uSt.lastMarketDataAt,
+    lastError: uSt.lastError,
+    expiringSoon: uSt.expiringSoon,
+    minutesRemaining: uSt.minutesRemaining,
   };
 
   if (cfg.isGlobal) {
@@ -364,13 +364,13 @@ export async function getTerminalSnapshot(
   }
 
   const cleanSym = cfg.tag;
-  const growwMeta =
-    GROWW_UNDERLYINGS.find((u) => u.label === cleanSym || u.name.toUpperCase() === cfg.name.toUpperCase()) ??
+  const upstoxMeta =
+    UPSTOX_UNDERLYINGS.find((u) => u.label === cleanSym || u.name.toUpperCase() === cfg.name.toUpperCase()) ??
     null;
-  const lotSize = growwMeta?.lotSize ?? cfg.lotSize;
-  const step = growwMeta?.step ?? cfg.step;
+  const lotSize = upstoxMeta?.lotSize ?? cfg.lotSize;
+  const step = upstoxMeta?.step ?? cfg.step;
 
-  // 1. Fetch live tick & indicators from Groww marketfeed
+  // 1. Fetch live tick & indicators from Upstox marketfeed
   const tick = await getLiveTick(cleanSym);
   let spot = tick.price > 0 ? tick.price : 0;
   const change = tick.price > 0 ? tick.change : 0;
@@ -378,18 +378,18 @@ export async function getTerminalSnapshot(
   const isMarketOpen = isIndianMarketOpenNow();
   const istNow = `${formatIstTimestamp()} IST`;
 
-  // 2. Fetch Groww Option Chain
+  // 2. Fetch Upstox Option Chain
   let strikes: OptionStrikeRow[] = [];
   let expiries: string[] = [];
   let expiry = selectedExpiry || "";
   let pcr = 0;
   let maxPain = spot;
-  let callBuildup = tokenHealth.configured ? "Awaiting Groww option chain" : "Connect Groww API";
-  let putBuildup = tokenHealth.configured ? "Awaiting Groww option chain" : "Connect Groww API";
+  let callBuildup = tokenHealth.configured ? "Awaiting Upstox option chain" : "Connect Upstox API";
+  let putBuildup = tokenHealth.configured ? "Awaiting Upstox option chain" : "Connect Upstox API";
 
   try {
-    const target = resolveGrowwUnderlyingKey(cleanSym);
-    const expiryList = await fetchGrowwUiExpiries(target.instrumentKey);
+    const target = resolveUpstoxUnderlyingKey(cleanSym);
+    const expiryList = await fetchUpstoxUiExpiries(target.instrumentKey);
     if (expiryList && expiryList.length > 0) {
       expiries = expiryList;
       if (!expiry) {
@@ -398,9 +398,9 @@ export async function getTerminalSnapshot(
       }
     }
 
-    const uiChain = expiry ? await fetchGrowwUiOptionChain(target.instrumentKey, expiry) : null;
+    const uiChain = expiry ? await fetchUpstoxUiOptionChain(target.instrumentKey, expiry) : null;
     if (uiChain && uiChain.rows && uiChain.rows.length > 0) {
-      recordGrowwMarketDataSuccess(cleanSym);
+      recordUpstoxMarketDataSuccess(cleanSym);
       if (uiChain.expiry) expiry = uiChain.expiry;
       if (uiChain.spot && uiChain.spot > 0 && spot <= 0) spot = uiChain.spot;
 
@@ -517,35 +517,35 @@ export async function getTerminalSnapshot(
       }
     }
   } catch {
-    // Live option chain unavailable from Groww; do not fabricate synthetic rows.
+    // Live option chain unavailable from Upstox; do not fabricate synthetic rows.
   }
 
   const effectiveSpot = spot > 0 ? spot : 0;
-  const latestGroww = getUnifiedGrowwStatus();
-  const refreshedTokenHealth: GrowwTokenHealth = {
-    configured: latestGroww.configured,
-    validUntil: latestGroww.validUntil,
-    lastRefreshed: latestGroww.lastRefreshed,
-    isExpired: latestGroww.isExpired,
-    hoursRemaining: latestGroww.hoursRemaining,
-    statusCode: latestGroww.statusCode,
-    authError: latestGroww.authError,
-    tokenPresent: latestGroww.tokenPresent,
-    tokenValidated: latestGroww.tokenValidated,
-    validatedAt: latestGroww.validatedAt,
-    savedAt: latestGroww.savedAt,
-    maskedToken: latestGroww.maskedToken,
-    feedConnected: latestGroww.connected,
-    lastTickAt: latestGroww.lastMarketDataAt,
-    lastError: latestGroww.lastError,
-    expiringSoon: latestGroww.expiringSoon,
-    minutesRemaining: latestGroww.minutesRemaining,
+  const latestUpstox = getUnifiedUpstoxStatus();
+  const refreshedTokenHealth: UpstoxTokenHealth = {
+    configured: latestUpstox.configured,
+    validUntil: latestUpstox.validUntil,
+    lastRefreshed: latestUpstox.lastRefreshed,
+    isExpired: latestUpstox.isExpired,
+    hoursRemaining: latestUpstox.hoursRemaining,
+    statusCode: latestUpstox.statusCode,
+    authError: latestUpstox.authError,
+    tokenPresent: latestUpstox.tokenPresent,
+    tokenValidated: latestUpstox.tokenValidated,
+    validatedAt: latestUpstox.validatedAt,
+    savedAt: latestUpstox.savedAt,
+    maskedToken: latestUpstox.maskedToken,
+    feedConnected: latestUpstox.connected,
+    lastTickAt: latestUpstox.lastMarketDataAt,
+    lastError: latestUpstox.lastError,
+    expiringSoon: latestUpstox.expiringSoon,
+    minutesRemaining: latestUpstox.minutesRemaining,
   };
   const isUnhealthy =
-    !latestGroww.configured ||
-    latestGroww.isExpired ||
-    latestGroww.statusCode === "AUTH_REJECTED" ||
-    latestGroww.statusCode === "APPROVAL_REQUIRED";
+    !latestUpstox.configured ||
+    latestUpstox.isExpired ||
+    latestUpstox.statusCode === "AUTH_REJECTED" ||
+    latestUpstox.statusCode === "APPROVAL_REQUIRED";
 
   // 3. Multi-Factor Confluence Signal Engine (A+ Trades)
   const hasRealMarketData = effectiveSpot > 0 && strikes.length > 0 && !isUnhealthy;
@@ -587,32 +587,32 @@ export async function getTerminalSnapshot(
 
   if (!refreshedTokenHealth.configured) {
     direction = "NO TRADE";
-    grade = "GROWW_NOT_CONNECTED";
+    grade = "UPSTOX_NOT_CONNECTED";
     confidenceScore = 0;
     rationale =
-      "Groww Market Data API key is not connected. Configure Groww API credentials in Admin Panel -> API Keys.";
+      "Upstox Market Data API is not connected. Configure Upstox credentials or Analytics Token in Admin Panel -> API Keys.";
   } else if (refreshedTokenHealth.isExpired) {
     direction = "NO TRADE";
-    grade = "GROWW_UNAVAILABLE";
+    grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `Groww access token expired (${refreshedTokenHealth.validUntil ?? "06:00 AM IST daily"}). Renew authentication in Admin Settings to resume live feeds.`;
-  } else if (latestGroww.statusCode === "APPROVAL_REQUIRED" || latestGroww.statusCode === "SUBSCRIPTION_INACTIVE") {
+    rationale = `Upstox access token expired (${refreshedTokenHealth.validUntil ?? "03:30 AM IST daily"}). Renew via OAuth or paste a 1-year Analytics Token in Admin Settings.`;
+  } else if (latestUpstox.statusCode === "APPROVAL_REQUIRED") {
     direction = "NO TRADE";
-    grade = "GROWW_UNAVAILABLE";
+    grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
     rationale =
-      latestGroww.lastError ||
-      "Groww daily approval or Market Data subscription is required to stream live NSE quotes & option chains.";
+      latestUpstox.lastError ||
+      "Upstox OAuth authorization or Analytics Token is required to stream live NSE quotes & option chains.";
   } else if (refreshedTokenHealth.statusCode === "AUTH_REJECTED") {
     direction = "NO TRADE";
-    grade = "GROWW_UNAVAILABLE";
+    grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `Groww API rejected authentication (${refreshedTokenHealth.authError ?? "HTTP 401"}). Check API Key/Secret & token validity.`;
+    rationale = `Upstox API rejected authentication (${refreshedTokenHealth.authError ?? "HTTP 401"}). Check your Upstox token validity.`;
   } else if (!hasRealMarketData) {
     direction = "NO TRADE";
-    grade = "GROWW_UNAVAILABLE";
+    grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `Live Groww spot or option chain unavailable right now (Session: ${isMarketOpen ? "Open" : "Closed"}). Zero synthetic prices substituted.`;
+    rationale = `Live Upstox spot or option chain unavailable right now (Session: ${isMarketOpen ? "Open" : "Closed"}). Zero synthetic prices substituted.`;
   } else if (passed >= 5 && isEmaBullish && isSupertrendBullish) {
     direction = "BUY CALL";
     grade = passed >= 6 ? "A+ CONFLUENCE" : "A CONFLUENCE";
@@ -656,7 +656,7 @@ export async function getTerminalSnapshot(
   const trailingStatus =
     recommendedPremium > 0
       ? "PLAN (not a live order) · TP1 locks 50% qty & shifts SL to breakeven"
-      : "Waiting for live Groww option premium feed";
+      : "Waiting for live Upstox option premium feed";
 
   // Recent signals from database
   const recentSignals = SIGNAL_HISTORY_DB[instrument] ?? SIGNAL_HISTORY_DB["NIFTY 50"];
@@ -676,18 +676,18 @@ export async function getTerminalSnapshot(
     totalLosses > 0 ? +(totalGains / totalLosses).toFixed(2) : totalGains > 0 ? 3.2 : null;
   const profitFactorText = profitFactor !== null ? String(profitFactor) : "No closed signals yet";
 
-  const growwAvailable =
-    latestGroww.connected &&
+  const upstoxAvailable =
+    latestUpstox.connected &&
     !refreshedTokenHealth.isExpired &&
     !tick.unavailable &&
     effectiveSpot > 0;
-  const sessionStatusText = growwAvailable
+  const sessionStatusText = upstoxAvailable
     ? refreshedTokenHealth.expiringSoon
-      ? `GROWW TOKEN EXPIRING SOON (${refreshedTokenHealth.minutesRemaining}m left) · Live feed updated ${istNow}`
+      ? `UPSTOX TOKEN EXPIRING SOON (${refreshedTokenHealth.minutesRemaining}m left) · Live feed updated ${istNow}`
       : isMarketOpen
-        ? `SESSION LIVE · Source: Groww · updated ${istNow}`
-        : `MARKET CLOSED · Source: Groww · last update ${istNow}`
-    : `${latestGroww.feedSource}${latestGroww.lastError ? ` · ${latestGroww.lastError}` : ""}`;
+        ? `SESSION LIVE · Source: Upstox · updated ${istNow}`
+        : `MARKET CLOSED · Source: Upstox · last update ${istNow}`
+    : `${latestUpstox.feedSource}${latestUpstox.lastError ? ` · ${latestUpstox.lastError}` : ""}`;
 
   return {
     ok: true,
@@ -708,7 +708,7 @@ export async function getTerminalSnapshot(
     isMarketOpen,
     marketSessionText: sessionStatusText,
     timestampIst: istNow,
-    growwStatus: refreshedTokenHealth,
+    upstoxStatus: refreshedTokenHealth,
 
     // AI Confluence Setup
     direction,
@@ -759,13 +759,13 @@ export async function getTerminalSnapshot(
 
     // Provenance
     isSimulated: false,
-    dataSource: `Groww · updated ${istNow}${refreshedTokenHealth.configured ? "" : " (Not Connected)"}`,
+    dataSource: `Upstox · updated ${istNow}${refreshedTokenHealth.configured ? "" : " (Not Connected)"}`,
     freshnessStatus: isUnhealthy ? "STALE" : isMarketOpen ? "LIVE" : "MARKET_CLOSED",
     asOf: Date.now(),
     dataQualityNotes: [
       !refreshedTokenHealth.configured
-        ? "Groww Market Data API key is not connected."
-        : `Data streamed from Groww Market Data API v1 (${cleanSym}).`,
+        ? "Upstox Market Data API is not connected."
+        : `Data streamed from Upstox Market Data API v2/v3 (${cleanSym}).`,
     ],
     tokenStatus: refreshedTokenHealth,
   };
@@ -791,7 +791,7 @@ export const getTerminalMarketData = createServerFn({ method: "GET" })
 /**
  * Server Function: getTerminalBars
  *
- * Groww-backed intraday and historical candles for the full session (09:15-15:30 IST).
+ * Upstox-backed intraday and historical candles for the full session (09:15-15:30 IST).
  */
 export const getTerminalBars = createServerFn({ method: "GET" })
   .validator((d) =>
@@ -803,7 +803,7 @@ export const getTerminalBars = createServerFn({ method: "GET" })
       .parse(d),
   )
   .handler(async ({ data }): Promise<TerminalBarsResult> => {
-    await ensureGrowwCredentialsLoaded();
+    await ensureUpstoxCredentialsLoaded();
     const cfg = WORKSTATION_INSTRUMENTS[data.instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
     if (cfg.isGlobal) {
       const usSession = getUsMarketSessionInfo();
@@ -856,9 +856,9 @@ export const getTerminalBars = createServerFn({ method: "GET" })
     }
 
     try {
-      const candles = await fetchGrowwChartCandles(cleanSym, range, minutes);
+      const candles = await fetchUpstoxChartCandles(cleanSym, range, minutes);
       if (candles && candles.length > 0) {
-        recordGrowwMarketDataSuccess(cleanSym);
+        recordUpstoxMarketDataSuccess(cleanSym);
         let bars: WorkstationBar[] = candles.map((c) => ({
           time: Math.floor(c.t / 1000),
           open: +c.open.toFixed(2),
@@ -890,10 +890,10 @@ export const getTerminalBars = createServerFn({ method: "GET" })
           ok: true,
           bars: bars.slice(-200),
           isSimulated: false,
-          dataSource: `Groww · updated ${istNow}`,
+          dataSource: `Upstox · updated ${istNow}`,
           freshnessStatus: isIndianMarketOpenNow() ? "LIVE" : "MARKET_CLOSED",
           asOf: Date.now(),
-          dataQualityNotes: [`Direct Groww authorized chart feed for ${cleanSym}`],
+          dataQualityNotes: [`Direct Upstox authorized chart feed for ${cleanSym}`],
         };
       }
     } catch {
@@ -901,22 +901,22 @@ export const getTerminalBars = createServerFn({ method: "GET" })
     }
 
     const istNow = `${formatIstTimestamp()} IST`;
-    const gSt = getUnifiedGrowwStatus();
+    const uSt = getUnifiedUpstoxStatus();
     return {
       ok: false,
       bars: [],
       isSimulated: false,
-      dataSource: `Groww · updated ${istNow}`,
-      freshnessStatus: gSt.isExpired
+      dataSource: `Upstox · updated ${istNow}`,
+      freshnessStatus: uSt.isExpired
         ? "STALE"
         : isIndianMarketOpenNow()
           ? "LIVE"
           : "MARKET_CLOSED",
       asOf: Date.now(),
       dataQualityNotes: [
-        gSt.isExpired
-          ? "Groww Access Token expired (06:00 AM IST daily). Renew credentials in Admin Settings to resume live chart feeds."
-          : "Market session closed or live chart candles temporarily unavailable from Groww.",
+        uSt.isExpired
+          ? "Upstox Access Token expired (03:30 AM IST daily). Renew via OAuth or paste a 1-year Analytics Token in Admin Settings."
+          : "Market session closed or live chart candles temporarily unavailable from Upstox.",
       ],
     };
   });

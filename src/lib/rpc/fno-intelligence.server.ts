@@ -82,7 +82,7 @@ function countActiveBreakingEvents(
 type TechnicalInput = NonNullable<TradeScoringInput["technical"]>;
 
 /**
- * RSI / EMA / VWAP / Supertrend computed from REAL 5-minute bars (Groww Market Data API).
+ * RSI / EMA / VWAP / Supertrend computed from REAL 5-minute bars (Upstox Market Data API).
  * Returns undefined when bars are unavailable so the scoring engine marks the factor missing
  * instead of receiving an invented number.
  */
@@ -96,8 +96,8 @@ async function loadRealTechnicals(
     symbol: instrument,
     interval: "5m",
     range: "5d",
+    minutes: 5,
     isGlobal: Boolean(cfg.isGlobal),
-    groww: { symbol: instrument, range: "5d", minutes: 5 },
   });
   if (!result || result.bars.length < 30) return undefined;
 

@@ -38,7 +38,7 @@ export const Route = defineApiRoute("/api/test-trade")({
             await import("@/lib/ai-trades.server");
           const { buildMockChain, buildMockPlan } = await import("@/lib/mock-chain.server");
 
-          // Live Groww Market Data API first. A simulated chain/plan is used only when
+          // Live Upstox Market Data API first. A simulated chain/plan is used only when
           // ALLOW_MOCK_DATA=true is set explicitly; otherwise nothing is sent.
           const mockAllowed = process.env.ALLOW_MOCK_DATA === "true";
           let chain = null as Awaited<ReturnType<typeof buildMockChain>> | null;
@@ -46,12 +46,12 @@ export const Route = defineApiRoute("/api/test-trade")({
           let expiry = "";
           const errors: string[] = [];
           try {
-            const { fetchGrowwUiExpiries, fetchGrowwUiOptionChain } =
-              await import("@/lib/groww-chain-adapter.server");
-            const expiries = await fetchGrowwUiExpiries(instrumentKey);
+            const { fetchUpstoxUiExpiries, fetchUpstoxUiOptionChain } =
+              await import("@/lib/upstox-chain-adapter.server");
+            const expiries = await fetchUpstoxUiExpiries(instrumentKey);
             expiry = expiries[0] ?? "";
-            if (!expiry) throw new Error("No expiry available from Groww");
-            chain = await fetchGrowwUiOptionChain(instrumentKey, expiry);
+            if (!expiry) throw new Error("No expiry available from Upstox");
+            chain = await fetchUpstoxUiOptionChain(instrumentKey, expiry);
           } catch (liveErr) {
             errors.push(`live chain: ${(liveErr as Error).message}`);
             if (!mockAllowed) {

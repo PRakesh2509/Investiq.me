@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Activity, AlertCircle, Check, Play, Radio, ShieldCheck, Trash2 } from "lucide-react";
 
-type ProviderKind = "groww" | "upstox" | "custom_rest" | "none";
+type ProviderKind = "upstox" | "custom_rest" | "none";
 
 interface MarketDataStatusResp {
   provider: ProviderKind;
@@ -18,7 +18,6 @@ interface MarketDataStatusResp {
 
 export function MarketDataProviderCard() {
   const [provider, setProvider] = useState<ProviderKind>("upstox");
-  const [accessToken, setAccessToken] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [status, setStatus] = useState<MarketDataStatusResp | null>(null);
@@ -27,6 +26,7 @@ export function MarketDataProviderCard() {
   const load = async () => {
     try {
       const res = await fetch("/api/admin/market-data", {
+        credentials: "same-origin",
         headers: { Accept: "application/json", "Cache-Control": "no-store" },
       });
       if (!res.ok) return;
@@ -43,6 +43,9 @@ export function MarketDataProviderCard() {
 
   useEffect(() => {
     void load();
+    const onUpstox = () => void load();
+    window.addEventListener("investiq-upstox-updated", onUpstox);
+    return () => window.removeEventListener("investiq-upstox-updated", onUpstox);
   }, []);
 
   const callAction = async (action: "test" | "save" | "clear") => {
@@ -50,11 +53,11 @@ export function MarketDataProviderCard() {
     try {
       const res = await fetch("/api/admin/market-data", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
           provider: action === "clear" ? "none" : provider,
-          accessToken: accessToken.trim() || undefined,
           baseUrl: baseUrl.trim() || undefined,
           apiKey: apiKey.trim() || undefined,
         }),
@@ -71,7 +74,6 @@ export function MarketDataProviderCard() {
       toast.success(d.message || "Market Data Provider updated.");
       if (action === "save" || action === "clear") {
         if (action === "clear") {
-          setAccessToken("");
           setApiKey("");
         }
         await load();
@@ -94,7 +96,7 @@ export function MarketDataProviderCard() {
           <div>
             <div className="flex items-center gap-2">
               <h4 className="font-display text-base font-semibold">
-                Alternative Authorized Market Data Provider (Optional Secondary Feed)
+                Market Data Routing &amp; Optional External Relay
               </h4>
               <span
                 className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${
@@ -107,9 +109,9 @@ export function MarketDataProviderCard() {
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground max-w-2xl">
-              Groww Market Data API is the default primary provider above. Optionally override with
-              Upstox v2 or an authorized HTTPS / local relay feed for quotes, option chains, and
-              historical bars.
+              Upstox Market Data API is the permanent primary provider configured above. Optionally
+              route through a private HTTPS / local market-data relay server when running your own
+              quant feed proxy.
             </p>
           </div>
         </div>
@@ -123,31 +125,15 @@ export function MarketDataProviderCard() {
             onChange={(e) => setProvider(e.target.value as ProviderKind)}
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
           >
-            <option value="groww">Groww Market Data API (Primary Default)</option>
-            <option value="upstox">Upstox v2 (Alternative Option Chain, Quotes &amp; Candles)</option>
+            <option value="upstox">Upstox Market Data API (Primary Default)</option>
             <option value="custom_rest">Authorized External Market Data Relay (HTTPS / Local)</option>
           </select>
         </div>
 
-        {provider === "groww" && (
-          <div className="md:col-span-2 flex items-center rounded-xl border border-border bg-background/50 px-3 py-2 text-xs text-muted-foreground">
-            Routes directly through the backend Groww Market Data Connection configured above
-            (quotes, historical candles, expiries &amp; option chain; personal endpoints excluded).
-          </div>
-        )}
-
         {provider === "upstox" && (
-          <div className="md:col-span-2">
-            <label className="block font-medium text-muted-foreground mb-1">
-              Upstox v2 Access Token {status?.provider === "upstox" && status?.maskedCredential ? `(${status.maskedCredential})` : ""}
-            </label>
-            <input
-              type="password"
-              value={accessToken}
-              onChange={(e) => setAccessToken(e.target.value)}
-              placeholder="Paste authorized UPSTOX_ACCESS_TOKEN (verified via /v2/user/profile)"
-              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-            />
+          <div className="md:col-span-2 flex items-center rounded-xl border border-border bg-background/50 px-3 py-2 text-xs text-muted-foreground">
+            Routes directly through the backend Upstox Market Data Connection configured above
+            (quotes, historical candles, expiries &amp; option chains; personal endpoints excluded).
           </div>
         )}
 
@@ -171,6 +157,7 @@ export function MarketDataProviderCard() {
               </label>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="Bearer / x-api-key"
@@ -179,8 +166,6 @@ export function MarketDataProviderCard() {
             </div>
           </>
         )}
-
-
       </div>
 
       {status?.lastError && !status.connected && (
@@ -210,7 +195,7 @@ export function MarketDataProviderCard() {
             <ShieldCheck className="h-3.5 w-3.5" />
             Save &amp; Activate Provider
           </button>
-          {status?.configured && (
+          {status?.configured && status.provider === "custom_rest" && (
             <button
               type="button"
               disabled={busy}
@@ -218,7 +203,7 @@ export function MarketDataProviderCard() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive hover:bg-destructive/20 disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Disconnect Provider
+              Revert to Primary Upstox
             </button>
           )}
         </div>

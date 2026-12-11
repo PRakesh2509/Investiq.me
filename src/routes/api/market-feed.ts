@@ -1,23 +1,23 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
 
 /**
- * Server feed endpoint for Groww market data ticks.
+ * Server feed endpoint for Upstox market data ticks.
  */
 export const Route = defineApiRoute("/api/market-feed")({
   server: {
     handlers: {
       GET: async ({ request }) => {
         const { getLiveTick, isIndianMarketOpenNow } = await import("@/lib/live-feed.server");
-        const { ensureGrowwCredentialsLoaded, getUnifiedGrowwStatus } = await import(
-          "@/lib/groww-token-store.server"
+        const { ensureUpstoxCredentialsLoaded, getUnifiedUpstoxStatus } = await import(
+          "@/lib/upstox-token-store.server"
         );
         const url = new URL(request.url);
         const symbol = url.searchParams.get("symbol") || "NIFTY 50";
         try {
-          await ensureGrowwCredentialsLoaded();
+          await ensureUpstoxCredentialsLoaded();
           const isOpen = isIndianMarketOpenNow();
           const tick = await getLiveTick(symbol);
-          const status = getUnifiedGrowwStatus();
+          const status = getUnifiedUpstoxStatus();
           return Response.json(
             {
               ok: !tick.unavailable,
@@ -25,7 +25,7 @@ export const Route = defineApiRoute("/api/market-feed")({
               isMarketOpen: isOpen,
               tick,
               feedSource: status.feedSource,
-              growwStatus: status,
+              upstoxStatus: status,
               timestamp: Date.now(),
             },
             {

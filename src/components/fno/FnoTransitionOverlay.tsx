@@ -106,7 +106,7 @@ export function FnoTransitionOverlay({
           F&amp;O LIVE <span className="text-primary">INSTITUTIONAL TERMINAL</span>
         </h2>
         <p className="mt-1 text-xs text-muted-foreground tracking-wide">
-          Direct Authorized Groww Market Data Feed &amp; Confluence Signals
+          Direct Authorized Upstox Market Data Feed &amp; Confluence Signals
         </p>
 
         {/* Interactive F&O Visual Elements (Calmer fade for reduced motion) */}
@@ -192,7 +192,7 @@ export function FnoTransitionOverlay({
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
               <Activity className="h-3.5 w-3.5 text-primary animate-pulse" />
-              {activeStep === 0 && "Connecting to Groww live market-data stream…"}
+              {activeStep === 0 && "Connecting to Upstox live market-data stream…"}
               {activeStep === 1 && "Building real-time option chain matrix…"}
               {activeStep === 2 && "Computing multi-timeframe CPR & Supertrend…"}
               {activeStep === 3 && "Filtering A+ confluence sniper setups…"}

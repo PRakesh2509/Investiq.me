@@ -2,7 +2,7 @@
  * Unified Non-Secret Architecture Status Resolver for InvestIQ.
  *
  * Exposes strictly separated subsystem indicators (zero personal account data):
- *   - GROWW MARKET DATA API: CONNECTED / DISCONNECTED
+ *   - UPSTOX MARKET DATA API: CONNECTED / DISCONNECTED
  *   - MARKET DATA PROVIDER: CONNECTED / DISCONNECTED
  *   - QUANT ENGINE: RUNNING / STOPPED
  *   - GREEKS ENGINE: VALID / INVALID INPUTS
@@ -10,27 +10,29 @@
  */
 
 import { readEnv } from "./api-auth.server.ts";
-import {
-  ensureGrowwCredentialsLoaded,
-  getUnifiedGrowwStatus,
-} from "./groww-token-store.server.ts";
+import { fetchProprietaryGreeksChartData } from "./investiq-greeks.server.ts";
 import {
   ensureMarketDataProviderLoaded,
   getMarketDataProviderStatus,
 } from "./market-data-store.server.ts";
-import { fetchProprietaryGreeksChartData } from "./investiq-greeks.server.ts";
+import {
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+} from "./upstox-token-store.server.ts";
 
 export interface UnifiedSystemStatus {
   ok: true;
-  growwMarketDataApi: "CONNECTED" | "DISCONNECTED";
+  upstoxMarketDataApi: "CONNECTED" | "DISCONNECTED";
   marketDataProvider: "CONNECTED" | "DISCONNECTED";
   quantEngine: "RUNNING" | "STOPPED";
   greeksEngine: "VALID" | "INVALID INPUTS";
   ipoProvider: "INDEPENDENT_NSE_BSE";
-  groww: {
+  upstox: {
     connected: boolean;
     configured: boolean;
     authStatus: string;
+    authMode: string;
+    tokenKind: string;
     marketDataSubscriptionActive: boolean;
     maskedApiKey: string | null;
     maskedToken: string | null;
@@ -62,14 +64,14 @@ export async function resolveUnifiedSystemStatus(opts?: {
   probeGreeks?: boolean;
   instrument?: string;
 }): Promise<UnifiedSystemStatus> {
-  await Promise.all([ensureGrowwCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
-  const groww = getUnifiedGrowwStatus();
+  await Promise.all([ensureUpstoxCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
+  const upstox = getUnifiedUpstoxStatus();
   const marketData = getMarketDataProviderStatus();
 
-  const growwMarketDataApi: "CONNECTED" | "DISCONNECTED" =
-    groww.connected && !groww.isExpired ? "CONNECTED" : "DISCONNECTED";
+  const upstoxMarketDataApi: "CONNECTED" | "DISCONNECTED" =
+    upstox.connected && !upstox.isExpired ? "CONNECTED" : "DISCONNECTED";
   const marketDataProvider: "CONNECTED" | "DISCONNECTED" =
-    marketData.connected || growwMarketDataApi === "CONNECTED" ? "CONNECTED" : "DISCONNECTED";
+    marketData.connected || upstoxMarketDataApi === "CONNECTED" ? "CONNECTED" : "DISCONNECTED";
 
   let pythonReachable = false;
   const quantUrl =
@@ -110,7 +112,7 @@ export async function resolveUnifiedSystemStatus(opts?: {
       marketDataProvider === "CONNECTED"
         ? []
         : [
-            "Groww / Market Data Provider is DISCONNECTED; valid spot and option premiums are required for BSM IV/Greeks.",
+            "Upstox / Market Data Provider is DISCONNECTED; valid spot and option premiums are required for BSM IV/Greeks.",
           ],
   };
 
@@ -141,23 +143,25 @@ export async function resolveUnifiedSystemStatus(opts?: {
 
   return {
     ok: true,
-    growwMarketDataApi,
+    upstoxMarketDataApi,
     marketDataProvider,
     quantEngine,
     greeksEngine: greeks.status,
     ipoProvider: "INDEPENDENT_NSE_BSE",
-    groww: {
-      connected: groww.connected,
-      configured: groww.configured,
-      authStatus: groww.authStatus,
-      marketDataSubscriptionActive: groww.marketDataSubscriptionActive,
-      maskedApiKey: groww.maskedApiKey,
-      maskedToken: groww.maskedToken,
-      validatedAt: groww.validatedAt,
-      expiresAtIst: groww.validUntil,
-      statusCode: groww.statusCode,
-      lastMarketDataAt: groww.lastMarketDataAt,
-      lastError: groww.lastError,
+    upstox: {
+      connected: upstox.connected,
+      configured: upstox.configured,
+      authStatus: upstox.authStatus,
+      authMode: upstox.authMode,
+      tokenKind: upstox.tokenKind,
+      marketDataSubscriptionActive: upstox.marketDataSubscriptionActive,
+      maskedApiKey: upstox.maskedApiKey,
+      maskedToken: upstox.maskedToken,
+      validatedAt: upstox.validatedAt,
+      expiresAtIst: upstox.validUntil,
+      statusCode: upstox.statusCode,
+      lastMarketDataAt: upstox.lastMarketDataAt,
+      lastError: upstox.lastError,
     },
     marketData,
     quant: {

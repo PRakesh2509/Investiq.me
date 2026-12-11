@@ -18,7 +18,7 @@ from app.models.schemas import MarketSessionPhase
 from app.quant.backtester import BacktestConfig, run_walk_forward_backtest
 from app.quant.technical import compute_indicators_for_df
 from app.workers import QuantOrchestrator
-from providers.groww.allowlist import ALLOWED_GROWW_REST_PATHS, PROHIBITED_GROWW_PATH_KEYWORDS
+from providers.upstox.allowlist import ALLOWED_UPSTOX_REST_PATHS, PROHIBITED_UPSTOX_PATH_KEYWORDS
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
@@ -47,10 +47,11 @@ class CsvBacktestRequest(BaseModel):
     lot_size: int = Field(default=75, ge=1)
 
 
-class GrowwConnectRequest(BaseModel):
+class UpstoxConnectRequest(BaseModel):
     api_key: Optional[str] = None
     api_secret: Optional[str] = None
-    totp_secret: Optional[str] = None
+    redirect_uri: Optional[str] = None
+    analytics_token: Optional[str] = None
     access_token: Optional[str] = None
 
 
@@ -200,7 +201,7 @@ def create_app(
     app = FastAPI(
         title=cfg.app_name,
         version="3.0.0",
-        description="Institutional Indian Financial Research Engine powered by Groww Market Data API & Independent BSM Greeks.",
+        description="Institutional Indian Financial Research Engine powered by Upstox Market Data API v2/v3 & Independent BSM Greeks.",
         lifespan=lifespan,
     )
 
@@ -217,8 +218,8 @@ def create_app(
     @app.get("/api/quant/health")
     async def quant_health() -> dict[str, Any]:
         phase, pdesc = orch.session_engine.get_phase()
-        groww_status = orch.groww_auth.get_status()
-        mkt_connected = groww_status["auth_status"] == "CONNECTED" or orch.alt_adapter.has_active_provider()
+        upstox_status = orch.upstox_auth.get_status()
+        mkt_connected = upstox_status["auth_status"] == "CONNECTED" or orch.alt_adapter.has_active_provider()
         latest_snap = next(iter(orch._latest_snapshots.values()), None)
         greeks_status = (
             (latest_snap or {}).get("greeks_validation", {}).get("engine_status")
@@ -228,18 +229,18 @@ def create_app(
             "status": "ok",
             "service": cfg.app_name,
             "model_version": cfg.model_version,
-            "data_source": "groww",
-            "groww_configured": orch.groww_auth.is_configured(),
+            "data_source": "upstox",
+            "upstox_configured": orch.upstox_auth.is_configured(),
             "indicators": {
                 "market_data_provider": "CONNECTED" if mkt_connected else "DISCONNECTED",
                 "quant_engine": "RUNNING" if getattr(orch, "_running", True) else "STOPPED",
                 "greeks_engine": greeks_status,
             },
-            "groww": groww_status,
+            "upstox": upstox_status,
             "scheduler": orch.scheduler.get_status(),
             "allowlist": {
-                "permitted_rest_paths": list(ALLOWED_GROWW_REST_PATHS),
-                "prohibited_keywords": list(PROHIBITED_GROWW_PATH_KEYWORDS),
+                "permitted_rest_paths": list(ALLOWED_UPSTOX_REST_PATHS),
+                "prohibited_keywords": list(PROHIBITED_UPSTOX_PATH_KEYWORDS),
                 "personal_data_blocked": True,
             },
             "session": {"phase": phase.value, "description": pdesc},
@@ -251,33 +252,34 @@ def create_app(
             "timestamp": datetime.now(IST).isoformat(),
         }
 
-    @app.get("/api/groww/status")
-    async def get_groww_status() -> dict[str, Any]:
-        """Returns strict non-secret Groww auth & market-data subscription status."""
+    @app.get("/api/upstox/status")
+    async def get_upstox_status() -> dict[str, Any]:
+        """Returns strict non-secret Upstox auth & market-data subscription status."""
         return {
             "ok": True,
-            "groww": orch.groww_auth.get_status(),
+            "upstox": orch.upstox_auth.get_status(),
             "feed": orch.ws_feed.get_status(),
             "scheduler": orch.scheduler.get_status(),
             "data_quality": orch.validator.get_quality_summary(),
         }
 
-    @app.post("/api/groww/connect")
-    async def connect_groww_backend(req: GrowwConnectRequest) -> dict[str, Any]:
-        orch.groww_auth.update_credentials(
-            api_key=req.api_key,
-            api_secret=req.api_secret,
-            totp_secret=req.totp_secret,
-            access_token=req.access_token,
+    @app.post("/api/upstox/connect")
+    async def connect_upstox_backend(req: UpstoxConnectRequest) -> dict[str, Any]:
+        orch.upstox_auth.update_credentials(
+            api_key=req.api_key or "",
+            api_secret=req.api_secret or "",
+            redirect_uri=req.redirect_uri or "",
+            analytics_token=req.analytics_token or "",
+            access_token=req.access_token or "",
         )
-        ok, msg = await orch.groww_auth.validate_token_and_subscription(force_refresh=True)
-        return {"ok": ok, "message": msg, "groww": orch.groww_auth.get_status()}
+        ok, msg = await orch.upstox_auth.validate_token_and_subscription(force_refresh=True)
+        return {"ok": ok, "message": msg, "upstox": orch.upstox_auth.get_status()}
 
-    @app.post("/api/groww/disconnect")
-    async def disconnect_groww_backend() -> dict[str, Any]:
-        orch.groww_auth.clear_credentials()
+    @app.post("/api/upstox/disconnect")
+    async def disconnect_upstox_backend() -> dict[str, Any]:
+        orch.upstox_auth.clear_credentials()
         orch.ws_feed.stop()
-        return {"ok": True, "message": "Groww market-data credentials cleared.", "groww": orch.groww_auth.get_status()}
+        return {"ok": True, "message": "Upstox market-data credentials cleared.", "upstox": orch.upstox_auth.get_status()}
 
     @app.get("/api/quant/data-accuracy")
     async def get_data_accuracy() -> dict[str, Any]:
@@ -285,7 +287,7 @@ def create_app(
             "ok": True,
             "validator": orch.validator.get_quality_summary(),
             "feed": orch.ws_feed.get_status(),
-            "groww": orch.groww_auth.get_status(),
+            "upstox": orch.upstox_auth.get_status(),
         }
 
     @app.get("/api/stocks/intelligence")
@@ -396,7 +398,7 @@ def create_app(
 
         snap = await orch.get_latest_snapshot(req.underlying)
         if not snap.get("available"):
-            raise HTTPException(status_code=503, detail="Live market snapshot unavailable from Groww.")
+            raise HTTPException(status_code=503, detail="Live market snapshot unavailable from Upstox.")
 
         match = next(
             (c for c in (snap.get("candidates") or []) if c.get("candidate_id") == req.candidate_id),
@@ -429,10 +431,10 @@ def create_app(
             bars = req.candles
             df = pd.DataFrame(bars)
         else:
-            if not orch.groww_auth.is_configured():
+            if not orch.upstox_auth.is_configured():
                 raise HTTPException(
                     status_code=503,
-                    detail="GROWW_UNAVAILABLE: Groww credentials missing and no historical candles supplied.",
+                    detail="UPSTOX_UNAVAILABLE: Upstox credentials missing and no historical candles supplied.",
                 )
             df = await orch.historical.get_candles_df(req.instrument, timeframe="1d", days=req.days_back)
 
@@ -479,7 +481,7 @@ def create_app(
         }
 
     @app.post("/api/quant/reload-credentials")
-    async def reload_groww_credentials(reason: str = "webhook") -> dict[str, Any]:
+    async def reload_upstox_credentials(reason: str = "webhook") -> dict[str, Any]:
         return await orch.reload_credentials(reason=reason)
 
     @app.websocket("/ws/live")

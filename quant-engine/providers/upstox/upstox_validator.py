@@ -25,9 +25,9 @@ class ValidatedDataPoint:
     issues: list[str] = field(default_factory=list)
 
 
-class GrowwDataValidator:
+class UpstoxDataValidator:
     """
-    Phase 14 Data Accuracy and Reliability Engine for incoming Groww ticks,
+    Phase 14 Data Accuracy and Reliability Engine for incoming Upstox ticks,
     quotes, option chains, and historical candles.
     """
 
@@ -35,7 +35,7 @@ class GrowwDataValidator:
         self.max_live_age_seconds = max_live_age_seconds
         self.max_delayed_age_seconds = max_delayed_age_seconds
         self._last_tick_key_ts: dict[str, float] = {}
-        self._last_tick_val: dict[str, tuple[float, float]] = {}  # (price, ts_sec)
+        self._last_tick_val: dict[str, tuple[float, float]] = {}
         self._quality_logs: deque[dict[str, Any]] = deque(maxlen=500)
         self._stats = {
             "total_checked": 0,
@@ -59,7 +59,7 @@ class GrowwDataValidator:
         self._quality_logs.appendleft(
             {
                 "ts": datetime.now(IST).isoformat(),
-                "provider": "groww",
+                "provider": "upstox",
                 "severity": severity,
                 "underlying_symbol": instrument,
                 "issue_type": issue_type,
@@ -77,14 +77,6 @@ class GrowwDataValidator:
             return False
 
     @staticmethod
-    def _is_finite_nonneg(v: Any) -> bool:
-        try:
-            f = float(v)
-            return math.isfinite(f) and f >= 0.0
-        except (TypeError, ValueError):
-            return False
-
-    @staticmethod
     def parse_exchange_timestamp(raw_ts: Any) -> Optional[datetime]:
         if raw_ts is None or raw_ts == "":
             return None
@@ -93,14 +85,13 @@ class GrowwDataValidator:
                 val = float(raw_ts)
                 if val <= 0 or not math.isfinite(val):
                     return None
-                # Handle milliseconds or seconds
                 if val > 1e11:
                     val /= 1000.0
                 return datetime.fromtimestamp(val, tz=IST)
             if isinstance(raw_ts, str):
                 s = raw_ts.strip()
                 if s.isdigit():
-                    return GrowwDataValidator.parse_exchange_timestamp(int(s))
+                    return UpstoxDataValidator.parse_exchange_timestamp(int(s))
                 dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
                 return dt.replace(tzinfo=IST) if dt.tzinfo is None else dt.astimezone(IST)
             if isinstance(raw_ts, datetime):
@@ -135,12 +126,16 @@ class GrowwDataValidator:
 
     def validate_api_envelope(self, payload: Any, endpoint: str) -> tuple[bool, Optional[str]]:
         if not isinstance(payload, dict):
-            self._log_issue("CRITICAL", endpoint, "INVALID_RESPONSE", "Expected dict response from Groww")
-            return False, "Malformed non-JSON/non-object response from Groww."
-        if payload.get("status") == "FAILURE":
-            err = payload.get("error") or {}
-            msg = err.get("displayMessage") or err.get("message") or "Groww API reported failure"
-            self._log_issue("CRITICAL", endpoint, "API_FAILURE", str(msg))
+            self._log_issue("CRITICAL", endpoint, "INVALID_RESPONSE", "Expected dict response from Upstox")
+            return False, "Malformed non-JSON/non-object response from Upstox."
+        if str(payload.get("status") or "").lower() == "error":
+            errors = payload.get("errors")
+            if isinstance(errors, list) and errors:
+                first = errors[0] if isinstance(errors[0], dict) else {}
+                msg = first.get("message") or first.get("errorCode") or "Upstox API reported error"
+            else:
+                msg = str(payload.get("message") or "Upstox API reported error")
+            self._log_issue("CRITICAL", endpoint, "API_ERROR", str(msg))
             return False, str(msg)
         return True, None
 
@@ -168,7 +163,7 @@ class GrowwDataValidator:
             self._stats["rejected"] += 1
             self._log_issue("CRITICAL", instrument, "INVALID_PRICE", f"Invalid LTP={ltp}")
             return ValidatedDataPoint(
-                provider="groww",
+                provider="upstox",
                 instrument=instrument,
                 exchange=exchange,
                 segment=segment,
@@ -184,13 +179,12 @@ class GrowwDataValidator:
         price = float(ltp)
         key = f"{exchange}:{segment}:{instrument}"
 
-        # Future clock skew check (> 30s in future rejected)
         if ex_dt is not None and (ex_dt - ref_now).total_seconds() > 30.0:
             self._stats["rejected"] += 1
             issues.append("Exchange timestamp is significantly ahead of current clock")
             self._log_issue("WARNING", instrument, "FUTURE_TIMESTAMP", issues[-1], price)
             return ValidatedDataPoint(
-                provider="groww",
+                provider="upstox",
                 instrument=instrument,
                 exchange=exchange,
                 segment=segment,
@@ -203,7 +197,6 @@ class GrowwDataValidator:
                 issues=issues,
             )
 
-        # Out-of-order & duplicate tick checks
         ex_sec = ex_dt.timestamp() if ex_dt else None
         if ex_sec is not None:
             prev_ts = self._last_tick_key_ts.get(key)
@@ -214,7 +207,7 @@ class GrowwDataValidator:
                 msg = f"Out-of-order tick ({ex_sec:.3f} < {prev_ts:.3f})"
                 self._log_issue("WARNING", instrument, "OUT_OF_ORDER_TICK", msg, price)
                 return ValidatedDataPoint(
-                    provider="groww",
+                    provider="upstox",
                     instrument=instrument,
                     exchange=exchange,
                     segment=segment,
@@ -230,7 +223,7 @@ class GrowwDataValidator:
                 self._stats["duplicates"] += 1
                 issues.append("Duplicate tick price and timestamp")
                 return ValidatedDataPoint(
-                    provider="groww",
+                    provider="upstox",
                     instrument=instrument,
                     exchange=exchange,
                     segment=segment,
@@ -245,7 +238,6 @@ class GrowwDataValidator:
             self._last_tick_key_ts[key] = ex_sec
             self._last_tick_val[key] = (price, ex_sec)
 
-        # Crossed bid/ask & extreme outlier checks
         if bid is not None and ask is not None:
             try:
                 bf, af = float(bid), float(ask)
@@ -255,7 +247,7 @@ class GrowwDataValidator:
                     msg = f"Crossed/negative bid-ask ({bf} / {af})"
                     self._log_issue("CRITICAL", instrument, "CROSSED_BID_ASK", msg, price)
                     return ValidatedDataPoint(
-                        provider="groww",
+                        provider="upstox",
                         instrument=instrument,
                         exchange=exchange,
                         segment=segment,
@@ -295,7 +287,7 @@ class GrowwDataValidator:
             status = "VALID"
 
         return ValidatedDataPoint(
-            provider="groww",
+            provider="upstox",
             instrument=instrument,
             exchange=exchange,
             segment=segment,

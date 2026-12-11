@@ -1,8 +1,8 @@
 /**
  * Candle Data Service (`candleDataService`)
  *
- * Fetches REAL intraday OHLCV candles for the underlying via Groww Market Data API v1
- * (or configured alternative provider) and never fabricates bars.
+ * Fetches REAL intraday OHLCV candles for the underlying via Upstox Market Data API v2/v3
+ * (or configured external relay) and never fabricates bars.
  *
  * Workers-safe: no module-load side effects; the cache is bounded, per-key single-flight.
  */
@@ -15,7 +15,7 @@ import { TtlSingleFlightCache } from "./ttlSingleFlightCache.ts";
 export interface CandleResult {
   instrument: string;
   bars: WorkstationBar[];
-  source: "GROWW_5M" | "UPSTOX_5M" | "CUSTOM_5M" | "UNAVAILABLE";
+  source: "UPSTOX_5M" | "CUSTOM_5M" | "UNAVAILABLE";
   /** Epoch ms of the last candle's open time (null when unavailable). */
   lastBarAtMs: number | null;
   fetchedAtMs: number;
@@ -83,8 +83,8 @@ export class CandleDataService {
       const barRes = await getInstrumentBars({
         symbol: instrument,
         range: "5d",
+        minutes: 5,
         isGlobal: Boolean(cfg?.isGlobal),
-        groww: { symbol: instrument, range: "5d", minutes: 5 },
       });
       const candles = barRes?.bars;
       if (!candles || candles.length < MIN_BARS) {
@@ -103,11 +103,7 @@ export class CandleDataService {
         volume: c.volume,
       }));
       const source: CandleResult["source"] =
-        barRes.source === "upstox"
-          ? "UPSTOX_5M"
-          : barRes.source === "custom_rest"
-            ? "CUSTOM_5M"
-            : "GROWW_5M";
+        barRes.source === "custom_rest" ? "CUSTOM_5M" : "UPSTOX_5M";
 
       return {
         instrument,

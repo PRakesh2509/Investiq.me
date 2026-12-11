@@ -1,5 +1,5 @@
 import { createServerFn } from "../server-fn.server.ts";
-import { fetchGrowwQuote } from "../groww-quotes.server.ts";
+import { fetchUpstoxQuote } from "../upstox.server.ts";
 
 export type ListedIpo = {
   symbol: string;
@@ -69,7 +69,7 @@ async function liveIpoPrice(
   symbol: string,
 ): Promise<{ price: number | null; dayChangePct: number | null }> {
   try {
-    const q = await fetchGrowwQuote(symbol);
+    const q = await fetchUpstoxQuote(symbol);
     if (!q || q.price <= 0) return { price: null, dayChangePct: null };
     return { price: q.price, dayChangePct: q.changePct };
   } catch {

@@ -73,7 +73,7 @@ export const getLiveIpos = createServerFn({ method: "GET" }).handler(
     ipos: IPO[];
     error?: string;
     source?: "nse" | "curated";
-    groww_ipo_endpoint_supported: boolean;
+    provider_ipo_endpoint_supported: boolean;
   }> => {
     const baseIpos: IPO[] = VERIFIED_IPOS.map((m) => ({ ...m, status: resolveIpoStatus(m) }));
 
@@ -89,7 +89,7 @@ export const getLiveIpos = createServerFn({ method: "GET" }).handler(
       const upArr = Array.isArray(upcoming) ? upcoming : [];
 
       if (curArr.length === 0 && upArr.length === 0) {
-        return { ok: true, ipos: baseIpos, source: "curated", groww_ipo_endpoint_supported: false };
+        return { ok: true, ipos: baseIpos, source: "curated", provider_ipo_endpoint_supported: false };
       }
 
       // Merge live subscription ticks from NSE onto base verified IPOs
@@ -130,7 +130,7 @@ export const getLiveIpos = createServerFn({ method: "GET" }).handler(
           closeDate: close,
           status: resolvedStatus,
           subscription: sub,
-          groww_ipo_endpoint_supported: false,
+          provider_ipo_endpoint_supported: false,
           source_url: "https://www.nseindia.com/market-data/all-upcoming-issues-ipo",
           retrieved_at: retrievedAt,
           official_data: {
@@ -151,9 +151,9 @@ export const getLiveIpos = createServerFn({ method: "GET" }).handler(
         };
       });
 
-      return { ok: true, ipos: merged, source: "nse", groww_ipo_endpoint_supported: false };
+      return { ok: true, ipos: merged, source: "nse", provider_ipo_endpoint_supported: false };
     } catch {
-      return { ok: true, ipos: baseIpos, source: "curated", groww_ipo_endpoint_supported: false };
+      return { ok: true, ipos: baseIpos, source: "curated", provider_ipo_endpoint_supported: false };
     }
   },
 );

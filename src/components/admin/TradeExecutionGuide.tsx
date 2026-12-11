@@ -84,7 +84,7 @@ export function TradeExecutionGuide({
       <div className="mt-5 rounded-xl border border-border/80 bg-background/70 p-4 text-xs font-mono space-y-2">
         <div className="text-[11px] font-sans font-medium uppercase tracking-wider text-muted-foreground flex items-center justify-between">
           <span>JavaScript fetch example (Copy to your paper trading webpage):</span>
-          <span className="text-purple-400">CORS Allowed (*)</span>
+          <span className="text-purple-400">CORS Allowlisted</span>
         </div>
         <pre className="overflow-x-auto text-muted-foreground leading-relaxed p-2 bg-background/90 rounded-lg select-all">
           {ORDER_EXAMPLE}

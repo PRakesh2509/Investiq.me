@@ -418,7 +418,7 @@ export default function IPOTracker() {
         </p>
         <p>
           • <strong>Data Sources:</strong> Prospectus filings (DRHP/RHP) with SEBI, official NSE/BSE
-          exchange subscription feeds, and audited 3-year financials. Note: Groww Trade API provides no
+          exchange subscription feeds, and audited 3-year financials. Note: Upstox API provides no
           IPO endpoints — all IPO data is sourced independently from exchange monitors with zero
           fabricated subscription or financial figures.
         </p>

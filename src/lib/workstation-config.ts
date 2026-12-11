@@ -57,7 +57,7 @@ export type BrokerAuthStatusCode =
   | "SUBSCRIPTION_INACTIVE"
   | "UNVALIDATED";
 
-export interface GrowwTokenHealth {
+export interface UpstoxTokenHealth {
   configured: boolean;
   validUntil: string | null;
   lastRefreshed: string | null;
@@ -141,8 +141,8 @@ export interface TerminalWorkstationData {
   freshnessStatus: FreshnessStatus;
   asOf: number;
   dataQualityNotes?: string[];
-  tokenStatus?: GrowwTokenHealth;
-  growwStatus?: GrowwTokenHealth;
+  tokenStatus?: UpstoxTokenHealth;
+  upstoxStatus?: UpstoxTokenHealth;
 }
 
 export interface WorkstationBar {

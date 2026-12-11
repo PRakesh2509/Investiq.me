@@ -30,17 +30,17 @@ from app.quant.technical import analyze_multi_timeframe_technicals
 from app.quant.volatility import analyze_volatility
 from app.storage.database import QuantDatabase
 from app.storage.redis_cache import QuantRedisCache
-from providers.groww import (
-    GrowwAuthManager,
-    GrowwDataValidator,
-    GrowwHistoricalService,
-    GrowwInstrumentsService,
-    GrowwLiveFeedClient,
-    GrowwMarketScheduler,
-    GrowwOptionChainService,
-    GrowwQuotesService,
+from providers.upstox import (
+    UpstoxAuthManager,
+    UpstoxDataValidator,
+    UpstoxHistoricalService,
+    UpstoxInstrumentsService,
+    UpstoxLiveFeedClient,
+    UpstoxMarketScheduler,
+    UpstoxOptionChainService,
+    UpstoxQuotesService,
 )
-from providers.groww.groww_instruments import _stable_id
+from providers.upstox.upstox_instruments import _stable_id
 from providers.ipo_provider import IndependentIpoDataProvider
 from providers.stock_intelligence import StockIntelligenceService
 
@@ -53,7 +53,7 @@ PRIMARY_INDICES = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
 class QuantOrchestrator:
     """
     Central Asia/Kolkata Quantitative Derivatives & Market Intelligence Orchestrator.
-    Operates strictly over authorized Groww Market Data APIs (never accessing personal
+    Operates strictly over authorized Upstox Market Data APIs (never accessing personal
     portfolio, holdings, profile, funds, or order endpoints) and runs InvestIQ's
     independent BSM-Dividend / IV solver, GEX, Volatility, Technicals, Multi-Factor
     Scoring, and Risk Gates autonomously.
@@ -67,28 +67,29 @@ class QuantOrchestrator:
     ) -> None:
         self.settings = settings or get_settings()
         self.session_engine = MarketSessionEngine()
-        self.validator = GrowwDataValidator(
+        self.validator = UpstoxDataValidator(
             max_live_age_seconds=90.0,
             max_delayed_age_seconds=1200.0,
         )
-        self.groww_auth = GrowwAuthManager(
-            api_key=self.settings.groww_api_key,
-            api_secret=self.settings.groww_api_secret,
-            totp_secret=self.settings.groww_totp_secret,
-            access_token=self.settings.groww_access_token,
+        self.upstox_auth = UpstoxAuthManager(
+            api_key=self.settings.upstox_api_key,
+            api_secret=self.settings.upstox_api_secret,
+            redirect_uri=self.settings.upstox_redirect_uri,
+            analytics_token=self.settings.upstox_analytics_token,
+            access_token=self.settings.upstox_access_token,
         )
-        self.instruments = GrowwInstrumentsService(self.groww_auth)
-        self.quotes = GrowwQuotesService(self.groww_auth, self.instruments, self.validator)
-        self.option_chain = GrowwOptionChainService(self.groww_auth, self.instruments, self.validator)
-        self.historical = GrowwHistoricalService(self.groww_auth, self.instruments, self.validator)
-        self.ws_feed = GrowwLiveFeedClient(
-            self.groww_auth,
+        self.instruments = UpstoxInstrumentsService(self.upstox_auth)
+        self.quotes = UpstoxQuotesService(self.upstox_auth, self.instruments, self.validator)
+        self.option_chain = UpstoxOptionChainService(self.upstox_auth, self.instruments, self.validator)
+        self.historical = UpstoxHistoricalService(self.upstox_auth, self.instruments, self.validator)
+        self.ws_feed = UpstoxLiveFeedClient(
+            self.upstox_auth,
             self.instruments,
             self.validator,
             stale_threshold_sec=self.settings.stale_tick_threshold_sec,
         )
         self.ws_feed.set_tick_callback(self._on_ws_tick)
-        self.scheduler = GrowwMarketScheduler(self.groww_auth, self.instruments, self.session_engine)
+        self.scheduler = UpstoxMarketScheduler(self.upstox_auth, self.instruments, self.session_engine)
 
         self.alt_adapter = AlternativeMarketDataAdapter(self.settings)
         self.stock_intel = StockIntelligenceService(self.quotes, self.historical, self.instruments)
@@ -114,30 +115,31 @@ class QuantOrchestrator:
     def _apply_store_config(self) -> None:
         shared = read_shared_market_data_store(self.settings)
         self._last_store_generation = int(shared.get("generation") or 0)
-        provider = str(shared.get("provider") or "groww").lower()
+        provider = str(shared.get("provider") or "upstox").lower()
         if shared.get("disconnected") or provider == "none":
-            self.groww_auth.clear_credentials()
-        elif provider == "groww":
-            self.groww_auth.update_credentials(
+            self.upstox_auth.clear_credentials()
+        elif provider == "upstox":
+            self.upstox_auth.update_credentials(
                 api_key=shared.get("api_key", ""),
                 api_secret=shared.get("api_secret", ""),
-                totp_secret=shared.get("totp_secret", ""),
+                redirect_uri=shared.get("redirect_uri", ""),
+                analytics_token=shared.get("analytics_token", ""),
                 access_token=shared.get("access_token", ""),
             )
 
     def _on_ws_tick(self, tick: MarketTick) -> None:
-        # In-memory reactive cache update happens inside GrowwLiveFeedClient; trigger downstream hooks if needed.
+        # In-memory reactive cache update happens inside UpstoxLiveFeedClient; trigger downstream hooks if needed.
         _ = tick
 
     async def reload_credentials(self, reason: str = "webhook") -> dict[str, Any]:
         self._apply_store_config()
-        ok, msg = await self.groww_auth.validate_token_and_subscription(force_refresh=True)
-        logger.info("Reloaded Groww credentials (reason=%s, ok=%s, msg=%s)", reason, ok, msg)
+        ok, msg = await self.upstox_auth.validate_token_and_subscription(force_refresh=True)
+        logger.info("Reloaded Upstox credentials (reason=%s, ok=%s, msg=%s)", reason, ok, msg)
         return {
             "ok": ok,
             "reason": reason,
             "message": msg,
-            "groww": self.groww_auth.get_status(),
+            "upstox": self.upstox_auth.get_status(),
         }
 
     async def start(self, enable_background_loops: bool = True) -> None:
@@ -146,17 +148,17 @@ class QuantOrchestrator:
         await self.cache.connect()
         await self.db.connect()
         if enable_background_loops:
-            self._tasks.append(asyncio.create_task(self._scheduler_loop(), name="groww-scheduler-loop"))
+            self._tasks.append(asyncio.create_task(self._scheduler_loop(), name="upstox-scheduler-loop"))
             self._tasks.append(
                 asyncio.create_task(
                     self.ws_feed.start_stream(
                         index_symbols=list(PRIMARY_INDICES),
                         equity_symbols=["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN"],
                     ),
-                    name="groww-live-feed",
+                    name="upstox-live-feed",
                 )
             )
-            self._tasks.append(asyncio.create_task(self._option_chain_poll_loop(), name="groww-oc-poll"))
+            self._tasks.append(asyncio.create_task(self._option_chain_poll_loop(), name="upstox-oc-poll"))
 
     async def stop(self) -> None:
         self._running = False
@@ -199,13 +201,13 @@ class QuantOrchestrator:
         while self._running:
             try:
                 if self.session_engine.is_live_processing_active() and (
-                    self.groww_auth.is_configured() or self.alt_adapter.has_active_provider()
+                    self.upstox_auth.is_configured() or self.alt_adapter.has_active_provider()
                 ):
                     for und in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
                         if not self._running:
                             break
                         await self.refresh_underlying(und)
-                        await asyncio.sleep(self.settings.groww_option_chain_min_interval_sec)
+                        await asyncio.sleep(self.settings.upstox_option_chain_min_interval_sec)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -222,25 +224,25 @@ class QuantOrchestrator:
         phase, phase_desc = self.session_engine.get_phase()
         market_open = phase in (MarketSessionPhase.REGULAR_SESSION, MarketSessionPhase.SPECIAL_SESSION)
 
-        use_alt = not self.groww_auth.is_configured() and self.alt_adapter.has_active_provider()
-        if not self.groww_auth.is_configured() and not use_alt:
+        use_alt = not self.upstox_auth.is_configured() and self.alt_adapter.has_active_provider()
+        if not self.upstox_auth.is_configured() and not use_alt:
             return self._unavailable_response(
                 clean,
                 phase,
                 phase_desc,
-                "GROWW_CREDENTIALS_MISSING",
-                "Groww Market Data API credentials not configured on backend.",
+                "UPSTOX_CREDENTIALS_MISSING",
+                "Upstox Market Data API credentials not configured on backend.",
             )
 
-        if self.groww_auth.is_configured() and not self.groww_auth.get_access_token_value():
-            ok, msg = await self.groww_auth.validate_token_and_subscription()
+        if self.upstox_auth.is_configured() and not self.upstox_auth.get_access_token_value():
+            ok, msg = await self.upstox_auth.validate_token_and_subscription()
             if not ok and not use_alt:
-                return self._unavailable_response(clean, phase, phase_desc, "GROWW_AUTH_REQUIRED", msg)
+                return self._unavailable_response(clean, phase, phase_desc, "UPSTOX_OAUTH_REQUIRED", msg)
 
         try:
             expiries: list[str] = []
             chain_data: Optional[dict[str, Any]] = None
-            provider_label = "Groww Market Data API"
+            provider_label = "Upstox Market Data API"
 
             if use_alt:
                 provider_label = self.alt_adapter.provider_name()
@@ -253,13 +255,13 @@ class QuantOrchestrator:
                 expiries = await self.option_chain.get_expiries(clean)
                 chosen_exp = expiry_date.isoformat() if expiry_date else (expiries[0] if expiries else "")
                 if not chosen_exp:
-                    status = self.groww_auth.get_status()
+                    status = self.upstox_auth.get_status()
                     return self._unavailable_response(
                         clean,
                         phase,
                         phase_desc,
-                        "GROWW_EXPIRIES_UNAVAILABLE",
-                        status.get("last_error") or f"No active expiries returned by Groww for {clean}.",
+                        "UPSTOX_EXPIRIES_UNAVAILABLE",
+                        status.get("last_error") or f"No active expiries returned by Upstox for {clean}.",
                     )
                 chain_data = await self.option_chain.get_option_chain(clean, chosen_exp, market_open=market_open)
 
@@ -268,7 +270,7 @@ class QuantOrchestrator:
                     clean,
                     phase,
                     phase_desc,
-                    "GROWW_OPTION_CHAIN_UNAVAILABLE",
+                    "UPSTOX_OPTION_CHAIN_UNAVAILABLE",
                     f"Option chain unavailable for {clean} ({chosen_exp}).",
                 )
 
@@ -308,25 +310,25 @@ class QuantOrchestrator:
             vix_tick = self.ws_feed.get_latest_tick("INDIAVIX")
             india_vix = vix_tick.ltp if vix_tick and vix_tick.ltp > 0 else None
 
-            # Optional futures quote via Groww allowlisted FNO quotes
+            # Optional futures quote via Upstox allowlisted F&O quotes
             futures_tick = None
             next_month_oi = None
             if not use_alt and self.instruments.is_loaded:
                 futs = self.instruments.get_futures_contracts_for_underlying(clean)
                 if futs:
-                    fq = await self.quotes.get_quote(futs[0].trading_symbol, exchange=futs[0].exchange, segment="FNO", market_open=market_open)
+                    fq = await self.quotes.get_quote(futs[0].instrument_key, exchange=futs[0].exchange, segment="FNO", market_open=market_open)
                     if fq and fq.get("ltp"):
                         futures_tick = MarketTick(
-                            security_id=_stable_id(futs[0].groww_symbol),
+                            security_id=_stable_id(futs[0].instrument_key),
                             symbol=futs[0].trading_symbol,
-                            exchange_segment=f"{futs[0].exchange}_FNO",
+                            exchange_segment=f"{futs[0].exchange}_FO",
                             ltp=float(fq["ltp"]),
                             prev_close=fq.get("prev_close"),
                             volume=int(fq.get("volume") or 0),
                             oi=fq.get("oi"),
                             prev_oi=fq.get("prev_oi"),
                             received_at=datetime.now(IST),
-                            data_source="groww",
+                            data_source="upstox",
                         )
 
             return await self.compute_and_store_pipeline(
@@ -349,8 +351,8 @@ class QuantOrchestrator:
                 provider_label=provider_label,
             )
         except Exception as exc:
-            logger.exception("Groww pipeline failed for %s", clean)
-            await self.db.log_data_quality("groww_refresh", clean, "UNAVAILABLE", None, [], str(exc))
+            logger.exception("Upstox pipeline failed for %s", clean)
+            await self.db.log_data_quality("upstox_refresh", clean, "UNAVAILABLE", None, [], str(exc))
             return self._unavailable_response(clean, phase, phase_desc, "MARKET_DATA_FETCH_FAILED", str(exc))
 
     async def compute_and_store_pipeline(
@@ -373,7 +375,7 @@ class QuantOrchestrator:
         session_desc: Optional[str] = None,
         verified_events: Optional[list[dict[str, Any]]] = None,
         india_vix: Optional[float] = None,
-        provider_label: str = "Groww",
+        provider_label: str = "Upstox",
     ) -> dict[str, Any]:
         ts = now_ts or datetime.now(IST)
         phase, pdesc = (session_phase, session_desc) if session_phase else self.session_engine.get_phase(ts)
@@ -488,7 +490,7 @@ class QuantOrchestrator:
             "greeks_and_gamma": f"Net GEX Proxy={gex.get('net_gex_proxy')}, Flip={gex.get('estimated_gamma_flip')}",
             "iv_and_volatility": f"ATM IV={vol.get('atm_iv')}%, Regime={vol.get('iv_regime')}",
             "technical_analysis": f"Composite TA={tech.get('composite_technical_score')} across {len(tech.get('timeframes') or {})} TFs",
-            "futures_and_volume": f"Basis={fut.get('basis')} ({fut.get('buildup_type')})" if fut.get("available") else "Groww futures quote pending",
+            "futures_and_volume": f"Basis={fut.get('basis')} ({fut.get('buildup_type')})" if fut.get("available") else "Upstox futures quote pending",
             "market_breadth_institutional": "Requires observed A/D & FII/DII feed",
             "news_and_macro": f"{len(flow['observed']['verified_events'])} verified <24h events",
             "liquidity_and_execution": f"{len(liq_spreads)} contracts with live bid/ask depth",
@@ -628,11 +630,11 @@ class QuantOrchestrator:
             ts,
             now=ts,
             market_open=(phase in (MarketSessionPhase.REGULAR_SESSION, MarketSessionPhase.SPECIAL_SESSION)),
-            feed_disconnected=(self.groww_auth.is_configured() and not self.ws_feed.is_connected and phase == MarketSessionPhase.REGULAR_SESSION),
+            feed_disconnected=(self.upstox_auth.is_configured() and not self.ws_feed.is_connected and phase == MarketSessionPhase.REGULAR_SESSION),
         )
         health_snap = {
             **self.ws_feed.get_status(),
-            "groww_auth": self.groww_auth.get_status(),
+            "upstox_auth": self.upstox_auth.get_status(),
             "redis_connected": self.cache.is_redis_connected,
             "db_connected": self.db.is_connected,
         }
@@ -768,7 +770,7 @@ class QuantOrchestrator:
             "session": {"phase": phase.value, "description": phase_desc},
             "health": {
                 **self.ws_feed.get_status(),
-                "groww_auth": self.groww_auth.get_status(),
+                "upstox_auth": self.upstox_auth.get_status(),
                 "redis_connected": self.cache.is_redis_connected,
                 "db_connected": self.db.is_connected,
             },

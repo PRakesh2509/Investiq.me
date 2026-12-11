@@ -141,7 +141,7 @@ class QuantDatabase:
             INSERT INTO public.market_snapshots (
               ts, security_id, underlying_symbol, spot_ltp, futures_ltp,
               prev_close, volume, change_pct, feed_frequency_ms, data_source, freshness_status
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'groww_feed',$10)
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'upstox_feed',$10)
         """
         async with self._pool.acquire() as conn:
             await conn.execute(

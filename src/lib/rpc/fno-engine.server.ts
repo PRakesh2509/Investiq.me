@@ -23,8 +23,8 @@ async function fetchDaily(symbol: string): Promise<{
   const barRes = await getInstrumentBars({
     symbol,
     range: "3mo",
+    minutes: 1440,
     isGlobal: false,
-    groww: { symbol, range: "3mo", minutes: 1440 },
   });
   if (!barRes || barRes.freshnessStatus === "STALE" || barRes.bars.length < 2) {
     return null;

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertCircle,
+  BellRing,
   Check,
   Clock,
+  ExternalLink,
   KeyRound,
   Lock,
   RefreshCw,
@@ -11,15 +13,16 @@ import {
   Trash2,
 } from "lucide-react";
 
-interface GrowwStatusPayload {
+interface UpstoxStatusPayload {
   ok?: boolean;
-  provider: "groww";
+  provider: "upstox";
   configured: boolean;
   connected: boolean;
   isExpired: boolean;
   authMode: string;
   authStatus: string;
   statusCode: string;
+  tokenKind: "ANALYTICS_1Y" | "DAILY_OAUTH" | "UNKNOWN";
   marketDataSubscriptionStatus: string;
   tokenPresent: boolean;
   maskedApiKey: string | null;
@@ -35,19 +38,26 @@ interface GrowwStatusPayload {
   error?: string;
 }
 
-export function GrowwConnectionPanel() {
-  const [status, setStatus] = useState<GrowwStatusPayload | null>(null);
+export function UpstoxConnectionPanel() {
+  const [status, setStatus] = useState<UpstoxStatusPayload | null>(null);
+  const [accessToken, setAccessToken] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/admin/groww", {
+      let res = await fetch("/api/admin/upstox", {
+        credentials: "same-origin",
         headers: { Accept: "application/json", "Cache-Control": "no-store" },
       });
+      if (res.status === 401) {
+        res = await fetch("/api/upstox/status", {
+          headers: { Accept: "application/json", "Cache-Control": "no-store" },
+        });
+      }
       if (!res.ok) return;
-      const data = (await res.json()) as GrowwStatusPayload;
+      const data = (await res.json()) as UpstoxStatusPayload;
       setStatus(data);
     } catch {
       /* ignore network errors */
@@ -56,54 +66,122 @@ export function GrowwConnectionPanel() {
 
   useEffect(() => {
     void loadStatus();
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const uOk = sp.get("upstox");
+      const uErr = sp.get("upstox_error");
+      if (uOk === "connected") {
+        toast.success("Upstox Market Data API connected via OAuth.");
+      } else if (uErr) {
+        toast.error(uErr);
+      }
+      if (uOk || uErr) {
+        sp.delete("upstox");
+        sp.delete("upstox_error");
+        const cleanQuery = sp.toString();
+        const nextUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", nextUrl);
+      }
+    }
   }, [loadStatus]);
 
-  const handleConnect = async (action: "save" | "test") => {
-    if ((!apiKey.trim() || !apiSecret.trim()) && !status?.configured) {
-      toast.error("Enter both Groww API Key and Groww API Secret.");
+  const handleConnect = async (action: "save" | "test" | "request_approval") => {
+    if (
+      action !== "request_approval" &&
+      !accessToken.trim() &&
+      !(apiKey.trim() && apiSecret.trim()) &&
+      !status?.configured
+    ) {
+      toast.error("Paste an Upstox Analytics/Access Token, or enter your API Key and API Secret.");
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/groww", {
+      const res = await fetch("/api/admin/upstox", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
+          accessToken: accessToken.trim() || undefined,
           apiKey: apiKey.trim() || undefined,
           apiSecret: apiSecret.trim() || undefined,
         }),
       });
-      const data = (await res.json()) as GrowwStatusPayload;
-      setStatus(data);
-      if (!res.ok || !data.ok) {
-        toast.error(data.error || data.message || "Groww authentication failed.");
+      const data = (await res.json()) as UpstoxStatusPayload;
+      if (res.status === 401 || res.status === 403) {
+        toast.error(data.error || "Admin session expired or blocked — refresh and sign in again.");
         return;
       }
-      toast.success(data.message || "Groww Market Data API authenticated.");
-      // Never retain secrets in browser state after server persistence
+      setStatus(data);
+      if (!res.ok || !data.ok) {
+        toast.error(data.error || data.message || "Upstox verification failed.");
+        return;
+      }
+      toast.success(data.message || "Upstox Market Data API authenticated.");
+      setAccessToken("");
       setApiKey("");
       setApiSecret("");
-      window.dispatchEvent(new CustomEvent("investiq-groww-updated"));
+      window.dispatchEvent(new CustomEvent("investiq-upstox-updated"));
       window.dispatchEvent(new CustomEvent("investiq-market-data-updated"));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Network error authenticating Groww");
+      toast.error(e instanceof Error ? e.message : "Network error connecting Upstox");
     } finally {
       setBusy(false);
     }
   };
 
+  const handleOAuthLogin = async () => {
+    if (apiKey.trim() && apiSecret.trim()) {
+      setBusy(true);
+      try {
+        const res = await fetch("/api/admin/upstox", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save",
+            apiKey: apiKey.trim(),
+            apiSecret: apiSecret.trim(),
+          }),
+        });
+        const data = (await res.json()) as UpstoxStatusPayload;
+        if (!res.ok || !data.ok) {
+          toast.error(data.error || data.message || "Could not save Upstox API Key before OAuth.");
+          return;
+        }
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Network error preparing Upstox OAuth");
+        return;
+      } finally {
+        setBusy(false);
+      }
+    } else if (!status?.maskedApiKey) {
+      toast.error("Enter and save your Upstox API Key & API Secret first to start OAuth login.");
+      return;
+    }
+    window.location.href = "/api/upstox/login";
+  };
+
   const handleDisconnect = async () => {
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/groww", { method: "DELETE" });
-      const data = (await res.json()) as GrowwStatusPayload;
+      const res = await fetch("/api/admin/upstox", {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      const data = (await res.json()) as UpstoxStatusPayload;
+      if (!res.ok) {
+        toast.error(data.error || "Could not disconnect Upstox.");
+        return;
+      }
       setStatus(data);
+      setAccessToken("");
       setApiKey("");
       setApiSecret("");
-      window.dispatchEvent(new CustomEvent("investiq-groww-updated"));
+      window.dispatchEvent(new CustomEvent("investiq-upstox-updated"));
       window.dispatchEvent(new CustomEvent("investiq-market-data-updated"));
-      toast.success(data.message || "Groww Market Data credentials disconnected.");
+      toast.success(data.message || "Upstox Market Data credentials disconnected.");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Disconnect failed");
     } finally {
@@ -114,19 +192,30 @@ export function GrowwConnectionPanel() {
   const formatStamp = (iso: string | null | undefined) => {
     if (!iso) return "—";
     try {
-      return new Date(iso).toLocaleString("en-IN", {
-        timeZone: "Asia/Kolkata",
-        dateStyle: "short",
-        timeStyle: "short",
-      }) + " IST";
+      return (
+        new Date(iso).toLocaleString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          dateStyle: "short",
+          timeStyle: "short",
+        }) + " IST"
+      );
     } catch {
       return iso;
     }
   };
 
   const isConnected = Boolean(status?.connected && !status?.isExpired);
-  const needsApprovalOrSub =
-    status?.authStatus === "APPROVAL_REQUIRED" || status?.authStatus === "SUBSCRIPTION_REQUIRED";
+  const needsAction = status?.authStatus === "OAUTH_REQUIRED";
+  const tokenModeLabel =
+    status?.tokenKind === "ANALYTICS_1Y"
+      ? "ANALYTICS 1Y (READ-ONLY)"
+      : status?.tokenPresent
+        ? "DAILY TOKEN (03:30 IST)"
+        : status?.configured
+          ? "OAUTH KEY/SECRET LINKED"
+          : "NOT CONFIGURED";
+  const originHint =
+    typeof window !== "undefined" ? window.location.origin : "https://www.investiqq.me";
 
   return (
     <div className="rounded-2xl border border-border bg-surface/60 p-6 backdrop-blur space-y-5">
@@ -138,13 +227,13 @@ export function GrowwConnectionPanel() {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h4 className="font-display text-base font-semibold">
-                Groww Market Data API Connection (Primary Provider)
+                Upstox Market Data API Connection (Permanent Primary Provider)
               </h4>
               <span
                 className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
                   isConnected
                     ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
-                    : needsApprovalOrSub
+                    : needsAction
                       ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
                       : "border-rose-500/40 bg-rose-500/10 text-rose-300"
                 }`}
@@ -157,11 +246,11 @@ export function GrowwConnectionPanel() {
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground max-w-3xl">
-              Authenticate strictly on the backend using your <strong>Groww API Key</strong> and{" "}
-              <strong>API Secret</strong> for authorized NSE/BSE quotes, historical candles, and
-              option chains (tokens expire daily at <strong>06:00 AM IST</strong> — ensure API
-              access &amp; daily approval are enabled in Groww Cloud). Personal holdings, orders,
-              funds, profile, and balances are blocked by backend allowlist.
+              Authenticate strictly on the backend using a{" "}
+              <strong>1-Year Read-Only Upstox Analytics Token</strong> (recommended, zero daily
+              logins) or your <strong>Upstox API Key + API Secret</strong> (OAuth / Mobile
+              approval). Personal profile, holdings, funds, positions, and orders are blocked by
+              backend allowlist.
             </p>
           </div>
         </div>
@@ -179,7 +268,11 @@ export function GrowwConnectionPanel() {
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
         <div className="rounded-xl border border-border/60 bg-background/50 p-3">
           <div className="text-[10px] uppercase text-muted-foreground">Auth Status</div>
-          <div className={`mt-1 font-mono font-semibold ${isConnected ? "text-emerald-400" : "text-amber-300"}`}>
+          <div
+            className={`mt-1 font-mono font-semibold ${
+              isConnected ? "text-emerald-400" : "text-amber-300"
+            }`}
+          >
             {status?.authStatus ?? "DISCONNECTED"}
           </div>
           {status?.maskedApiKey && (
@@ -189,10 +282,8 @@ export function GrowwConnectionPanel() {
           )}
         </div>
         <div className="rounded-xl border border-border/60 bg-background/50 p-3">
-          <div className="text-[10px] uppercase text-muted-foreground">Market Data Sub</div>
-          <div className="mt-1 font-mono font-semibold">
-            {status?.marketDataSubscriptionStatus ?? "UNKNOWN"}
-          </div>
+          <div className="text-[10px] uppercase text-muted-foreground">Token Mode</div>
+          <div className="mt-1 font-mono font-semibold text-[11px]">{tokenModeLabel}</div>
           {status?.maskedToken && (
             <div className="mt-0.5 text-[10px] text-muted-foreground font-mono">
               Tok: {status.maskedToken}
@@ -213,7 +304,7 @@ export function GrowwConnectionPanel() {
         </div>
         <div className="rounded-xl border border-border/60 bg-background/50 p-3">
           <div className="text-[10px] uppercase text-muted-foreground flex items-center gap-1">
-            <Clock className="h-3 w-3" /> Token Expiry (06:00 IST)
+            <Clock className="h-3 w-3" /> Token Expiry
           </div>
           <div className={`mt-1 font-mono text-[11px] ${status?.isExpired ? "text-rose-400" : ""}`}>
             {formatStamp(status?.tokenExpiry)}
@@ -226,47 +317,56 @@ export function GrowwConnectionPanel() {
           <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div>{status.lastError}</div>
-            {status.authStatus === "SUBSCRIPTION_REQUIRED" && (
-              <div className="text-[11px] text-amber-200/90">
-                Your Groww API Key &amp; Secret authenticated cleanly, but Groww&apos;s server rejected
-                Market Data endpoints (`HTTP 403`) because this key does not yet have Market Data API
-                permissions active. Enable Trading/Market Data access under{" "}
-                <strong>Groww Web -&gt; Profile -&gt; Settings -&gt; Trading APIs</strong>, or
-                select an alternative feed in <strong>Alternative Authorized Market Data Provider</strong>{" "}
-                below.
-              </div>
-            )}
+            <div className="text-[11px] text-muted-foreground">
+              OAuth Redirect URL: <code className="text-foreground">{originHint}/api/upstox/callback</code>{" "}
+              · Notifier URL: <code className="text-foreground">{originHint}/api/upstox/notifier</code>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Credential entry — strictly API Key + API Secret, submitted over HTTPS to backend */}
-      <div className="grid gap-3 md:grid-cols-2 text-xs">
-        <div>
+      {/* Credential entry — strictly backend-only */}
+      <div className="grid gap-3 md:grid-cols-3 text-xs">
+        <div className="md:col-span-1">
           <label className="block font-medium text-muted-foreground mb-1">
-            Groww API Key {status?.maskedApiKey ? `(${status.maskedApiKey})` : ""}
+            Upstox Analytics / Access Token{" "}
+            {status?.maskedToken ? `(${status.maskedToken})` : ""}
           </label>
           <input
             type="password"
-            name="groww-api-key"
+            name="upstox-access-token"
             autoComplete="new-password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="Paste Groww API Key"
+            value={accessToken}
+            onChange={(e) => setAccessToken(e.target.value)}
+            placeholder="Paste 1-Year Analytics or Daily Token"
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
         </div>
         <div>
           <label className="block font-medium text-muted-foreground mb-1">
-            Groww API Secret
+            Upstox API Key / Client ID {status?.maskedApiKey ? `(${status.maskedApiKey})` : ""}
           </label>
           <input
             type="password"
-            name="groww-api-secret"
+            name="upstox-api-key"
+            autoComplete="new-password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="Optional for OAuth / Token Request"
+            className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="block font-medium text-muted-foreground mb-1">
+            Upstox API Secret / Client Secret
+          </label>
+          <input
+            type="password"
+            name="upstox-api-secret"
             autoComplete="new-password"
             value={apiSecret}
             onChange={(e) => setApiSecret(e.target.value)}
-            placeholder="Paste Groww API Secret"
+            placeholder="Optional for OAuth / Token Request"
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
         </div>
@@ -281,7 +381,7 @@ export function GrowwConnectionPanel() {
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
           >
             <ShieldCheck className="h-3.5 w-3.5" />
-            {busy ? "Authenticating..." : "Verify & Connect Groww"}
+            {busy ? "Verifying..." : "Verify & Connect Upstox"}
           </button>
           <button
             type="button"
@@ -292,6 +392,30 @@ export function GrowwConnectionPanel() {
             <Check className="h-3.5 w-3.5" />
             Test Connection
           </button>
+          {(status?.maskedApiKey || (apiKey.trim() && apiSecret.trim())) && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleOAuthLogin()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Login with Upstox OAuth
+              </button>
+              {status?.maskedApiKey && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleConnect("request_approval")}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                >
+                  <BellRing className="h-3.5 w-3.5" />
+                  Request App Approval
+                </button>
+              )}
+            </>
+          )}
           {status?.configured && (
             <button
               type="button"
@@ -304,9 +428,16 @@ export function GrowwConnectionPanel() {
             </button>
           )}
         </div>
-        <span className="text-[11px] text-muted-foreground">
-          Zero credentials stored in browser localStorage or React persistence.
+      </div>
+
+      <div className="rounded-xl border border-border/50 bg-background/40 px-3 py-2 text-[11px] text-muted-foreground flex flex-wrap items-center justify-between gap-2">
+        <span>
+          Upstox Redirect URL:{" "}
+          <code className="text-foreground select-all">{originHint}/api/upstox/callback</code> ·
+          Notifier URL:{" "}
+          <code className="text-foreground select-all">{originHint}/api/upstox/notifier</code>
         </span>
+        <span>Zero credentials stored in browser localStorage or React persistence.</span>
       </div>
     </div>
   );

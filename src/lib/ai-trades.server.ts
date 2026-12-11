@@ -619,29 +619,29 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
     defaultSpot = 13000;
   }
 
-  // 1. Primary: Direct authorized Groww Live Option Chain (Real-time Broker feed)
+  // 1. Primary: Direct authorized Upstox Live Option Chain
   try {
-    const { ensureGrowwCredentialsLoaded, recordGrowwMarketDataSuccess } = await import(
-      "./groww-token-store.server.ts"
+    const { ensureUpstoxCredentialsLoaded, recordUpstoxMarketDataSuccess } = await import(
+      "./upstox-token-store.server.ts"
     );
-    const { fetchGrowwUiExpiries, fetchGrowwUiOptionChain, resolveGrowwUnderlyingKey } =
-      await import("./groww-chain-adapter.server.ts");
-    const creds = await ensureGrowwCredentialsLoaded();
+    const { fetchUpstoxUiExpiries, fetchUpstoxUiOptionChain, resolveUpstoxUnderlyingKey } =
+      await import("./upstox-chain-adapter.server.ts");
+    const creds = await ensureUpstoxCredentialsLoaded();
     if (creds?.configured && creds?.connected && !creds?.isExpired) {
-      const target = resolveGrowwUnderlyingKey(cleanLabel);
-      const expiries = await fetchGrowwUiExpiries(target.instrumentKey);
+      const target = resolveUpstoxUnderlyingKey(cleanLabel);
+      const expiries = await fetchUpstoxUiExpiries(target.instrumentKey);
       const expiry = expiries[0] || nextThursdayISO();
-      const growwChain = await fetchGrowwUiOptionChain(target.instrumentKey, expiry);
-      if (growwChain && growwChain.rows?.length > 0) {
-        recordGrowwMarketDataSuccess(cleanLabel);
-        const spot = growwChain.spot && growwChain.spot > 0 ? growwChain.spot : defaultSpot;
+      const upstoxChain = await fetchUpstoxUiOptionChain(target.instrumentKey, expiry);
+      if (upstoxChain && upstoxChain.rows?.length > 0) {
+        recordUpstoxMarketDataSuccess(cleanLabel);
+        const spot = upstoxChain.spot && upstoxChain.spot > 0 ? upstoxChain.spot : defaultSpot;
         const atmStrike = Math.round(spot / step) * step;
         const tY = calculateTimeToExpiryYears(expiry);
 
         let totalCallOi = 0;
         let totalPutOi = 0;
 
-        const rows: Row[] = growwChain.rows.map((r) => {
+        const rows: Row[] = upstoxChain.rows.map((r) => {
           const strike = r.strike;
           const ceLtp = r.call.ltp ?? 0;
           const peLtp = r.put.ltp ?? 0;
@@ -698,7 +698,6 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
           };
         });
 
-        // Compute Max Pain
         let maxPain = atmStrike;
         let minLoss = Number.POSITIVE_INFINITY;
         for (const row of rows) {
@@ -728,14 +727,14 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
       }
     }
   } catch (err) {
-    console.warn(`[ai-trades] Groww live option chain error for ${cleanLabel}:`, (err as Error).message);
+    console.warn(`[ai-trades] Upstox live option chain error for ${cleanLabel}:`, (err as Error).message);
   }
 
-  // 2. Secondary: Groww Live Quote for spot price
+  // 2. Secondary: Upstox Live Quote for spot price
   let liveSpot = defaultSpot;
   try {
-    const { fetchGrowwQuote } = await import("./groww-quotes.server.ts");
-    const q = await fetchGrowwQuote(cleanLabel);
+    const { fetchUpstoxQuote } = await import("./upstox.server.ts");
+    const q = await fetchUpstoxQuote(cleanLabel);
     if (q && q.price > 0) {
       liveSpot = q.price;
     }

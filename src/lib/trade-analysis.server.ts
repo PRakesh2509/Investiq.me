@@ -1,12 +1,12 @@
 /**
  * Server-side loaders for the high-profit trade analysis (see `trade-analysis.ts` for the pure
  * derivation). Pulls the gated engine state per instrument and macro backdrop from
- * Groww Market Data API, then derives setups. No module-load timers or side effects; caches are bounded
+ * Upstox Market Data API, then derives setups. No module-load timers or side effects; caches are bounded
  * and best-effort only (Workers isolates are ephemeral).
  */
 
 import { investiqContinuousEngine } from "./investiq-continuous-engine.server.ts";
-import { fetchGrowwQuote } from "./groww-quotes.server.ts";
+import { fetchUpstoxQuote } from "./upstox.server.ts";
 import {
   WORKSTATION_INSTRUMENTS,
   type TerminalWorkstationData,
@@ -43,7 +43,7 @@ export interface TradeAnalysisOptions {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Macro backdrop (Groww marketfeed context)
+// Macro backdrop (Upstox marketfeed context)
 // ---------------------------------------------------------------------------------------------
 
 type MacroFetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -101,7 +101,7 @@ async function fetchMacroIndicator(
         }
       }
     }
-    const q = await fetchGrowwQuote(symbol);
+    const q = await fetchUpstoxQuote(symbol);
     if (q && q.price > 0) {
       return {
         symbol,
@@ -135,7 +135,7 @@ export async function fetchMacroBackdrop(
   if (indicators.length === 0) {
     return {
       available: false,
-      source: "Groww Market Data Feed",
+      source: "Upstox Market Data Feed",
       asOf: null,
       indicators: [],
       summary: "Macro quotes unavailable (upstream unreachable or returned no data).",
@@ -147,7 +147,7 @@ export async function fetchMacroBackdrop(
     .filter((t) => Number.isFinite(t));
   return {
     available: true,
-    source: "Groww Market Data Feed",
+    source: "Upstox Market Data Feed",
     asOf: asOfTimes.length ? new Date(Math.max(...asOfTimes)).toISOString() : null,
     indicators,
     summary: indicators

@@ -48,7 +48,7 @@ function AdminLoginForm() {
         </div>
         <h1 className="mt-4 text-center font-display text-2xl font-semibold">Admin Panel Sign In</h1>
         <p className="mt-1 text-center text-xs text-muted-foreground">
-          Enter admin credentials to manage Groww Market Data connection, API keys, and alert dispatches.
+          Enter admin credentials to manage Upstox Market Data connection, API keys, and alert dispatches.
         </p>
 
         {error && (

@@ -2,7 +2,7 @@
  * Options Greeks Data Service (`optionsGreeksDataService`)
  *
  * Implements Strike-wise Options Greeks ingestion & synchronization using InvestIQ's
- * own proprietary Generalized BSM / Black-76 algorithm over Groww Market Data live feeds.
+ * own proprietary Generalized BSM / Black-76 algorithm over Upstox Market Data live feeds.
  * Tracks Greeks velocity (consecutive snapshot differentials).
  */
 
@@ -11,7 +11,7 @@ import {
   type InvestiqGreekPoint,
 } from "../investiq-greeks.server.ts";
 import type { ProprietaryGreeksConfig } from "../greeks-service.ts";
-import { getGrowwProviderStatus, type ProviderStatusInfo } from "../options-data-provider.server.ts";
+import { getUpstoxProviderStatus, type ProviderStatusInfo } from "../options-data-provider.server.ts";
 import { TtlSingleFlightCache } from "./ttlSingleFlightCache.ts";
 import { DataUnavailableError } from "./dataUnavailableError.ts";
 
@@ -104,7 +104,7 @@ export class OptionsGreeksDataService {
           documentationUrl: "https://www.cboe.com",
           canStreamLiveData: false,
         }
-      : (rawGreeks.engineStatus ?? getGrowwProviderStatus());
+      : (rawGreeks.engineStatus ?? getUpstoxProviderStatus());
 
     const key = `${instrument}_${customExpiry ?? "DEFAULT"}_${rawGreeks.algorithmConfig.model}_${rawGreeks.algorithmConfig.ivMode}`;
     const prevEntry = this.lastSnapshots.peek(key);

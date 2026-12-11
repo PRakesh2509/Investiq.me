@@ -17,21 +17,24 @@ class Settings(BaseSettings):
     environment: str = "production"
     log_level: str = "INFO"
 
-    # Primary Indian Market Data Provider: Groww Trade API (backend-only; NEVER exposed in frontend/logs)
-    groww_api_key: str = Field(default="", alias="GROWW_API_KEY")
-    groww_api_secret: str = Field(default="", alias="GROWW_API_SECRET")
-    groww_totp_secret: str = Field(default="", alias="GROWW_TOTP_SECRET")
-    groww_access_token: str = Field(default="", alias="GROWW_ACCESS_TOKEN")
+    # Primary Indian Market Data Provider: Upstox API v2/v3 (backend-only; NEVER exposed in frontend/logs)
+    upstox_analytics_token: str = Field(default="", alias="UPSTOX_ANALYTICS_TOKEN")
+    upstox_api_key: str = Field(default="", alias="UPSTOX_API_KEY")
+    upstox_api_secret: str = Field(default="", alias="UPSTOX_API_SECRET")
+    upstox_redirect_uri: str = Field(
+        default="https://www.investiqq.me/api/upstox/callback",
+        alias="UPSTOX_REDIRECT_URI",
+    )
 
     # Optional Secondary Authorized Market Data Provider (non-broker fallback)
-    market_data_provider: str = Field(default="groww", alias="MARKET_DATA_PROVIDER")
+    market_data_provider: str = Field(default="upstox", alias="MARKET_DATA_PROVIDER")
     upstox_access_token: str = Field(default="", alias="UPSTOX_ACCESS_TOKEN")
     market_data_feed_url: str = Field(default="", alias="MARKET_DATA_FEED_URL")
     market_data_api_key: str = Field(default="", alias="MARKET_DATA_API_KEY")
 
-    # Rate limits & staleness thresholds (respects Groww 10 req/s, 300 req/min quotas)
-    groww_option_chain_min_interval_sec: float = 2.0
-    groww_quote_min_interval_sec: float = 0.5
+    # Rate limits & staleness thresholds (respects Upstox REST/WS API quotas)
+    upstox_option_chain_min_interval_sec: float = 2.0
+    upstox_quote_min_interval_sec: float = 0.5
     stale_tick_threshold_sec: float = 15.0
     stale_chain_threshold_sec: float = 30.0
 
@@ -106,7 +109,7 @@ def mask_credential_token(token: str) -> str:
 
 
 def read_shared_market_data_store(fallback_settings: Settings | None = None) -> dict[str, Any]:
-    """Reads backend-only Groww / secondary market-data provider configuration without exposing secrets."""
+    """Reads backend-only Upstox / secondary market-data provider configuration without exposing secrets."""
     root = _find_store_root()
     store_path = Path(
         os.environ.get("MARKET_DATA_STORE_PATH", str(root / ".data" / "market-data-provider.json"))
@@ -115,12 +118,13 @@ def read_shared_market_data_store(fallback_settings: Settings | None = None) -> 
         try:
             raw = json.loads(store_path.read_text(encoding="utf-8"))
             disconnected = bool(raw.get("disconnected"))
-            provider = "none" if disconnected else str(raw.get("provider") or "groww").strip().lower()
+            provider = "none" if disconnected else str(raw.get("provider") or "upstox").strip().lower()
             return {
                 "provider": provider,
                 "api_key": "" if disconnected else str(raw.get("apiKey") or "").strip(),
                 "api_secret": "" if disconnected else str(raw.get("apiSecret") or "").strip(),
-                "totp_secret": "" if disconnected else str(raw.get("totpSecret") or "").strip(),
+                "redirect_uri": "" if disconnected else str(raw.get("redirectUri") or "").strip(),
+                "analytics_token": "" if disconnected else str(raw.get("analyticsToken") or "").strip(),
                 "access_token": "" if disconnected else str(raw.get("accessToken") or "").strip(),
                 "base_url": "" if disconnected else str(raw.get("baseUrl") or "").strip().rstrip("/"),
                 "provider_label": str(raw.get("providerLabel") or provider),
@@ -131,19 +135,21 @@ def read_shared_market_data_store(fallback_settings: Settings | None = None) -> 
             pass
 
     if fallback_settings is not None and (
-        "groww_api_key" in fallback_settings.model_fields_set
-        or "groww_access_token" in fallback_settings.model_fields_set
+        "upstox_analytics_token" in fallback_settings.model_fields_set
+        or "upstox_api_key" in fallback_settings.model_fields_set
+        or "upstox_access_token" in fallback_settings.model_fields_set
         or "market_data_provider" in fallback_settings.model_fields_set
     ):
-        p = (fallback_settings.market_data_provider or "groww").strip().lower()
+        p = (fallback_settings.market_data_provider or "upstox").strip().lower()
         return {
             "provider": p,
-            "api_key": fallback_settings.groww_api_key.strip(),
-            "api_secret": fallback_settings.groww_api_secret.strip(),
-            "totp_secret": fallback_settings.groww_totp_secret.strip(),
-            "access_token": (fallback_settings.groww_access_token or fallback_settings.upstox_access_token).strip(),
+            "api_key": fallback_settings.upstox_api_key.strip(),
+            "api_secret": fallback_settings.upstox_api_secret.strip(),
+            "redirect_uri": fallback_settings.upstox_redirect_uri.strip(),
+            "analytics_token": fallback_settings.upstox_analytics_token.strip(),
+            "access_token": fallback_settings.upstox_access_token.strip(),
             "base_url": fallback_settings.market_data_feed_url.strip().rstrip("/"),
-            "provider_label": "Groww Market Data API" if p == "groww" else p,
+            "provider_label": "Upstox Market Data API" if p == "upstox" else p,
             "generation": 0,
             "disconnected": p == "none",
         }
@@ -157,23 +163,41 @@ def read_shared_market_data_store(fallback_settings: Settings | None = None) -> 
         merged.get("MARKET_DATA_PROVIDER")
         or os.environ.get("MARKET_DATA_PROVIDER", "").strip()
         or fb.market_data_provider
-        or "groww"
+        or "upstox"
     ).strip().lower()
     return {
         "provider": provider,
-        "api_key": (merged.get("GROWW_API_KEY") or os.environ.get("GROWW_API_KEY", "") or fb.groww_api_key).strip(),
-        "api_secret": (merged.get("GROWW_API_SECRET") or os.environ.get("GROWW_API_SECRET", "") or fb.groww_api_secret).strip(),
-        "totp_secret": (merged.get("GROWW_TOTP_SECRET") or os.environ.get("GROWW_TOTP_SECRET", "") or fb.groww_totp_secret).strip(),
+        "api_key": (
+            merged.get("UPSTOX_API_KEY")
+            or os.environ.get("UPSTOX_API_KEY", "")
+            or merged.get("UPSTOX_CLIENT_ID")
+            or os.environ.get("UPSTOX_CLIENT_ID", "")
+            or fb.upstox_api_key
+        ).strip(),
+        "api_secret": (
+            merged.get("UPSTOX_API_SECRET")
+            or os.environ.get("UPSTOX_API_SECRET", "")
+            or merged.get("UPSTOX_CLIENT_SECRET")
+            or os.environ.get("UPSTOX_CLIENT_SECRET", "")
+            or fb.upstox_api_secret
+        ).strip(),
+        "redirect_uri": (
+            merged.get("UPSTOX_REDIRECT_URI")
+            or os.environ.get("UPSTOX_REDIRECT_URI", "")
+            or fb.upstox_redirect_uri
+        ).strip(),
+        "analytics_token": (
+            merged.get("UPSTOX_ANALYTICS_TOKEN")
+            or os.environ.get("UPSTOX_ANALYTICS_TOKEN", "")
+            or fb.upstox_analytics_token
+        ).strip(),
         "access_token": (
-            merged.get("GROWW_ACCESS_TOKEN")
-            or os.environ.get("GROWW_ACCESS_TOKEN", "")
-            or fb.groww_access_token
-            or merged.get("UPSTOX_ACCESS_TOKEN")
+            merged.get("UPSTOX_ACCESS_TOKEN")
             or os.environ.get("UPSTOX_ACCESS_TOKEN", "")
             or fb.upstox_access_token
         ).strip(),
         "base_url": (merged.get("MARKET_DATA_FEED_URL") or os.environ.get("MARKET_DATA_FEED_URL", "") or fb.market_data_feed_url).strip().rstrip("/"),
-        "provider_label": "Groww Market Data API" if provider == "groww" else provider,
+        "provider_label": "Upstox Market Data API" if provider == "upstox" else provider,
         "generation": 0,
         "disconnected": provider == "none",
     }

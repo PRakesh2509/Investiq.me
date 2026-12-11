@@ -22,7 +22,7 @@ def analyze_futures(
     if futures_ltp is None or futures_ltp <= 0 or spot_ltp <= 0:
         return {
             "available": False,
-            "reason": "Futures LTP or Spot LTP unavailable from Groww futures market data feed.",
+            "reason": "Futures LTP or Spot LTP unavailable from Upstox futures market data feed.",
         }
 
     basis = round(futures_ltp - spot_ltp, 2)

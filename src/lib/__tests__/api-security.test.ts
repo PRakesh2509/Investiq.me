@@ -187,6 +187,20 @@ describe("admin session", () => {
     assert.equal(isSameOrigin(mk("https://evil.test")), false);
     assert.equal(isSameOrigin(mk(null)), false);
     assert.equal(isSameOrigin(mk("https://site.test", { "sec-fetch-site": "cross-site" })), false);
+    assert.equal(
+      isSameOrigin(
+        new Request("http://internal.worker/api/admin/keys", {
+          method: "POST",
+          headers: {
+            origin: "https://www.investiqq.me",
+            "x-forwarded-host": "www.investiqq.me",
+            "x-forwarded-proto": "https",
+            "sec-fetch-site": "same-origin",
+          },
+        }),
+      ),
+      true,
+    );
   });
 });
 

@@ -47,4 +47,4 @@ def test_greeks_validation_preserves_independent_values():
     assert entry["delta_abs_diff"] is not None
     assert entry["rho_abs_diff"] is not None
     assert entry["validation_status"] in ("MATCH", "MINOR_DIVERGENCE")
-    assert entry["source"] == "INDEPENDENT_BSM_OVER_GROWW_MARKET_DATA"
+    assert entry["source"] == "INDEPENDENT_BSM_OVER_UPSTOX_MARKET_DATA"

@@ -2,7 +2,7 @@
  * Continuous F&O Analysis Engine (`investiqContinuousEngine`)
  *
  * On-demand, Workers-safe replacement for the former `setInterval` daemon.
- * Powered exclusively by Groww Market Data feeds and InvestIQ's Proprietary Greeks Engine.
+ * Powered permanently by Upstox Market Data feeds and InvestIQ's Proprietary Greeks Engine.
  */
 
 import {

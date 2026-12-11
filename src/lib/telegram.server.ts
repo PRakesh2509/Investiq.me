@@ -318,21 +318,21 @@ export async function sendToMany(
   return result;
 }
 
-const gWarn = globalThis as unknown as { __GROWW_TG_WARN_AT__?: number };
+const uWarn = globalThis as unknown as { __UPSTOX_TG_WARN_AT__?: number };
 
 /**
- * Sends a single rate-limited (4-hour cooldown) Telegram alert when Groww Market Data API
- * authentication expires or requires daily approval.
+ * Sends a single rate-limited (4-hour cooldown) Telegram alert when Upstox Market Data API
+ * authentication expires or requires renewal.
  */
-export async function sendTelegramGrowwTokenWarning(reason?: string): Promise<void> {
+export async function sendTelegramUpstoxTokenWarning(reason?: string): Promise<void> {
   const token =
     readEnv("TELEGRAM_BOT_TOKEN")?.trim() || DEFAULT_TELEGRAM_BOT_TOKEN;
   if (!token) return;
   const now = Date.now();
-  if (gWarn.__GROWW_TG_WARN_AT__ && now - gWarn.__GROWW_TG_WARN_AT__ < 4 * 3600_000) {
+  if (uWarn.__UPSTOX_TG_WARN_AT__ && now - uWarn.__UPSTOX_TG_WARN_AT__ < 4 * 3600_000) {
     return;
   }
-  gWarn.__GROWW_TG_WARN_AT__ = now;
+  uWarn.__UPSTOX_TG_WARN_AT__ = now;
 
   const chatEnv = (readEnv("TELEGRAM_CHAT_ID") || "")
     .split(",")
@@ -342,13 +342,13 @@ export async function sendTelegramGrowwTokenWarning(reason?: string): Promise<vo
   if (targets.length === 0) return;
 
   const text = [
-    "🚨 <b>InvestIQ System Alert: Groww Market Data Auth Required</b>",
+    "🚨 <b>InvestIQ System Alert: Upstox Market Data Auth Required</b>",
     "",
     reason
       ? `<i>${escapeHtml(reason)}</i>`
-      : "<i>Groww daily Market Data token expired (06:00 AM IST cycle) or daily approval is required.</i>",
+      : "<i>Upstox Market Data token expired (03:30 AM IST cycle) or needs renewal.</i>",
     "",
-    "Update / re-authorize Groww credentials in InvestIQ Admin Panel -> Groww Connection to resume live NSE/BSE feeds.",
+    "Update or paste your 1-year Analytics Token in InvestIQ Admin Panel -> Upstox Connection to resume live NSE/BSE feeds.",
   ].join("\n");
 
   await sendToMany(token, targets, text, { delayMs: 150 }).catch(() => {});

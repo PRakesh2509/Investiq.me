@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { getLiveChart } from "@/lib/groww.functions";
+import { getLiveChart } from "@/lib/upstox.functions";
 
 type Point = { t: number; price: number; volume: number };
 
@@ -28,14 +28,14 @@ function fmtTime(t: number, intraday: boolean) {
 const MINUTES: Record<string, number> = { "5m": 5, "15m": 15, "60m": 60, "1h": 60, "1d": 1440 };
 const DAYS: Record<string, number> = { "1d": 1, "5d": 5, "1mo": 30, "3mo": 90 };
 
-/** Live index chart — data powered by Groww Market Data API v1. Refreshes every 10s. */
+/** Live index chart — data powered by Upstox Market Data API v2/v3. Refreshes every 10s. */
 export default function LiveIndexChart({
   symbol,
   label,
   interval,
   range,
   height = 520,
-  growwSymbol,
+  upstoxSymbol,
   exchange = "NSE",
 }: {
   symbol: string; // chart id key
@@ -43,20 +43,18 @@ export default function LiveIndexChart({
   interval: string; // e.g. 5m
   range: string; // e.g. 1d
   height?: number;
-  growwSymbol?: string;
+  upstoxSymbol?: string;
   exchange?: "NSE" | "BSE";
 }) {
   const intraday = interval !== "1d";
-  const activeSymbol = growwSymbol ?? symbol;
+  const activeSymbol = upstoxSymbol ?? symbol;
 
   const q = useQuery({
     queryKey: ["live-index-chart", symbol, activeSymbol, interval, range],
     queryFn: () =>
       getLiveChart({
         data: {
-          growwSymbol: activeSymbol,
-          exchange,
-          segment: "CASH",
+          upstoxSymbol: activeSymbol,
           intervalMinutes: MINUTES[interval] ?? 5,
           days: DAYS[range] ?? 1,
         },
@@ -93,7 +91,7 @@ export default function LiveIndexChart({
             </span>
           </div>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            Live · Groww Direct Feed · refreshes every 10s · H{" "}
+            Live · Upstox Direct Feed · refreshes every 10s · H{" "}
             {hi ? hi.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"} · L{" "}
             {Number.isFinite(lo) ? lo.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"} ·
             Prev {prevClose ? prevClose.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}
@@ -104,7 +102,7 @@ export default function LiveIndexChart({
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
           </span>
-          Groww Live
+          Upstox Live
         </span>
       </div>
 
@@ -112,10 +110,10 @@ export default function LiveIndexChart({
         {points.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center text-sm text-muted-foreground">
             {q.isLoading
-              ? "Loading live Groww chart…"
+              ? "Loading live Upstox chart…"
               : q.data && !q.data.ok
                 ? q.data.error
-                : "No Groww data for this interval right now."}
+                : "No Upstox data for this interval right now."}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">

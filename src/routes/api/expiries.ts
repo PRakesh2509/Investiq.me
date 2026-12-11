@@ -1,8 +1,8 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
 import {
-  GrowwChainUnavailableError,
-  fetchGrowwUiExpiries,
-} from "../../lib/groww-chain-adapter.server.ts";
+  UpstoxChainUnavailableError,
+  fetchUpstoxUiExpiries,
+} from "../../lib/upstox-chain-adapter.server.ts";
 import { safeErrorMessage } from "../../lib/provider-utils.ts";
 
 export const Route = defineApiRoute("/api/expiries")({
@@ -22,13 +22,13 @@ export const Route = defineApiRoute("/api/expiries")({
             return Response.json({ ok: false, error: "invalid instrument_key" }, { status: 400 });
           }
 
-          const expiries = await fetchGrowwUiExpiries(instrumentKey);
+          const expiries = await fetchUpstoxUiExpiries(instrumentKey);
           return Response.json(
-            { ok: true, expiries, dataSource: "groww", isSimulated: false },
+            { ok: true, expiries, dataSource: "upstox", isSimulated: false },
             { headers: { "cache-control": "no-store" } },
           );
         } catch (e) {
-          if (e instanceof GrowwChainUnavailableError) {
+          if (e instanceof UpstoxChainUnavailableError) {
             return Response.json(
               {
                 ok: false,

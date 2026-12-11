@@ -2,7 +2,7 @@
  * InvestIQ Proprietary Greeks Chart Service (`fetchProprietaryGreeksChartData`)
  *
  * Independently solves Implied Volatility and computes 1st-order & 2nd-order Options Greeks
- * (Delta, Gamma, Theta, Vega, Rho, Vanna, Charm, Volga) directly from Groww Market Data live premiums
+ * (Delta, Gamma, Theta, Vega, Rho, Vanna, Charm, Volga) directly from Upstox Market Data live premiums
  * (Bid-Ask Mid or LTP) using InvestIQ's own Generalized BSM-Dividend / Black-76 Futures engine.
  *
  * Proprietary independent math engine with no external third-party Greeks vendor dependencies.
@@ -228,7 +228,7 @@ export async function fetchProprietaryGreeksChartData(
     notes.push("Ignored malformed expiry (expected YYYY-MM-DD).");
   }
 
-  // 1. Live normalized option chain (Groww Market Data API primary).
+  // 1. Live normalized option chain (Upstox Market Data API primary).
   const chain = await getNormalizedOptionChain(key, requestedExpiry);
   if (!chain.unavailable && !chain.isSimulated && chain.rows.length > 0) {
     const sorted = [...chain.rows].sort((a, b) => a.strike - b.strike);
@@ -441,7 +441,7 @@ export async function fetchProprietaryGreeksChartData(
       expiryDate,
       isGlobal,
       [
-        `No real Groww or authorized option chain is available for ${cleanSym}, so no Greeks were produced.`,
+        `No real Upstox or authorized option chain is available for ${cleanSym}, so no Greeks were produced.`,
         ...notes,
         ...chain.dataQualityNotes,
       ],
@@ -452,7 +452,7 @@ export async function fetchProprietaryGreeksChartData(
 
   const quote = await getInstrumentQuote({
     symbol: key,
-    growwSymbol: isGlobal ? undefined : key,
+    upstoxSymbol: isGlobal ? undefined : key,
     isGlobal,
   });
   const spot = quote?.price ?? wCfg.defaultSpot;

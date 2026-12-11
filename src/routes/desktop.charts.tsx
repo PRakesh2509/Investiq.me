@@ -154,7 +154,7 @@ export default function DesktopCharts() {
   const changePct = first ? ((last - first) / first) * 100 : 0;
   const positive = changePct >= 0;
 
-  // Live fundamentals (Quant Engine / Groww) with fallback to static meta.
+  // Live fundamentals (Quant Engine / Upstox) with fallback to static meta.
   const fLive = fund && fund.ok ? fund : null;
 
   const displayOpen = stockMeta?.open ?? first ?? 0;
@@ -295,7 +295,7 @@ export default function DesktopCharts() {
   if (loading && data.length === 0 && !error) {
     return (
       <div className="py-16">
-        <PremiumLoader label={`Loading ${symbol} · Groww Live Market Feed`} />
+        <PremiumLoader label={`Loading ${symbol} · Upstox Live Market Feed`} />
       </div>
     );
   }
@@ -307,7 +307,7 @@ export default function DesktopCharts() {
           <p className="mt-1 text-sm text-muted-foreground flex items-center gap-2">
             <button
               onClick={() => navigate("/desktop/admin")}
-              title="Click to manage Groww Market Data API connection in Admin Panel"
+              title="Click to manage Upstox Market Data API connection in Admin Panel"
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition cursor-pointer ${
                 statusCode === "APPROVAL_REQUIRED" || statusCode === "SUBSCRIPTION_INACTIVE"
                   ? "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
@@ -317,7 +317,7 @@ export default function DesktopCharts() {
               }`}
             >
               <Zap className="h-3 w-3" />
-              <span>{feedSource || "Checking Groww Feed..."}</span>
+              <span>{feedSource || "Checking Upstox Feed..."}</span>
             </button>
             <DataQualityBadges
               flags={{
@@ -485,7 +485,7 @@ export default function DesktopCharts() {
                     onClick={() => navigate("/desktop/admin")}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
                   >
-                    <Zap className="h-3.5 w-3.5" /> Configure Groww in Admin
+                    <Zap className="h-3.5 w-3.5" /> Configure Upstox in Admin
                   </button>
                 </div>
               </div>

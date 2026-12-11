@@ -115,8 +115,8 @@ export function ApiKeyCard({
 
   const handleUseExisting = () => {
     const k = existing.trim();
-    if (!k.startsWith(API_KEY_PREFIX[scope]) || k.length < 24) {
-      toast.error(`Key must start with ${API_KEY_PREFIX[scope]}`);
+    if (!k.startsWith(API_KEY_PREFIX[scope]) || k.length < 40) {
+      toast.error(`Key must start with ${API_KEY_PREFIX[scope]} and be at least 40 characters.`);
       return;
     }
     setSessionApiKey(scope, k);
@@ -262,7 +262,7 @@ export function ApiKeyCard({
             Scope: <strong className="text-foreground">{scopes}</strong>
           </span>
           <span>
-            CORS: <strong className={t.accent}>Access-Control-Allow-Origin: *</strong>
+            CORS: <strong className={t.accent}>Allowlisted Origins</strong>
           </span>
           <span>
             Configured since:{" "}

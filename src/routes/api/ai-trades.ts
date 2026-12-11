@@ -1,13 +1,13 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
 import { readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import {
-  GrowwChainUnavailableError,
-  fetchGrowwUiOptionChain,
-} from "../../lib/groww-chain-adapter.server.ts";
+  UpstoxChainUnavailableError,
+  fetchUpstoxUiOptionChain,
+} from "../../lib/upstox-chain-adapter.server.ts";
 import { generatePremiumTrades, sendPremiumTrades } from "../../lib/ai-trades.server.ts";
 
 /**
- * AI premium trades from the live Groww option chain, optionally pushed to Telegram.
+ * AI premium trades from the live Upstox option chain, optionally pushed to Telegram.
  * Requires CRON_SECRET (x-cron-secret or Authorization: Bearer) or an admin session.
  */
 export const Route = defineApiRoute("/api/ai-trades")({
@@ -47,7 +47,7 @@ export const Route = defineApiRoute("/api/ai-trades")({
             typeof body.symbol === "string" && body.symbol
               ? body.symbol.slice(0, 40)
               : body.instrument_key;
-          const chain = await fetchGrowwUiOptionChain(body.instrument_key, body.expiry);
+          const chain = await fetchUpstoxUiOptionChain(body.instrument_key, body.expiry);
           const plan = await generatePremiumTrades(symbol, chain);
           let notified: { sent: number; total: number } | null = null;
           const aplus = plan.trades.filter((t) => t.grade === "A+");
@@ -61,7 +61,7 @@ export const Route = defineApiRoute("/api/ai-trades")({
             { headers: { "cache-control": "no-store" } },
           );
         } catch (e) {
-          if (e instanceof GrowwChainUnavailableError) {
+          if (e instanceof UpstoxChainUnavailableError) {
             return Response.json(
               {
                 ok: false,

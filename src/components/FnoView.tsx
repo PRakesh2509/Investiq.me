@@ -24,12 +24,12 @@ export default function FnoView({
   const [loading, setLoading] = useState(true);
   const [ts, setTs] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
-  const [growwOfflineMsg, setGrowwOfflineMsg] = useState<string | null>(null);
+  const [upstoxOfflineMsg, setUpstoxOfflineMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (market !== "india") return;
     const syncStatus = () => {
-      void fetch("/api/groww/status", { headers: { "Cache-Control": "no-store" } })
+      void fetch("/api/upstox/status", { headers: { "Cache-Control": "no-store" } })
         .then((r) => (r.ok ? r.json() : null))
         .then(
           (
@@ -47,36 +47,38 @@ export default function FnoView({
             if (!d) return;
             const err = d.lastError ?? d.authError;
             if (!d.configured) {
-              setGrowwOfflineMsg("Groww Market Data API key is not connected in Admin Panel -> API Keys.");
+              setUpstoxOfflineMsg("Upstox Market Data API credential is not connected in Admin Panel -> API Keys.");
             } else if (d.statusCode === "TOKEN_EXPIRED" || d.authStatus === "EXPIRED") {
-              setGrowwOfflineMsg(
-                err || "Groww Access Token has expired (06:00 AM IST cycle) — renew it in Admin Panel.",
+              setUpstoxOfflineMsg(
+                err || "Upstox Access Token has expired (03:30 AM IST cycle) — renew it in Admin Panel.",
               );
             } else if (
               d.statusCode === "APPROVAL_REQUIRED" ||
+              d.statusCode === "OAUTH_REQUIRED" ||
               d.statusCode === "SUBSCRIPTION_INACTIVE" ||
               d.authStatus === "APPROVAL_REQUIRED" ||
+              d.authStatus === "OAUTH_REQUIRED" ||
               d.authStatus === "SUBSCRIPTION_REQUIRED"
             ) {
-              setGrowwOfflineMsg(
-                err || "Groww daily approval or Market Data subscription required in Admin Panel.",
+              setUpstoxOfflineMsg(
+                err || "Upstox OAuth approval or Market Data token required in Admin Panel.",
               );
             } else if (d.statusCode === "AUTH_REJECTED" || d.authStatus === "AUTH_ERROR") {
-              setGrowwOfflineMsg(`Groww Market Data auth error: ${err ?? "HTTP 401"}.`);
+              setUpstoxOfflineMsg(`Upstox Market Data auth error: ${err ?? "HTTP 401"}.`);
             } else if (d.expiringSoon && typeof d.minutesRemaining === "number") {
-              setGrowwOfflineMsg(
-                `Groww Access Token expires in ${d.minutesRemaining}m (06:00 AM IST) — renew soon in Admin Panel.`,
+              setUpstoxOfflineMsg(
+                `Upstox Access Token expires in ${d.minutesRemaining}m (03:30 AM IST) — renew soon in Admin Panel.`,
               );
             } else {
-              setGrowwOfflineMsg(null);
+              setUpstoxOfflineMsg(null);
             }
           },
         )
         .catch(() => {});
     };
     syncStatus();
-    window.addEventListener("investiq-groww-updated", syncStatus);
-    return () => window.removeEventListener("investiq-groww-updated", syncStatus);
+    window.addEventListener("investiq-upstox-updated", syncStatus);
+    return () => window.removeEventListener("investiq-upstox-updated", syncStatus);
   }, [market]);
 
   const load = useCallback(async () => {
@@ -138,14 +140,14 @@ export default function FnoView({
         position sizing and a stop-loss.
       </div>
 
-      {growwOfflineMsg && (
+      {upstoxOfflineMsg && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-200"
         >
           <span className="inline-flex items-center gap-2 font-medium">
             <PlugZap className="h-4 w-4 text-rose-400 shrink-0" />
-            {growwOfflineMsg}
+            {upstoxOfflineMsg}
           </span>
           <Link
             to="/desktop/admin"

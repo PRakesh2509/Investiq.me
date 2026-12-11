@@ -1,1 +1,1 @@
-import "./assert-groww-policy.mjs";
+import "./assert-upstox-policy.mjs";

@@ -1,8 +1,8 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
 import {
-  GrowwChainUnavailableError,
-  fetchGrowwUiOptionChain,
-} from "../../lib/groww-chain-adapter.server.ts";
+  UpstoxChainUnavailableError,
+  fetchUpstoxUiOptionChain,
+} from "../../lib/upstox-chain-adapter.server.ts";
 import {
   classifyFreshness,
   isMarketOpenAt,
@@ -34,7 +34,7 @@ export const Route = defineApiRoute("/api/option-chain")({
             );
           }
 
-          const chain = await fetchGrowwUiOptionChain(instrumentKey, expiry);
+          const chain = await fetchUpstoxUiOptionChain(instrumentKey, expiry);
           const now = Date.now();
           const marketOpen = isMarketOpenAt(new Date(now), false);
           const freshnessStatus = chain.stale
@@ -49,11 +49,11 @@ export const Route = defineApiRoute("/api/option-chain")({
               });
 
           return Response.json(
-            { ok: true, chain, dataSource: "groww", isSimulated: false, freshnessStatus },
+            { ok: true, chain, dataSource: "upstox", isSimulated: false, freshnessStatus },
             { headers: { "cache-control": "no-store" } },
           );
         } catch (e) {
-          if (e instanceof GrowwChainUnavailableError) {
+          if (e instanceof UpstoxChainUnavailableError) {
             return Response.json(
               {
                 ok: false,

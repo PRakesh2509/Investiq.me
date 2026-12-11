@@ -30,7 +30,7 @@ export function OptionChainPanel({
             LIVE OPTION CHAIN ({instrument}) — STRIKES &amp; PREMIUMS
           </h3>
           <span className="rounded bg-primary/10 border border-primary/30 px-2 py-0.5 text-[10px] font-mono font-bold text-primary">
-            Source: Groww Market Data · updated {data.timestampIst || "09:15:00 IST"}
+            Source: Upstox Market Data · updated {data.timestampIst || "09:15:00 IST"}
           </span>
         </div>
 
@@ -132,7 +132,7 @@ export function OptionChainPanel({
             {(data.strikes ?? []).length === 0 ? (
               <tr>
                 <td colSpan={12} className="py-8 text-center text-xs text-muted-foreground">
-                  No live option chain strikes available — connect Groww Market Data API in{" "}
+                  No live option chain strikes available — connect Upstox Market Data API in{" "}
                   <span className="font-semibold text-foreground">Admin Panel → API Keys</span> to
                   stream live strikes &amp; Greeks.
                 </td>

@@ -1,11 +1,11 @@
 import { createServerFn } from "../server-fn.server.ts";
 import { z } from "zod";
-import { fetchGrowwChartCandles, fetchGrowwQuotes } from "../groww-quotes.server.ts";
+import { fetchUpstoxChartCandles, fetchUpstoxQuotes } from "../upstox.server.ts";
 import {
-  ensureGrowwCredentialsLoaded,
-  getUnifiedGrowwStatus,
-  recordGrowwMarketDataSuccess,
-} from "../groww-token-store.server.ts";
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+  recordUpstoxMarketDataSuccess,
+} from "../upstox-token-store.server.ts";
 import { NIFTY_UNIVERSE, NiftyStock } from "../nifty-universe";
 import {
   TtlCache,
@@ -19,15 +19,15 @@ import {
 } from "../provider-utils.ts";
 
 async function describeStockFeedFailure(subject: string) {
-  await ensureGrowwCredentialsLoaded();
-  const ts = getUnifiedGrowwStatus();
+  await ensureUpstoxCredentialsLoaded();
+  const ts = getUnifiedUpstoxStatus();
   if (!ts.configured) {
     return {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "Groww API Not Connected",
-      error: `Groww Market Data API is not connected. Add Groww API credentials in Admin Panel -> API Keys.`,
+      feedSource: "Upstox API Not Connected",
+      error: `Upstox Market Data API is not connected. Add Upstox credentials in Admin Panel -> API Keys.`,
     };
   }
   if (ts.isExpired || ts.statusCode === "TOKEN_EXPIRED") {
@@ -35,19 +35,19 @@ async function describeStockFeedFailure(subject: string) {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "Groww Token Expired",
-      error: `Groww Access Token expired (${ts.validUntil ?? "06:00 AM IST daily"}). Renew authentication in Admin Panel -> Groww Connection.`,
+      feedSource: "Upstox Token Expired",
+      error: `Upstox Access Token expired (${ts.validUntil ?? "03:30 AM IST daily"}). Renew or paste a 1-year Analytics Token in Admin Panel -> Upstox Connection.`,
     };
   }
-  if (ts.statusCode === "SUBSCRIPTION_INACTIVE" || ts.statusCode === "APPROVAL_REQUIRED") {
+  if (ts.statusCode === "APPROVAL_REQUIRED" || ts.authStatus === "OAUTH_REQUIRED") {
     return {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "Groww Approval / Subscription Required",
+      feedSource: "Upstox OAuth / Token Required",
       error:
         ts.lastError ||
-        `Live ${subject} require active Groww Market Data authorization & daily approval.`,
+        `Live ${subject} require active Upstox OAuth authorization or Analytics Token.`,
     };
   }
   if (ts.statusCode === "AUTH_REJECTED") {
@@ -55,16 +55,16 @@ async function describeStockFeedFailure(subject: string) {
       statusCode: ts.statusCode,
       authError: ts.authError,
       validUntil: ts.validUntil,
-      feedSource: "Groww Auth Rejected",
-      error: `Groww rejected authentication for ${subject}: ${ts.authError ?? "Verify your Groww API Key & Token."}`,
+      feedSource: "Upstox Auth Rejected",
+      error: `Upstox rejected authentication for ${subject}: ${ts.authError ?? "Verify your Upstox Token."}`,
     };
   }
   return {
     statusCode: ts.statusCode,
     authError: ts.authError,
     validUntil: ts.validUntil,
-    feedSource: "Groww Live Feed Unavailable",
-    error: `Live price data for ${subject} was not returned by Groww Market Data API right now. Retry or try the 1D interval.`,
+    feedSource: "Upstox Live Feed Unavailable",
+    error: `Live price data for ${subject} was not returned by Upstox Market Data API right now. Retry or try the 1D interval.`,
   };
 }
 
@@ -91,7 +91,7 @@ const quoteCache = new TtlCache<{ quotes: LiveStockQuote[]; feedSource: string }
 const round2 = (n: number) => +n.toFixed(2);
 
 /**
- * Groww Market Data backed stock quotes for the Nifty universe or an arbitrary symbol list.
+ * Upstox Market Data backed stock quotes for the Nifty universe or an arbitrary symbol list.
  */
 export const getIndianStockQuotes = createServerFn({ method: "POST" })
   .validator((d) =>
@@ -138,12 +138,12 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
 
     try {
       const symbolsToFetch = targetUniverse.map((u) => u.symbol);
-      const growwQuotes = await fetchGrowwQuotes(symbolsToFetch);
+      const upstoxQuotes = await fetchUpstoxQuotes(symbolsToFetch);
       const quotes: LiveStockQuote[] = [];
 
       for (let i = 0; i < targetUniverse.length; i++) {
         const item = targetUniverse[i];
-        const q = growwQuotes[i];
+        const q = upstoxQuotes[i];
         if (q && q.price > 0) {
           quotes.push({
             symbol: item.symbol,
@@ -157,18 +157,18 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
             low: round2(q.low),
             prevClose: round2(q.prevClose),
             volume: q.volume,
-            high52: q.high52 ?? 0,
-            low52: q.low52 ?? 0,
-            week52Available: q.high52 !== undefined,
-            feedSource: "Groww Live Direct Feed",
+            high52: 0,
+            low52: 0,
+            week52Available: false,
+            feedSource: "Upstox Live Direct Feed",
             freshnessStatus: marketOpen ? "LIVE" : "MARKET_CLOSED",
           });
         }
       }
 
       if (quotes.length > 0) {
-        recordGrowwMarketDataSuccess(quotes[0].symbol);
-        const payload = { quotes, feedSource: "Groww Live Direct Feed" };
+        recordUpstoxMarketDataSuccess(quotes[0].symbol);
+        const payload = { quotes, feedSource: "Upstox Live Direct Feed" };
         quoteCache.set(cacheKey, payload);
         return {
           ok: true,
@@ -188,7 +188,7 @@ export const getIndianStockQuotes = createServerFn({ method: "POST" })
       return {
         ok: true,
         quotes: stale.value.quotes,
-        feedSource: "Groww Market Data (Cached)",
+        feedSource: "Upstox Market Data (Cached)",
         isSimulated: false,
         freshnessStatus: marketOpen
           ? ("STALE" as FreshnessStatus)
@@ -271,12 +271,12 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
                   ? 1440
                   : 5;
 
-        const growwCandles = await fetchGrowwChartCandles(cleanSym, data.range, intervalMins);
-        if (growwCandles && growwCandles.length > 0) {
-          recordGrowwMarketDataSuccess(cleanSym);
+        const upstoxCandles = await fetchUpstoxChartCandles(cleanSym, data.range, intervalMins);
+        if (upstoxCandles && upstoxCandles.length > 0) {
+          recordUpstoxMarketDataSuccess(cleanSym);
           const is1d = data.range === "1d";
           const is5d = data.range === "5d";
-          const points: StockChartPoint[] = growwCandles.map((c) => {
+          const points: StockChartPoint[] = upstoxCandles.map((c) => {
             const d = new Date(c.t);
             const t = is1d
               ? d.toLocaleTimeString("en-IN", {
@@ -322,10 +322,10 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
             };
           });
           const chartMeta: StockChartMeta = {
-            open: round2(growwCandles[0].open),
-            dayHigh: round2(Math.max(...growwCandles.map((c) => c.high))),
-            dayLow: round2(Math.min(...growwCandles.map((c) => c.low))),
-            regularMarketVolume: growwCandles.reduce((s, c) => s + c.volume, 0),
+            open: round2(upstoxCandles[0].open),
+            dayHigh: round2(Math.max(...upstoxCandles.map((c) => c.high))),
+            dayLow: round2(Math.min(...upstoxCandles.map((c) => c.low))),
+            regularMarketVolume: upstoxCandles.reduce((s, c) => s + c.volume, 0),
             regularMarketPrice: points[points.length - 1]?.price ?? 0,
             previousClose: points[0]?.price ?? 0,
             currency: "INR",
@@ -334,7 +334,7 @@ export const getLiveStockChart = createServerFn({ method: "GET" })
             ok: true,
             points,
             meta: chartMeta,
-            feedSource: "Groww Historical",
+            feedSource: "Upstox Historical",
             isSimulated: false,
           };
         }

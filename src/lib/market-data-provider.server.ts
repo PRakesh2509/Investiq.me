@@ -1,23 +1,22 @@
 /**
  * Real-quote / real-bar access layer shared by the terminal, charts and screeners.
  *
- * Primary Market Data Provider: Groww Trade & Market Data API (`groww`).
- * Supports optional secondary authorized feeds (`upstox`, `custom_rest`) configured
+ * Primary Market Data Provider: Upstox Market Data API (`upstox`).
+ * Supports optional secondary authorized relay (`custom_rest`) configured
  * in Admin Panel. Never falls back to unverified scrapers or simulated prices.
  */
-import { fetchGrowwChartCandles, fetchGrowwQuote } from "./groww-quotes.server.ts";
-import {
-  ensureGrowwCredentialsLoaded,
-  getUnifiedGrowwStatus,
-  recordGrowwMarketDataSuccess,
-} from "./groww-token-store.server.ts";
 import {
   ensureMarketDataProviderLoaded,
-  getMarketDataStoreState,
   recordMarketDataError,
   recordMarketDataTick,
+  getMarketDataStoreState,
   resolveActiveMarketDataProvider,
 } from "./market-data-store.server.ts";
+import {
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+  recordUpstoxMarketDataSuccess,
+} from "./upstox-token-store.server.ts";
 import { fetchUpstoxCandles, fetchUpstoxQuote } from "./upstox.server.ts";
 import {
   classifyFreshness,
@@ -29,7 +28,7 @@ import { aggregateBars, type OhlcBar } from "./provider-parsers.ts";
 
 export { aggregateBars, type OhlcBar };
 
-export type InstrumentQuoteSource = "groww" | "upstox" | "custom_rest";
+export type InstrumentQuoteSource = "upstox" | "custom_rest";
 
 export interface InstrumentQuote {
   symbol: string;
@@ -53,7 +52,7 @@ export interface InstrumentQuote {
 
 export interface QuoteRequest {
   symbol?: string;
-  growwSymbol?: string;
+  upstoxSymbol?: string;
   isGlobal?: boolean;
 }
 
@@ -68,59 +67,24 @@ function buildCustomHeaders(store: { accessToken: string; apiKey: string }): Rec
 }
 
 export async function getInstrumentQuote(req: QuoteRequest): Promise<InstrumentQuote | null> {
-  const sym = req.growwSymbol || req.symbol || "";
+  const sym = req.upstoxSymbol || req.symbol || "";
   if (!sym) return null;
 
-  await ensureGrowwCredentialsLoaded();
+  await ensureUpstoxCredentialsLoaded();
   await ensureMarketDataProviderLoaded();
   const provider = resolveActiveMarketDataProvider();
   const store = getMarketDataStoreState();
   const now = Date.now();
   const marketOpen = isMarketOpenAt(new Date(now), Boolean(req.isGlobal));
 
-  if (provider === "groww") {
-    const growwStatus = getUnifiedGrowwStatus();
-    if (!growwStatus.connected || growwStatus.isExpired) return null;
+  if (provider === "upstox") {
+    const upstoxStatus = getUnifiedUpstoxStatus();
+    if (!upstoxStatus.connected || upstoxStatus.isExpired) return null;
     try {
-      const q = await fetchGrowwQuote(sym);
+      const q = await fetchUpstoxQuote(sym);
       if (!q || q.price <= 0) return null;
-      recordGrowwMarketDataSuccess(q.symbol);
+      recordUpstoxMarketDataSuccess(q.symbol);
       recordMarketDataTick(q.symbol);
-      return {
-        symbol: q.symbol,
-        name: q.symbol,
-        price: q.price,
-        prevClose: q.prevClose,
-        change: q.change,
-        changePct: q.changePct,
-        open: q.open,
-        high: q.high,
-        low: q.low,
-        volume: q.volume,
-        high52: q.high52,
-        low52: q.low52,
-        currency: "INR",
-        source: "groww",
-        asOfMs: q.timestampMs || now,
-        freshnessStatus: classifyFreshness({
-          asOfMs: q.timestampMs || now,
-          nowMs: now,
-          marketOpen,
-          feed: "realtime",
-        }),
-        marketOpen,
-      };
-    } catch (err) {
-      recordMarketDataError(err instanceof Error ? err.message : "Groww quote failed");
-      return null;
-    }
-  }
-
-  if (provider === "upstox" && store.accessToken) {
-    try {
-      const q = await fetchUpstoxQuote(sym, store.accessToken);
-      if (!q || q.price <= 0) return null;
-      recordMarketDataTick(sym);
       return {
         symbol: q.symbol,
         name: q.symbol,
@@ -134,9 +98,9 @@ export async function getInstrumentQuote(req: QuoteRequest): Promise<InstrumentQ
         volume: q.volume,
         currency: "INR",
         source: "upstox",
-        asOfMs: q.timestampMs,
+        asOfMs: q.timestampMs || now,
         freshnessStatus: classifyFreshness({
-          asOfMs: q.timestampMs,
+          asOfMs: q.timestampMs || now,
           nowMs: now,
           marketOpen,
           feed: "realtime",
@@ -201,8 +165,9 @@ export interface BarsRequest {
   symbol?: string;
   interval?: string;
   range?: string;
+  minutes?: number;
   isGlobal?: boolean;
-  groww?: { symbol: string; range: string; minutes?: number };
+  upstox?: { symbol: string; range: string; minutes?: number };
 }
 
 export interface BarsResult {
@@ -217,59 +182,25 @@ export interface BarsResult {
 }
 
 export async function getInstrumentBars(req: BarsRequest): Promise<BarsResult | null> {
-  const sym = req.groww?.symbol || req.symbol || "";
-  const range = req.groww?.range || req.range || "5d";
-  const minutes = req.groww?.minutes || 5;
+  const sym = req.upstox?.symbol || req.symbol || "";
+  const range = req.upstox?.range || req.range || "5d";
+  const minutes = req.upstox?.minutes || req.minutes || 5;
   if (!sym) return null;
 
-  await ensureGrowwCredentialsLoaded();
+  await ensureUpstoxCredentialsLoaded();
   await ensureMarketDataProviderLoaded();
   const provider = resolveActiveMarketDataProvider();
   const store = getMarketDataStoreState();
   const now = Date.now();
   const marketOpen = isMarketOpenAt(new Date(now), Boolean(req.isGlobal));
 
-  if (provider === "groww") {
-    const growwStatus = getUnifiedGrowwStatus();
-    if (!growwStatus.connected || growwStatus.isExpired) return null;
+  if (provider === "upstox") {
+    const upstoxStatus = getUnifiedUpstoxStatus();
+    if (!upstoxStatus.connected || upstoxStatus.isExpired) return null;
     try {
-      const candles = await fetchGrowwChartCandles(sym, range, minutes);
-      if (!candles || candles.length === 0) return null;
-      recordGrowwMarketDataSuccess(sym);
-      recordMarketDataTick(sym);
-
-      const bars: OhlcBar[] = candles.map((c) => ({
-        time: Math.floor(c.t / 1000),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.price,
-        volume: c.volume,
-      }));
-
-      const lastBar = bars[bars.length - 1];
-      const asOfMs = lastBar ? lastBar.time * 1000 : now;
-
-      return {
-        bars,
-        currency: "INR",
-        price: lastBar?.close ?? 0,
-        prevClose: bars[0]?.close ?? lastBar?.close ?? 0,
-        source: "groww",
-        asOfMs,
-        freshnessStatus: classifyFreshness({ asOfMs, nowMs: now, marketOpen, feed: "realtime" }),
-        marketOpen,
-      };
-    } catch (err) {
-      recordMarketDataError(err instanceof Error ? err.message : "Groww historical bars failed");
-      return null;
-    }
-  }
-
-  if (provider === "upstox" && store.accessToken) {
-    try {
-      const bars = await fetchUpstoxCandles(sym, range, minutes, store.accessToken);
+      const bars = await fetchUpstoxCandles(sym, range, minutes);
       if (!bars || bars.length === 0) return null;
+      recordUpstoxMarketDataSuccess(sym);
       recordMarketDataTick(sym);
       const lastBar = bars[bars.length - 1];
       const asOfMs = lastBar ? lastBar.time * 1000 : now;

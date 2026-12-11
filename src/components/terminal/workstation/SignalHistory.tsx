@@ -21,7 +21,7 @@ export function SignalHistory({
             RECENT CONFLUENCE SIGNALS &amp; STRATEGY PERFORMANCE
           </h3>
           <span className="rounded bg-primary/10 border border-primary/30 px-2 py-0.5 text-[10px] font-mono font-bold text-primary">
-            Source: Groww · Live Feeds
+            Source: Upstox · Live Feeds
           </span>
           {isDelayed && (
             <span className="rounded bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 text-[10px] font-mono font-bold text-amber-400">

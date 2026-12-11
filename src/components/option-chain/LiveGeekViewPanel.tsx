@@ -214,7 +214,7 @@ export function LiveGeekViewPanel({
             </div>
             <p className="text-[11px] text-muted-foreground">
               {payload?.source ??
-                "InvestIQ Custom Generalized BSM + 2nd-Order Greeks over Groww Market Data v1"}{" "}
+                "InvestIQ Custom Generalized BSM + 2nd-Order Greeks over Upstox Market Data API v2/v3"}{" "}
               · Proprietary Engine · {payload?.session?.description ?? "NSE Session Monitor"}
             </p>
           </div>
@@ -281,7 +281,7 @@ export function LiveGeekViewPanel({
             }`}
           >
             <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-            {showValidation ? "Hide Math & Audit" : "Math & Groww Audit"}
+            {showValidation ? "Hide Math & Audit" : "Math & Upstox Audit"}
           </button>
           <button
             type="button"
@@ -491,13 +491,13 @@ export function LiveGeekViewPanel({
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-semibold text-amber-300">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                {payload?.status === "GROWW_NOT_CONNECTED"
-                  ? "InvestIQ Greeks Engine Waiting for Groww Market Data API Key (Not Connected)"
-                  : `${payload?.status ?? "GROWW_UNAVAILABLE"} — Zero fabricated Greeks shown`}
+                {payload?.status === "UPSTOX_NOT_CONNECTED"
+                  ? "InvestIQ Greeks Engine Waiting for Upstox Market Data API Token (Not Connected)"
+                  : `${payload?.status ?? "UPSTOX_UNAVAILABLE"} — Zero fabricated Greeks shown`}
               </div>
               <p className="text-muted-foreground">
                 {payload?.reason ??
-                  "Connect valid Groww Market Data API credentials in Admin Panel to compute live BSM/Black-76 1st & 2nd-order Greeks, IV Smile, Skew, Rho & Expiry Comparison."}
+                  "Connect valid Upstox Market Data API credentials in Admin Panel to compute live BSM/Black-76 1st & 2nd-order Greeks, IV Smile, Skew, Rho & Expiry Comparison."}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -507,7 +507,7 @@ export function LiveGeekViewPanel({
                   onClick={onOpenConnect}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90"
                 >
-                  <PlugZap className="h-3.5 w-3.5" /> Configure Groww API
+                  <PlugZap className="h-3.5 w-3.5" /> Configure Upstox API
                 </button>
               )}
               <Link
@@ -615,7 +615,7 @@ export function LiveGeekViewPanel({
             </div>
           </div>
 
-          {/* Transparent Math + Live Model vs Groww Market Data Audit Drawer */}
+          {/* Transparent Math + Live Model vs Upstox Market Data Audit Drawer */}
           {showValidation && (
             <div className="rounded-xl border border-primary/30 bg-background/60 p-3 space-y-3">
               <div className="grid gap-2 md:grid-cols-3 text-[11px] font-mono">
@@ -656,7 +656,7 @@ export function LiveGeekViewPanel({
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-primary">
-                      {payload.greeks_validation.model_version} vs Groww Provider Greeks &amp;
+                      {payload.greeks_validation.model_version} vs Upstox Provider Greeks &amp;
                       Pricing Audit
                     </span>
                     <span className="font-mono text-[11px] text-muted-foreground">
@@ -676,12 +676,12 @@ export function LiveGeekViewPanel({
                           <th>Model ₹</th>
                           <th>|Err ₹|</th>
                           <th>Calc IV</th>
-                          <th>Groww IV</th>
+                          <th>Upstox IV</th>
                           <th>|ΔIV|</th>
                           <th>Calc Δ</th>
-                          <th>Groww Δ</th>
+                          <th>Upstox Δ</th>
                           <th>Calc ρ</th>
-                          <th>Groww ρ</th>
+                          <th>Upstox ρ</th>
                         </tr>
                       </thead>
                       <tbody>

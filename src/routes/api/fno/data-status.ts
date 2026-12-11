@@ -3,7 +3,7 @@ import { tradingSessionService } from "@/lib/services/tradingSessionService";
 import { fnoMarketDataService } from "@/lib/services/fnoMarketDataService";
 import {
   getInvestiqGreeksEngineStatus,
-  getGrowwProviderStatus,
+  getUpstoxProviderStatus,
 } from "@/lib/options-data-provider.server";
 import {
   badRequest,
@@ -23,7 +23,7 @@ export const Route = defineApiRoute("/api/fno/data-status")({
 
           const session = tradingSessionService.getSessionInfo(undefined, inst.value);
           const proprietaryGreeks = getInvestiqGreeksEngineStatus();
-          const groww = getGrowwProviderStatus();
+          const upstox = getUpstoxProviderStatus();
 
           // Real validation of the live snapshot (never a hand-built sample quote).
           let validation = null;
@@ -48,7 +48,7 @@ export const Route = defineApiRoute("/api/fno/data-status")({
               instrument: inst.value,
               session,
               providers: {
-                groww,
+                upstox,
                 proprietaryGreeks,
               },
               validation,

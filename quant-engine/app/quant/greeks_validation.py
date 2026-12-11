@@ -46,7 +46,7 @@ def build_greeks_validation_report(
     timestamp: Optional[datetime] = None,
 ) -> dict:
     """
-    Compares independent InvestIQ BSM-Dividend calculations against Groww provider-supplied
+    Compares independent InvestIQ BSM-Dividend calculations against Upstox provider-supplied
     Greeks (Delta, Gamma, Theta, Vega, Rho, IV) side by side without ever overwriting one source
     with the other.
     """
@@ -132,7 +132,7 @@ def build_greeks_validation_report(
     return {
         "timestamp": ts.isoformat(),
         "calculation_source": "INDEPENDENT_BSM_DIVIDEND_MODEL",
-        "provider_baseline": "GROWW_MARKET_DATA",
+        "provider_baseline": "UPSTOX_MARKET_DATA",
         "model_version": calculated[0].model_version if calculated else "BSM_DIV_v1.2",
         "compared_contracts": len(entries),
         "converged_contracts": sum(1 for g in calculated if g.solver_converged),

@@ -2,24 +2,24 @@
  * Backend Live Market Feed & Incremental Indicator Service.
  *
  * Maintains the latest tick for Nifty 50, Bank Nifty, Fin Nifty, Sensex,
- * Midcap Nifty and watched equities via Groww Market Data API (or active
- * alternative authorized provider).
+ * Midcap Nifty and watched equities via Upstox Market Data API (or active
+ * secondary authorized relay).
  * Computes indicators incrementally (EMA 9, EMA 21, VWAP, Supertrend, Volume).
  */
 
-import {
-  ensureGrowwCredentialsLoaded,
-  getUnifiedGrowwStatus,
-  recordGrowwMarketDataSuccess,
-} from "./groww-token-store.server.ts";
-import { fetchGrowwQuote } from "./groww-quotes.server.ts";
+import { getInstrumentQuote } from "./market-data-provider.server.ts";
 import {
   ensureMarketDataProviderLoaded,
   getMarketDataProviderStatus,
   resolveActiveMarketDataProvider,
   subscribeMarketDataReconnect,
 } from "./market-data-store.server.ts";
-import { getInstrumentQuote } from "./market-data-provider.server.ts";
+import {
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+  recordUpstoxMarketDataSuccess,
+} from "./upstox-token-store.server.ts";
+import { fetchUpstoxQuote } from "./upstox.server.ts";
 
 export interface LiveTick {
   symbol: string;
@@ -37,7 +37,6 @@ export interface LiveTick {
   marketStatusText: string;
   unavailable?: boolean;
   unavailableReason?: string;
-  // Incremental indicators
   ema9: number;
   ema21: number;
   vwap: number;
@@ -47,10 +46,8 @@ export interface LiveTick {
   };
 }
 
-// In-memory state holding the latest ticks per symbol
 const liveFeedStore = new Map<string, LiveTick>();
 
-// Incremental calculation state
 interface IndicatorState {
   ema9: number;
   ema21: number;
@@ -68,24 +65,18 @@ subscribeMarketDataReconnect(() => {
   indicatorStore.clear();
 });
 
-/**
- * Checks whether the Indian market is currently open (09:15 to 15:30 IST, Mon-Fri).
- */
 export function isIndianMarketOpenNow(): boolean {
   const now = new Date();
   const utc = now.getTime() + now.getTimezoneOffset() * 60000;
   const ist = new Date(utc + 3600000 * 5.5);
 
   const day = ist.getDay();
-  if (day === 0 || day === 6) return false; // Weekend
+  if (day === 0 || day === 6) return false;
 
   const totalMin = ist.getHours() * 60 + ist.getMinutes();
   return totalMin >= 9 * 60 + 15 && totalMin <= 15 * 60 + 30;
 }
 
-/**
- * Formats a timestamp into HH:MM:SS IST.
- */
 export function formatIstTimestamp(date: Date = new Date()): string {
   return date.toLocaleTimeString("en-IN", {
     timeZone: "Asia/Kolkata",
@@ -96,9 +87,6 @@ export function formatIstTimestamp(date: Date = new Date()): string {
   });
 }
 
-/**
- * Updates a tick and incrementally computes EMA 9, EMA 21, VWAP, Supertrend.
- */
 export function updateIncrementalTick(
   symbol: string,
   price: number,
@@ -122,18 +110,15 @@ export function updateIncrementalTick(
     };
     indicatorStore.set(clean, state);
   } else {
-    // Incremental EMA update: EMA_today = Price * k + EMA_yesterday * (1 - k)
     const k9 = 2 / (9 + 1);
     const k21 = 2 / (21 + 1);
     state.ema9 = +(price * k9 + state.ema9 * (1 - k9)).toFixed(2);
     state.ema21 = +(price * k21 + state.ema21 * (1 - k21)).toFixed(2);
 
-    // Incremental VWAP
     const newVol = Math.max(1, (ohlc?.volume ?? 100) / 100);
     state.cumulativeVolume += newVol;
     state.cumulativeVwapPriceVolume += price * newVol;
 
-    // Incremental Supertrend check (multiplier 3, simple adaptive bands)
     const basicUpper = (ohlc?.high ?? price) + 2.5 * state.atr;
     const basicLower = (ohlc?.low ?? price) - 2.5 * state.atr;
 
@@ -182,7 +167,7 @@ export function updateIncrementalTick(
 }
 
 /**
- * Retrieves the latest tick for a symbol from Groww (primary) or the active authorized Market Data Provider.
+ * Retrieves the latest tick for a symbol from Upstox (primary) or the active authorized relay.
  */
 export async function getLiveTick(
   symbol: string,
@@ -190,14 +175,14 @@ export async function getLiveTick(
 ): Promise<LiveTick> {
   const clean = symbol.toUpperCase().replace(/\.NS$|\.BO$/i, "").trim();
 
-  await ensureGrowwCredentialsLoaded();
+  await ensureUpstoxCredentialsLoaded();
   await ensureMarketDataProviderLoaded();
   const activeMd = resolveActiveMarketDataProvider();
   const mdStatus = getMarketDataProviderStatus();
-  const growwStatus = getUnifiedGrowwStatus();
+  const upstoxStatus = getUnifiedUpstoxStatus();
   const existing = liveFeedStore.get(clean);
   const providerHealthy =
-    activeMd !== "none" ? mdStatus.connected : growwStatus.connected && !growwStatus.isExpired;
+    activeMd !== "none" ? mdStatus.connected : upstoxStatus.connected && !upstoxStatus.isExpired;
   const isFresh =
     !opts?.forceRefresh &&
     Boolean(existing) &&
@@ -208,7 +193,7 @@ export async function getLiveTick(
     return existing;
   }
 
-  if (activeMd === "upstox" || activeMd === "custom_rest") {
+  if (activeMd === "custom_rest") {
     try {
       const q = await getInstrumentQuote({ symbol: clean });
       if (q && q.price > 0) {
@@ -221,15 +206,15 @@ export async function getLiveTick(
         });
       }
     } catch {
-      // fall through cleanly to unavailable state
+      /* fall through cleanly */
     }
   }
 
-  if (activeMd === "groww" || (growwStatus.connected && !growwStatus.isExpired)) {
+  if (activeMd === "upstox" || (upstoxStatus.connected && !upstoxStatus.isExpired)) {
     try {
-      const q = await fetchGrowwQuote(clean);
+      const q = await fetchUpstoxQuote(clean);
       if (q && q.price > 0) {
-        recordGrowwMarketDataSuccess(q.symbol);
+        recordUpstoxMarketDataSuccess(q.symbol);
         return updateIncrementalTick(clean, q.price, {
           open: q.open,
           high: q.high,
@@ -239,26 +224,26 @@ export async function getLiveTick(
         });
       }
     } catch {
-      // Fall through cleanly to honest unavailable state below
+      /* fall through cleanly */
     }
   }
 
-  const latestGroww = getUnifiedGrowwStatus();
+  const latestUpstox = getUnifiedUpstoxStatus();
   const latestMd = getMarketDataProviderStatus();
-  if (existing && (latestMd.connected || (latestGroww.connected && !latestGroww.isExpired))) {
+  if (existing && (latestMd.connected || (latestUpstox.connected && !latestUpstox.isExpired))) {
     return existing;
   }
 
   const istTime = formatIstTimestamp();
   const reason =
-    activeMd !== "none" && activeMd !== "groww"
+    activeMd === "custom_rest"
       ? latestMd.lastError || `${latestMd.providerLabel} did not return a live quote.`
-      : latestGroww.lastError ||
-        (!latestGroww.configured
-          ? "Groww Market Data API not connected."
-          : latestGroww.isExpired
-            ? `Groww Access Token expired (${latestGroww.validUntil ?? "06:00 AM IST daily"}).`
-            : "Groww Market Data API did not return a live quote.");
+      : latestUpstox.lastError ||
+        (!latestUpstox.configured
+          ? "Upstox Market Data API not connected."
+          : latestUpstox.isExpired
+            ? `Upstox Access Token expired (${latestUpstox.validUntil ?? "03:30 AM IST daily"}).`
+            : "Upstox Market Data API did not return a live quote.");
 
   return {
     symbol: clean,
@@ -273,7 +258,7 @@ export async function getLiveTick(
     timestamp: Date.now(),
     timestampIst: istTime,
     isMarketOpen: isIndianMarketOpenNow(),
-    marketStatusText: `${activeMd !== "none" ? latestMd.providerLabel : latestGroww.feedSource} · ${reason}`,
+    marketStatusText: `${activeMd === "custom_rest" ? latestMd.providerLabel : latestUpstox.feedSource} · ${reason}`,
     unavailable: true,
     unavailableReason: reason,
     ema9: 0,

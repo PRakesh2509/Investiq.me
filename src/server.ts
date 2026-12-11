@@ -6,12 +6,15 @@ import { RPC_REGISTRY } from "./lib/rpc-registry.server";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
-import { Route as AdminGrowwRoute } from "./routes/api/admin/groww";
+import { Route as AdminUpstoxRoute } from "./routes/api/admin/upstox";
 import { Route as AdminKeysRoute } from "./routes/api/admin/keys";
 import { Route as AdminMarketDataRoute } from "./routes/api/admin/market-data";
 import { Route as AdminSessionRoute } from "./routes/api/admin/session";
 import { Route as AiTradesRoute } from "./routes/api/ai-trades";
-import { Route as GrowwStatusRoute } from "./routes/api/groww/status";
+import { Route as UpstoxStatusRoute } from "./routes/api/upstox/status";
+import { Route as UpstoxLoginRoute } from "./routes/api/upstox/login";
+import { Route as UpstoxCallbackRoute } from "./routes/api/upstox/callback";
+import { Route as UpstoxNotifierRoute } from "./routes/api/upstox/notifier";
 import { Route as SystemStatusRoute } from "./routes/api/system/status";
 import { Route as ExpiriesRoute } from "./routes/api/expiries";
 import { Route as FnoAlertRoute } from "./routes/api/fno-alert";
@@ -50,12 +53,15 @@ import { Route as V1TradesDispatchExternalRoute } from "./routes/api/v1/trades/d
 import { Route as V1TradesOrderRoute } from "./routes/api/v1/trades/order";
 
 const ALL_API_ROUTES: ApiRouteDefinition[] = [
-  AdminGrowwRoute,
+  AdminUpstoxRoute,
   AdminKeysRoute,
   AdminMarketDataRoute,
   AdminSessionRoute,
   AiTradesRoute,
-  GrowwStatusRoute,
+  UpstoxStatusRoute,
+  UpstoxLoginRoute,
+  UpstoxCallbackRoute,
+  UpstoxNotifierRoute,
   SystemStatusRoute,
   ExpiriesRoute,
   FnoAlertRoute,

@@ -1,16 +1,22 @@
 /**
- * Upstox server-only helpers (personal, single-user setup).
+ * Authorized Upstox Market Data API v2/v3 Client — Strict Market-Data-Only Scope.
  *
- * UPSTOX_CLIENT_ID, UPSTOX_CLIENT_SECRET and UPSTOX_ACCESS_TOKEN are read from
- * env INSIDE functions and never leave the server. Every Upstox request sends
- * `Authorization: Bearer ${process.env.UPSTOX_ACCESS_TOKEN}`.
+ * Enforces `assertAllowedUpstoxEndpoint(...)` on EVERY HTTP call so zero personal profile,
+ * holdings, positions, funds, margin, or order endpoints can ever be called.
  *
- * Resilience: hard per-request timeout, bounded retry with backoff on 429/5xx (GET only), and
- * small module-level TTL caches. Error messages never contain the access token.
+ * Supports:
+ *   - Quotes / Depth (`GET /v2/market-quote/quotes` — single & batch up to 500 keys)
+ *   - LTP (`GET /v2/market-quote/ltp`)
+ *   - Historical & Intraday Candles V3 (`1m`, `5m`, `15m`, `30m`, `1h`, `1d`) with V2 fallback
+ *   - Option Contracts & Expiries (`GET /v2/option/contract`)
+ *   - Option Chain (`GET /v2/option/chain`)
+ *   - Instrument Search (`GET /v2/search/instruments`)
+ *   - WebSocket Market Feed Authorization (`GET /v3/feed/market-data-feed/authorize`)
  */
 import {
   TtlCache,
   fetchWithRetry,
+  isMarketOpenAt,
   isValidExpiry,
   isValidInstrumentKey,
   safeErrorMessage,
@@ -25,6 +31,14 @@ import {
   type OhlcBar,
   type UpstoxSideRaw,
 } from "./provider-parsers.ts";
+import { assertAllowedUpstoxEndpoint } from "./upstox-allowlist.ts";
+import {
+  ensureUpstoxCredentialsLoaded,
+  getUpstoxCredentialsInternal,
+  probeUpstoxMarketDataToken,
+  recordUpstoxFailure,
+  recordUpstoxMarketDataSuccess,
+} from "./upstox-token-store.server.ts";
 
 const BASE = "https://api.upstox.com";
 
@@ -37,7 +51,7 @@ export class MissingEnvError extends Error {
   missing: string[];
   constructor(missing: string[]) {
     super(
-      `Missing required environment variable(s): ${missing.join(", ")}. Configure them in your deployment environment.`,
+      `Missing Upstox credentials (${missing.join(", ")}). Configure them in Admin Panel -> Upstox Connection or deployment secrets.`,
     );
     this.missing = missing;
   }
@@ -46,42 +60,68 @@ export class MissingEnvError extends Error {
 /** Thrown when Upstox rejects the configured access token. */
 export class UpstoxAuthError extends Error {
   tokenExpired = true as const;
-  constructor(message = TOKEN_EXPIRED_MESSAGE) {
+  statusCode: number;
+  constructor(message = TOKEN_EXPIRED_MESSAGE, statusCode = 401) {
     super(message);
+    this.statusCode = statusCode;
   }
 }
 
-/** Reads the OAuth app credentials. Only client id + secret are ever required. */
+/** Reads OAuth app credentials from backend environment or token store. */
 export function readUpstoxCredentials(requireSecret = true): UpstoxCredentials {
-  const clientId = process.env["UPSTOX_CLIENT_ID"] ?? "";
-  const clientSecret = process.env["UPSTOX_CLIENT_SECRET"] ?? "";
+  const rec = getUpstoxCredentialsInternal();
+  const clientId =
+    rec?.apiKey ||
+    process.env["UPSTOX_API_KEY"] ||
+    process.env["UPSTOX_CLIENT_ID"] ||
+    "";
+  const clientSecret =
+    rec?.apiSecret ||
+    process.env["UPSTOX_API_SECRET"] ||
+    process.env["UPSTOX_CLIENT_SECRET"] ||
+    "";
 
   const missing: string[] = [];
-  if (!clientId) missing.push("UPSTOX_CLIENT_ID");
-  if (requireSecret && !clientSecret) missing.push("UPSTOX_CLIENT_SECRET");
+  if (!clientId) missing.push("UPSTOX_API_KEY");
+  if (requireSecret && !clientSecret) missing.push("UPSTOX_API_SECRET");
   if (missing.length) throw new MissingEnvError(missing);
 
   return { clientId, clientSecret };
 }
 
-/** Message shown whenever the configured token is rejected by Upstox. */
 export const TOKEN_EXPIRED_MESSAGE =
-  "UPSTOX_ACCESS_TOKEN has expired. Update the secret in your deployment environment and redeploy.";
+  "Upstox Access Token has expired (daily tokens reset at 03:30 AM IST). Renew or paste a 1-year Analytics Token in Admin Panel.";
 
-/**
- * Returns the access token from the environment. Personal single-user setup:
- * the token is provided as an env var, never through the UI, and never sent
- * to the browser.
- */
+/** Resolves the active Upstox Bearer token from the canonical store or environment. */
+export async function resolveUpstoxAccessToken(explicitToken?: string): Promise<string> {
+  if (explicitToken && explicitToken.trim()) return explicitToken.trim();
+  await ensureUpstoxCredentialsLoaded();
+  const rec = getUpstoxCredentialsInternal();
+  const tok =
+    rec?.accessToken ||
+    process.env["UPSTOX_ANALYTICS_TOKEN"] ||
+    process.env["UPSTOX_ACCESS_TOKEN"] ||
+    "";
+  if (!tok.trim()) throw new MissingEnvError(["UPSTOX_ACCESS_TOKEN"]);
+  return tok.trim();
+}
+
 export function getAccessToken(): string {
-  const token = process.env["UPSTOX_ACCESS_TOKEN"] ?? "";
-  if (!token) throw new MissingEnvError(["UPSTOX_ACCESS_TOKEN"]);
-  return token;
+  const rec = getUpstoxCredentialsInternal();
+  const token =
+    rec?.accessToken ||
+    process.env["UPSTOX_ANALYTICS_TOKEN"] ||
+    process.env["UPSTOX_ACCESS_TOKEN"] ||
+    "";
+  if (!token.trim()) throw new MissingEnvError(["UPSTOX_ACCESS_TOKEN"]);
+  return token.trim();
 }
 
 async function upstoxGet(path: string, accessToken: string): Promise<unknown> {
+  const fullUrl = `${BASE}${path}`;
+  assertAllowedUpstoxEndpoint(fullUrl);
   const res = await fetchWithRetry(
-    `${BASE}${path}`,
+    fullUrl,
     {
       headers: {
         Accept: "application/json",
@@ -98,14 +138,17 @@ async function upstoxGet(path: string, accessToken: string): Promise<unknown> {
     /* non-JSON body */
   }
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) {
-      throw new UpstoxAuthError();
-    }
     const detail = safeErrorMessage(upstoxErrorDetail(json, text.slice(0, 200)), "unknown error", [
       accessToken,
     ]);
+    if (res.status === 401 || res.status === 403) {
+      const msg = res.status === 401 ? `${TOKEN_EXPIRED_MESSAGE} (${detail})` : `Upstox API 403: ${detail}`;
+      recordUpstoxFailure(msg, res.status);
+      throw new UpstoxAuthError(msg, res.status);
+    }
     throw new Error(`Upstox API ${res.status}: ${detail}`);
   }
+  recordUpstoxMarketDataSuccess();
   return json;
 }
 
@@ -115,16 +158,64 @@ export type Underlying = {
   key: string;
   label: string;
   segment: "INDEX" | "EQ";
+  name?: string;
 };
 
 export const INDEX_UNDERLYINGS: Underlying[] = [
-  { key: "NSE_INDEX|Nifty 50", label: "NIFTY", segment: "INDEX" },
-  { key: "NSE_INDEX|Nifty Bank", label: "BANKNIFTY", segment: "INDEX" },
-  { key: "NSE_INDEX|Nifty Fin Service", label: "FINNIFTY", segment: "INDEX" },
-  { key: "NSE_INDEX|NIFTY MID SELECT", label: "MIDCPNIFTY", segment: "INDEX" },
-  { key: "BSE_INDEX|SENSEX", label: "SENSEX", segment: "INDEX" },
-  { key: "BSE_INDEX|BANKEX", label: "BANKEX", segment: "INDEX" },
+  { key: "NSE_INDEX|Nifty 50", label: "NIFTY", segment: "INDEX", name: "Nifty 50" },
+  { key: "NSE_INDEX|Nifty Bank", label: "BANKNIFTY", segment: "INDEX", name: "Bank Nifty" },
+  { key: "NSE_INDEX|Nifty Fin Service", label: "FINNIFTY", segment: "INDEX", name: "Fin Nifty" },
+  { key: "NSE_INDEX|NIFTY MID SELECT", label: "MIDCPNIFTY", segment: "INDEX", name: "Midcap Nifty" },
+  { key: "BSE_INDEX|SENSEX", label: "SENSEX", segment: "INDEX", name: "Sensex" },
+  { key: "BSE_INDEX|BANKEX", label: "BANKEX", segment: "INDEX", name: "Bankex" },
 ];
+
+export const UPSTOX_INDEX_KEY_MAP: Record<string, string> = {
+  NIFTY: "NSE_INDEX|Nifty 50",
+  NIFTY50: "NSE_INDEX|Nifty 50",
+  "NIFTY 50": "NSE_INDEX|Nifty 50",
+  BANKNIFTY: "NSE_INDEX|Nifty Bank",
+  "BANK NIFTY": "NSE_INDEX|Nifty Bank",
+  "NIFTY BANK": "NSE_INDEX|Nifty Bank",
+  FINNIFTY: "NSE_INDEX|Nifty Fin Service",
+  "FIN NIFTY": "NSE_INDEX|Nifty Fin Service",
+  "NIFTY FIN SERVICE": "NSE_INDEX|Nifty Fin Service",
+  MIDCPNIFTY: "NSE_INDEX|NIFTY MID SELECT",
+  "MIDCAP NIFTY": "NSE_INDEX|NIFTY MID SELECT",
+  "NIFTY MID SELECT": "NSE_INDEX|NIFTY MID SELECT",
+  SENSEX: "BSE_INDEX|SENSEX",
+  BANKEX: "BSE_INDEX|BANKEX",
+  INDIAVIX: "NSE_INDEX|India VIX",
+  "INDIA VIX": "NSE_INDEX|India VIX",
+};
+
+/** Verified NSE ISIN keys embedded for instant zero-lookup quote batching. */
+const KNOWN_NSE_EQUITY_KEYS: Record<string, string> = {
+  RELIANCE: "NSE_EQ|INE002A01018",
+  TCS: "NSE_EQ|INE467B01029",
+  INFY: "NSE_EQ|INE009A01021",
+  HDFCBANK: "NSE_EQ|INE040A01034",
+  TATAMOTORS: "NSE_EQ|INE155A01022",
+  ICICIBANK: "NSE_EQ|INE090A01021",
+  SBIN: "NSE_EQ|INE062A01020",
+  BHARTIARTL: "NSE_EQ|INE397D01024",
+  ITC: "NSE_EQ|INE154A01025",
+  ADANIENT: "NSE_EQ|INE423A01024",
+};
+
+export function toCleanUpstoxSymbol(raw: string): string {
+  const s = String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/^\^/, "")
+    .replace(/\.NS$/i, "")
+    .replace(/\.BO$/i, "");
+  if (s === "NIFTY 50" || s === "NIFTY50") return "NIFTY";
+  if (s === "BANK NIFTY" || s === "NIFTY BANK") return "BANKNIFTY";
+  if (s === "FIN NIFTY" || s === "NIFTY FIN SERVICE") return "FINNIFTY";
+  if (s === "MIDCAP NIFTY" || s === "NIFTY MID SELECT") return "MIDCPNIFTY";
+  return s;
+}
 
 /** Input guard for HTTP handlers: throws a RangeError (map to 400) on malformed keys. */
 export function assertInstrumentKey(value: string): string {
@@ -139,22 +230,25 @@ export function assertExpiry(value: string): string {
 
 const expiryCache = new TtlCache<string[]>(40);
 const chainCache = new TtlCache<OptionChain>(40);
-const searchCache = new TtlCache<Underlying[]>(100);
+const searchCache = new TtlCache<Underlying[]>(200);
+const resolvedKeyCache = new TtlCache<string>(400);
 const EXPIRY_TTL_MS = 5 * 60_000;
 const CHAIN_TTL_MS = 10_000;
-const SEARCH_TTL_MS = 60_000;
+const SEARCH_TTL_MS = 10 * 60_000;
+const KEY_CACHE_TTL_MS = 12 * 3600_000;
 const CHAIN_STALE_MS = 2 * 60_000;
 
 /* --------------------------------- Expiries -------------------------------- */
 
-export async function fetchExpiries(instrumentKey: string, accessToken: string) {
+export async function fetchExpiries(instrumentKey: string, accessToken?: string) {
   assertInstrumentKey(instrumentKey);
+  const tok = await resolveUpstoxAccessToken(accessToken);
   const hit = expiryCache.get(instrumentKey, EXPIRY_TTL_MS);
   if (hit) return hit;
   try {
     const json = await upstoxGet(
       `/v2/option/contract?instrument_key=${encodeURIComponent(instrumentKey)}`,
-      accessToken,
+      tok,
     );
     const expiries = parseUpstoxExpiries(json);
     expiryCache.set(instrumentKey, expiries);
@@ -204,14 +298,12 @@ export type OptionChain = {
   totalPutOi: number;
   rows: OptionRow[];
   generatedAt: number;
-  /** Optional provenance for badging. */
   dataSource?: string;
   isSimulated?: boolean;
-  /** True when this is a previously fetched real chain served because the live call failed. */
   stale?: boolean;
 };
 
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
 
 function side(raw: UpstoxSideRaw | undefined): OptionSide {
   const md = raw?.market_data;
@@ -251,10 +343,11 @@ function painAt(rows: OptionRow[], strike: number) {
 export async function fetchOptionChain(
   instrumentKey: string,
   expiry: string,
-  accessToken: string,
+  accessToken?: string,
 ): Promise<OptionChain> {
   assertInstrumentKey(instrumentKey);
   assertExpiry(expiry);
+  const tok = await resolveUpstoxAccessToken(accessToken);
   const cacheKey = `${instrumentKey}|${expiry}`;
   const hit = chainCache.get(cacheKey, CHAIN_TTL_MS);
   if (hit) return hit;
@@ -262,7 +355,7 @@ export async function fetchOptionChain(
   try {
     const json = await upstoxGet(
       `/v2/option/chain?instrument_key=${encodeURIComponent(instrumentKey)}&expiry_date=${encodeURIComponent(expiry)}`,
-      accessToken,
+      tok,
     );
     const raw = parseUpstoxChain(json);
     const rows: OptionRow[] = raw
@@ -272,6 +365,8 @@ export async function fetchOptionChain(
         put: side(r.put_options),
       }))
       .filter((r) => r.strike > 0)
+      .filter((r) => !(r.call.bid > 0 && r.call.ask > 0 && r.call.bid > r.call.ask))
+      .filter((r) => !(r.put.bid > 0 && r.put.ask > 0 && r.put.bid > r.put.ask))
       .sort((a, b) => a.strike - b.strike);
 
     const spot = num(raw[0]?.underlying_spot_price);
@@ -323,9 +418,10 @@ export async function fetchOptionChain(
 
 /* ---------------------------- Market feed (WS) ---------------------------- */
 
-/** Returns a short-lived, pre-authorized websocket URI for the market data feed. */
-export async function fetchMarketFeedUri(accessToken: string): Promise<string> {
-  const json = await upstoxGet("/v3/feed/market-data-feed/authorize", accessToken);
+/** Returns a short-lived, pre-authorized websocket URI for the Upstox Market Data Feed v3. */
+export async function fetchMarketFeedUri(accessToken?: string): Promise<string> {
+  const tok = await resolveUpstoxAccessToken(accessToken);
+  const json = await upstoxGet("/v3/feed/market-data-feed/authorize", tok);
   const uri = parseUpstoxFeedUri(json);
   if (!uri) throw new Error("Upstox did not return an authorized feed URI");
   return uri;
@@ -333,35 +429,46 @@ export async function fetchMarketFeedUri(accessToken: string): Promise<string> {
 
 /* --------------------------------- Search --------------------------------- */
 
-export async function searchUnderlyings(query: string, accessToken: string) {
+export async function searchUnderlyings(query: string, accessToken?: string): Promise<Underlying[]> {
   const q = query
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9 &._-]/g, "")
     .slice(0, 40);
   const indices = INDEX_UNDERLYINGS.filter(
-    (u) => !q || u.label.includes(q) || u.key.toUpperCase().includes(q),
+    (u) => !q || u.label.includes(q) || u.key.toUpperCase().includes(q) || (u.name?.toUpperCase().includes(q) ?? false),
   );
   if (!q) return indices;
 
   const hit = searchCache.get(q, SEARCH_TTL_MS);
   if (hit) return [...indices, ...hit];
 
+  let tok = "";
+  try {
+    tok = await resolveUpstoxAccessToken(accessToken);
+  } catch {
+    return indices;
+  }
+
   let stocks: Underlying[] = [];
   try {
     const json = await upstoxGet(
-      `/v2/search/instruments?query=${encodeURIComponent(q)}&exchange=NSE`,
-      accessToken,
+      `/v2/search/instruments?query=${encodeURIComponent(q)}&exchanges=NSE&segments=EQ`,
+      tok,
     );
     stocks = parseUpstoxSearch(json)
       .filter((r) => (r.segment ?? "").includes("NSE_EQ") || r.instrument_type === "EQ")
-      .slice(0, 12)
+      .slice(0, 15)
       .map((r) => ({
         key: r.instrument_key ?? "",
         label: r.trading_symbol ?? r.name ?? "",
+        name: r.name ?? r.trading_symbol ?? "",
         segment: "EQ" as const,
       }))
       .filter((r) => r.key && r.label);
+    for (const s of stocks) {
+      resolvedKeyCache.set(s.label.toUpperCase(), s.key);
+    }
     searchCache.set(q, stocks);
   } catch (e) {
     if (e instanceof UpstoxAuthError) throw e;
@@ -370,69 +477,43 @@ export async function searchUnderlyings(query: string, accessToken: string) {
   return [...indices, ...stocks];
 }
 
-const UPSTOX_SYMBOL_MAP: Record<string, string> = {
-  NIFTY: "NSE_INDEX|Nifty 50",
-  NIFTY50: "NSE_INDEX|Nifty 50",
-  "NIFTY 50": "NSE_INDEX|Nifty 50",
-  BANKNIFTY: "NSE_INDEX|Nifty Bank",
-  "BANK NIFTY": "NSE_INDEX|Nifty Bank",
-  "NIFTY BANK": "NSE_INDEX|Nifty Bank",
-  FINNIFTY: "NSE_INDEX|Nifty Fin Service",
-  "FIN NIFTY": "NSE_INDEX|Nifty Fin Service",
-  "NIFTY FIN SERVICE": "NSE_INDEX|Nifty Fin Service",
-  MIDCPNIFTY: "NSE_INDEX|NIFTY MID SELECT",
-  "MIDCAP NIFTY": "NSE_INDEX|NIFTY MID SELECT",
-  "NIFTY MID SELECT": "NSE_INDEX|NIFTY MID SELECT",
-  SENSEX: "BSE_INDEX|SENSEX",
-  BANKEX: "BSE_INDEX|BANKEX",
-  INDIAVIX: "NSE_INDEX|India VIX",
-  "INDIA VIX": "NSE_INDEX|India VIX",
-};
-
 /** Resolve a symbol or instrument key to a canonical Upstox instrument_key. */
 export async function resolveUpstoxInstrumentKey(
   symbolOrKey: string,
-  accessToken: string,
+  accessToken?: string,
 ): Promise<string | null> {
   const raw = String(symbolOrKey || "").trim();
   if (!raw) return null;
   if (raw.includes("|") && isValidInstrumentKey(raw)) return raw;
-  const upper = raw.replace(/\.NS$|\.BO$/i, "").replace(/^\^/, "").toUpperCase();
-  if (UPSTOX_SYMBOL_MAP[upper]) return UPSTOX_SYMBOL_MAP[upper];
+  const upper = raw
+    .replace(/\.NS$|\.BO$/i, "")
+    .replace(/^\^/, "")
+    .toUpperCase();
+  if (UPSTOX_INDEX_KEY_MAP[upper]) return UPSTOX_INDEX_KEY_MAP[upper];
   const compact = upper.replace(/[\s_-]/g, "");
-  if (UPSTOX_SYMBOL_MAP[compact]) return UPSTOX_SYMBOL_MAP[compact];
+  if (UPSTOX_INDEX_KEY_MAP[compact]) return UPSTOX_INDEX_KEY_MAP[compact];
+  if (KNOWN_NSE_EQUITY_KEYS[upper]) return KNOWN_NSE_EQUITY_KEYS[upper];
+
+  const cached = resolvedKeyCache.get(upper, KEY_CACHE_TTL_MS);
+  if (cached) return cached;
 
   const found = await searchUnderlyings(upper, accessToken);
-  return found.find((f) => f.segment === "EQ")?.key ?? found[0]?.key ?? null;
+  const exactEq = found.find((f) => f.segment === "EQ" && f.label.toUpperCase() === upper);
+  const best = exactEq?.key ?? found.find((f) => f.segment === "EQ")?.key ?? found[0]?.key ?? null;
+  if (best) resolvedKeyCache.set(upper, best);
+  return best;
 }
 
-/** Verify Upstox Access Token cleanly against `/v2/user/profile`. */
+/** Verify Upstox Access Token strictly via market-data probe (zero personal profile endpoints). */
 export async function verifyUpstoxToken(accessToken: string): Promise<{
   ok: boolean;
-  userName?: string;
-  userId?: string;
-  email?: string;
   error?: string;
 }> {
-  const tok = String(accessToken || "").trim();
-  if (!tok) return { ok: false, error: "Upstox Access Token is empty." };
-  try {
-    const json = (await upstoxGet("/v2/user/profile", tok)) as {
-      data?: { user_name?: string; user_id?: string; email?: string };
-    };
-    return {
-      ok: true,
-      userName: json?.data?.user_name,
-      userId: json?.data?.user_id,
-      email: json?.data?.email,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: safeErrorMessage(err, "Upstox profile verification failed", [tok]),
-    };
-  }
+  const res = await probeUpstoxMarketDataToken(accessToken);
+  return { ok: res.ok, error: res.ok ? undefined : res.message };
 }
+
+/* ------------------------------ Market Quotes ----------------------------- */
 
 export interface UpstoxQuoteSnapshot {
   symbol: string;
@@ -443,114 +524,304 @@ export interface UpstoxQuoteSnapshot {
   high: number;
   low: number;
   volume: number;
+  oi?: number;
+  bid?: number;
+  ask?: number;
   change: number;
   changePct: number;
   timestampMs: number;
 }
 
-/** Fetch live market quote from Upstox v2 (`GET /v2/market-quote/quotes`). */
-export async function fetchUpstoxQuote(
-  symbolOrKey: string,
-  accessToken: string,
-): Promise<UpstoxQuoteSnapshot | null> {
-  const key = await resolveUpstoxInstrumentKey(symbolOrKey, accessToken);
-  if (!key) return null;
-  const json = (await upstoxGet(
-    `/v2/market-quote/quotes?instrument_key=${encodeURIComponent(key)}`,
-    accessToken,
-  )) as { data?: Record<string, any> };
-  const entries = json?.data ? Object.values(json.data) : [];
-  const item = json?.data?.[key] ?? entries[0];
+function normalizeUpstoxQuoteItem(
+  symbol: string,
+  instrumentKey: string,
+  item: Record<string, any> | undefined,
+): UpstoxQuoteSnapshot | null {
   if (!item || typeof item !== "object") return null;
-
-  const price = num(item.last_price);
-  if (price <= 0) return null;
   const ohlc = item.ohlc && typeof item.ohlc === "object" ? item.ohlc : {};
+  const price = num(item.last_price) || num(ohlc.close);
+  if (!(price > 0)) return null;
+
   const open = num(ohlc.open) || price;
   const high = num(ohlc.high) || price;
   const low = num(ohlc.low) || price;
-  const close = num(ohlc.close) || price;
-  const prevClose = close > 0 ? close : open;
-  const change = +(price - prevClose).toFixed(2);
+  if (high > 0 && low > 0 && high < low) return null;
+
+  const rawClose = num(ohlc.close);
+  const netChange = typeof item.net_change === "number" && Number.isFinite(item.net_change) ? item.net_change : undefined;
+  const prevClose =
+    netChange !== undefined && netChange !== 0
+      ? +(price - netChange).toFixed(2)
+      : rawClose > 0
+        ? rawClose
+        : price;
+  const change = netChange !== undefined ? +netChange.toFixed(2) : +(price - prevClose).toFixed(2);
   const changePct = prevClose > 0 ? +((change / prevClose) * 100).toFixed(2) : 0;
 
+  const depth = item.depth && typeof item.depth === "object" ? item.depth : {};
+  const bid = Array.isArray(depth.buy) && depth.buy[0]?.price ? num(depth.buy[0].price) : undefined;
+  const ask = Array.isArray(depth.sell) && depth.sell[0]?.price ? num(depth.sell[0].price) : undefined;
+  if (bid && ask && bid > ask) return null;
+
+  const tsRaw = item.timestamp ? Date.parse(String(item.timestamp)) : NaN;
   return {
-    symbol: symbolOrKey.toUpperCase(),
-    instrumentKey: key,
+    symbol: toCleanUpstoxSymbol(symbol),
+    instrumentKey,
     price,
     prevClose,
     open,
     high,
     low,
     volume: num(item.volume),
+    oi: num(item.oi) || undefined,
+    bid,
+    ask,
     change,
     changePct,
-    timestampMs: Date.now(),
+    timestampMs: Number.isFinite(tsRaw) ? tsRaw : Date.now(),
   };
 }
 
+/** Fetch live market quote from Upstox v2 (`GET /v2/market-quote/quotes`). */
+export async function fetchUpstoxQuote(
+  symbolOrKey: string,
+  accessToken?: string,
+): Promise<UpstoxQuoteSnapshot | null> {
+  const tok = await resolveUpstoxAccessToken(accessToken).catch(() => "");
+  if (!tok) return null;
+  const key = await resolveUpstoxInstrumentKey(symbolOrKey, tok);
+  if (!key) return null;
+
+  const json = (await upstoxGet(
+    `/v2/market-quote/quotes?instrument_key=${encodeURIComponent(key)}`,
+    tok,
+  )) as { data?: Record<string, any> };
+  const entries = json?.data ? Object.values(json.data) : [];
+  const item =
+    entries.find((e) => e?.instrument_token === key) ??
+    json?.data?.[key] ??
+    json?.data?.[key.replace("|", ":")] ??
+    entries[0];
+  return normalizeUpstoxQuoteItem(symbolOrKey, key, item);
+}
+
+/** Fetch batch market quotes for multiple symbols via Upstox (`GET /v2/market-quote/quotes`). */
+export async function fetchUpstoxQuotes(
+  symbols: string[],
+  accessToken?: string,
+): Promise<Array<UpstoxQuoteSnapshot | null>> {
+  if (!symbols.length) return [];
+  const tok = await resolveUpstoxAccessToken(accessToken).catch(() => "");
+  if (!tok) return symbols.map(() => null);
+
+  // Resolve instrument keys with bounded concurrency (cached after first lookup).
+  const resolved = new Array<string | null>(symbols.length).fill(null);
+  const CONCURRENCY = 8;
+  for (let i = 0; i < symbols.length; i += CONCURRENCY) {
+    const slice = symbols.slice(i, i + CONCURRENCY);
+    const keys = await Promise.all(
+      slice.map((sym) => resolveUpstoxInstrumentKey(sym, tok).catch(() => null)),
+    );
+    keys.forEach((k, offset) => {
+      resolved[i + offset] = k;
+    });
+  }
+
+  const byKey = new Map<string, UpstoxQuoteSnapshot>();
+  const uniqueKeys = [...new Set(resolved.filter((k): k is string => Boolean(k)))];
+
+  // Fetch 50 keys per request cleanly in parallel chunks
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueKeys.length; i += 50) {
+    chunks.push(uniqueKeys.slice(i, i + 50));
+  }
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      try {
+        const json = (await upstoxGet(
+          `/v2/market-quote/quotes?instrument_key=${encodeURIComponent(chunk.join(","))}`,
+          tok,
+        )) as { data?: Record<string, any> };
+        const dataObj = json?.data ?? {};
+        const entries = Object.entries(dataObj);
+        for (const reqKey of chunk) {
+          const item =
+            entries.find(([, val]) => val?.instrument_token === reqKey)?.[1] ??
+            dataObj[reqKey] ??
+            dataObj[reqKey.replace("|", ":")] ??
+            entries.find(([, val]) => {
+              const symPart = reqKey.split("|")[1]?.toUpperCase();
+              return symPart && String(val?.symbol || "").toUpperCase() === symPart;
+            })?.[1];
+          const idx = resolved.indexOf(reqKey);
+          const rawSym = idx >= 0 ? symbols[idx] : reqKey;
+          const snap = normalizeUpstoxQuoteItem(rawSym, reqKey, item);
+          if (snap) byKey.set(reqKey, snap);
+        }
+      } catch {
+        /* partial chunk resilience */
+      }
+    }),
+  );
+
+  return symbols.map((sym, idx) => {
+    const k = resolved[idx];
+    if (!k) return null;
+    const hit = byKey.get(k);
+    if (!hit) return null;
+    return { ...hit, symbol: toCleanUpstoxSymbol(sym) };
+  });
+}
+
+/* ------------------------------- Candles V3/V2 ---------------------------- */
+
+export interface UpstoxCandlePoint {
+  t: number; // epoch ms
+  price: number;
+  open: number;
+  high: number;
+  low: number;
+  volume: number;
+}
+
+function parseCandleArray(payload: unknown): OhlcBar[] {
+  const raw = (payload as { data?: { candles?: unknown[][] } })?.data?.candles;
+  if (!Array.isArray(raw)) return [];
+  const bars: OhlcBar[] = [];
+  for (const c of raw) {
+    if (!Array.isArray(c) || c.length < 5) continue;
+    const ms = Date.parse(String(c[0]));
+    const open = Number(c[1]);
+    const high = Number(c[2]);
+    const low = Number(c[3]);
+    const close = Number(c[4]);
+    const volume = Number(c[5] ?? 0);
+    if (!Number.isFinite(ms) || !Number.isFinite(close) || close <= 0) continue;
+    bars.push({
+      time: Math.floor(ms / 1000),
+      open: Number.isFinite(open) && open > 0 ? open : close,
+      high: Number.isFinite(high) && high > 0 ? high : close,
+      low: Number.isFinite(low) && low > 0 ? low : close,
+      close,
+      volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+    });
+  }
+  return bars.sort((a, b) => a.time - b.time);
+}
+
 /**
- * Fetch intraday / historical OHLCV bars from Upstox v2 (`historical-candle`).
+ * Fetch intraday / historical OHLCV bars from Upstox V3 (with V2 fallback + aggregation).
+ * Supports 1m, 5m, 15m, 30m, 1h, and 1d intervals seamlessly.
  */
 export async function fetchUpstoxCandles(
   symbolOrKey: string,
   range: string,
   intervalMinutes: number,
-  accessToken: string,
+  accessToken?: string,
 ): Promise<OhlcBar[]> {
-  const key = await resolveUpstoxInstrumentKey(symbolOrKey, accessToken);
+  const tok = await resolveUpstoxAccessToken(accessToken).catch(() => "");
+  if (!tok) return [];
+  const key = await resolveUpstoxInstrumentKey(symbolOrKey, tok);
   if (!key) return [];
 
-  const isDaily = range === "1mo" || range === "3mo" || range === "6mo" || range === "1y" || intervalMinutes >= 1440;
-  const intervalStr = isDaily ? "day" : intervalMinutes >= 30 ? "30minute" : "1minute";
+  const isDaily =
+    range === "1mo" ||
+    range === "3mo" ||
+    range === "6mo" ||
+    range === "1y" ||
+    intervalMinutes >= 1440;
   const now = new Date();
   const toDate = now.toISOString().slice(0, 10);
-  const lookbackDays = isDaily ? (range === "1y" ? 365 : 180) : 7;
+  const daysMap: Record<string, number> = {
+    "1d": 2,
+    "5d": 7,
+    "1mo": 35,
+    "3mo": 95,
+    "6mo": 185,
+    "1y": 365,
+  };
+  const lookbackDays = daysMap[range] ?? (isDaily ? 180 : 7);
   const fromDate = new Date(now.getTime() - lookbackDays * 86_400_000).toISOString().slice(0, 10);
 
-  const histPath = `/v2/historical-candle/${encodeURIComponent(key)}/${intervalStr}/${toDate}/${fromDate}`;
-  const intraPath = !isDaily
-    ? `/v2/historical-candle/intraday/${encodeURIComponent(key)}/${intervalStr}`
+  let unit: "days" | "hours" | "minutes" = "minutes";
+  let intervalVal = Math.max(1, Math.min(30, Math.round(intervalMinutes) || 5));
+  if (isDaily) {
+    unit = "days";
+    intervalVal = 1;
+  } else if (intervalMinutes >= 60) {
+    unit = "hours";
+    intervalVal = 1;
+  }
+
+  const v3HistPath = `/v3/historical-candle/${encodeURIComponent(key)}/${unit}/${intervalVal}/${toDate}/${fromDate}`;
+  const v3IntraPath = !isDaily
+    ? `/v3/historical-candle/intraday/${encodeURIComponent(key)}/${unit}/${intervalVal}`
     : null;
 
-  const parseArray = (payload: unknown): OhlcBar[] => {
-    const raw = (payload as { data?: { candles?: unknown[][] } })?.data?.candles;
-    if (!Array.isArray(raw)) return [];
-    const bars: OhlcBar[] = [];
-    for (const c of raw) {
-      if (!Array.isArray(c) || c.length < 5) continue;
-      const ms = Date.parse(String(c[0]));
-      const open = Number(c[1]);
-      const high = Number(c[2]);
-      const low = Number(c[3]);
-      const close = Number(c[4]);
-      const volume = Number(c[5] ?? 0);
-      if (!Number.isFinite(ms) || !Number.isFinite(close) || close <= 0) continue;
-      bars.push({
-        time: Math.floor(ms / 1000),
-        open: Number.isFinite(open) ? open : close,
-        high: Number.isFinite(high) ? high : close,
-        low: Number.isFinite(low) ? low : close,
-        close,
-        volume: Number.isFinite(volume) ? volume : 0,
-      });
-    }
-    return bars.sort((a, b) => a.time - b.time);
-  };
-
-  const [histJson, intraJson] = await Promise.all([
-    upstoxGet(histPath, accessToken).catch(() => null),
-    intraPath ? upstoxGet(intraPath, accessToken).catch(() => null) : Promise.resolve(null),
+  const [v3Hist, v3Intra] = await Promise.all([
+    upstoxGet(v3HistPath, tok).catch(() => null),
+    v3IntraPath ? upstoxGet(v3IntraPath, tok).catch(() => null) : Promise.resolve(null),
   ]);
 
-  const mergedMap = new Map<number, OhlcBar>();
-  for (const b of [...parseArray(histJson), ...parseArray(intraJson)]) {
-    mergedMap.set(b.time, b);
+  const v3Merged = new Map<number, OhlcBar>();
+  for (const b of [...parseCandleArray(v3Hist), ...parseCandleArray(v3Intra)]) {
+    v3Merged.set(b.time, b);
   }
-  let bars = [...mergedMap.values()].sort((a, b) => a.time - b.time);
-  if (!isDaily && intervalMinutes > 1 && intervalStr === "1minute") {
-    const factor = intervalMinutes >= 30 ? 30 : Math.max(1, Math.min(30, intervalMinutes));
+  if (v3Merged.size > 0) {
+    const out = [...v3Merged.values()].sort((a, b) => a.time - b.time);
+    return out;
+  }
+
+  // Fallback to Upstox V2 (`day`, `30minute`, or `1minute` + aggregateBars)
+  const v2Interval = isDaily ? "day" : intervalMinutes >= 30 ? "30minute" : "1minute";
+  const v2HistPath = `/v2/historical-candle/${encodeURIComponent(key)}/${v2Interval}/${toDate}/${fromDate}`;
+  const v2IntraPath = !isDaily
+    ? `/v2/historical-candle/intraday/${encodeURIComponent(key)}/${v2Interval}`
+    : null;
+
+  const [v2Hist, v2Intra] = await Promise.all([
+    upstoxGet(v2HistPath, tok).catch(() => null),
+    v2IntraPath ? upstoxGet(v2IntraPath, tok).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const v2Merged = new Map<number, OhlcBar>();
+  for (const b of [...parseCandleArray(v2Hist), ...parseCandleArray(v2Intra)]) {
+    v2Merged.set(b.time, b);
+  }
+  let bars = [...v2Merged.values()].sort((a, b) => a.time - b.time);
+  if (!isDaily && intervalMinutes > 1 && v2Interval === "1minute") {
+    const factor = intervalMinutes >= 60 ? 60 : Math.max(1, Math.min(30, intervalMinutes));
     bars = aggregateBars(bars, factor);
   }
   return bars;
+}
+
+export async function fetchUpstoxChartCandles(
+  symbol: string,
+  range: string = "5d",
+  intervalMinutes: number = 5,
+): Promise<UpstoxCandlePoint[] | null> {
+  const bars = await fetchUpstoxCandles(symbol, range, intervalMinutes);
+  if (!bars.length) return null;
+  return bars.map((b) => ({
+    t: b.time * 1000,
+    price: b.close,
+    open: b.open,
+    high: b.high,
+    low: b.low,
+    volume: b.volume,
+  }));
+}
+
+export async function fetchUpstoxDailyCloses(symbol: string, days = 40): Promise<number[]> {
+  const range = days > 180 ? "1y" : days > 90 ? "6mo" : days > 30 ? "3mo" : "1mo";
+  const bars = await fetchUpstoxCandles(symbol, range, 1440);
+  if (!bars.length) return [];
+  return bars.map((b) => b.close);
+}
+
+/** Convenience status helper checking live Upstox freshness/open state. */
+export function buildUpstoxFeedSummary(timestampMs = Date.now()) {
+  const marketOpen = isMarketOpenAt(new Date(timestampMs), false);
+  return { marketOpen, timestampMs };
 }

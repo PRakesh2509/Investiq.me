@@ -335,7 +335,7 @@ describe("deriveTradeSetup", () => {
     assert.equal(s.currency, "₹");
     assert.equal(s.isSimulated, false);
     assert.equal(s.generatedAt, new Date(OPEN_MS).toISOString());
-    assert.match(s.dataSource ?? "", /Groww API/);
+    assert.match(s.dataSource ?? "", /Upstox API/);
 
     // Entry is the real ask of the ATM call (40.0 LTP, 39.9 bid / 40.1 ask in the fixture).
     assert.equal(s.entryPrice, 40.1);
@@ -384,7 +384,7 @@ describe("deriveTradeSetup", () => {
     // Data quality records the provenance.
     assert.equal(s.dataQuality?.technicals, "REAL");
     assert.equal(s.dataQuality?.chain, "LIVE_BROKER");
-    assert.equal(s.dataQuality?.candles.source, "GROWW_5M");
+    assert.equal(s.dataQuality?.candles.source, "UPSTOX_5M");
     assert.equal(s.dataQuality?.candles.ageSeconds, 0);
     assert.equal(s.dataQuality?.macro, "UNAVAILABLE");
     assert.equal(s.conviction?.marketBias, state.fnoSignalAnalysis?.marketBias);

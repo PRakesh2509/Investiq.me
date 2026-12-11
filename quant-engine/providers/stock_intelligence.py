@@ -8,9 +8,9 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from app.quant.technical import compute_indicators_for_df
-from providers.groww.groww_historical import GrowwHistoricalService
-from providers.groww.groww_instruments import GrowwInstrumentsService
-from providers.groww.groww_quotes import GrowwQuotesService
+from providers.upstox.upstox_historical import UpstoxHistoricalService
+from providers.upstox.upstox_instruments import UpstoxInstrumentsService
+from providers.upstox.upstox_quotes import UpstoxQuotesService
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
@@ -30,16 +30,16 @@ NIFTY_SECTOR_INDEX: dict[str, list[str]] = {
 
 class StockIntelligenceService:
     """
-    Phase 10 NSE/BSE Stock Market Intelligence over permitted Groww market-data APIs.
+    Phase 10 NSE/BSE Stock Market Intelligence over permitted Upstox market-data APIs.
     Strictly validates symbol and exchange; computes technical indicators, historical
     returns, relative strength vs NIFTY, sector performance, and stock screening.
     """
 
     def __init__(
         self,
-        quotes: GrowwQuotesService,
-        historical: GrowwHistoricalService,
-        instruments: GrowwInstrumentsService,
+        quotes: UpstoxQuotesService,
+        historical: UpstoxHistoricalService,
+        instruments: UpstoxInstrumentsService,
     ) -> None:
         self._quotes = quotes
         self._historical = historical
@@ -89,7 +89,7 @@ class StockIntelligenceService:
                 "available": False,
                 "symbol": norm_sym,
                 "exchange": ex,
-                "error": "Groww market data unavailable for this equity symbol.",
+                "error": "Upstox market data unavailable for this equity symbol.",
             }
 
         returns = self._compute_historical_returns(daily_df)
@@ -110,7 +110,7 @@ class StockIntelligenceService:
         return {
             "ok": True,
             "available": True,
-            "provider": "groww",
+            "provider": "upstox",
             "symbol": norm_sym,
             "exchange": ex,
             "quote": quote,
@@ -123,7 +123,7 @@ class StockIntelligenceService:
 
     async def compute_sector_and_screener(self, market_open: bool = True) -> dict[str, Any]:
         all_syms = sorted({s for lst in NIFTY_SECTOR_INDEX.values() for s in lst})
-        # Note: use OHLC batch first since Groww supports up to 50 symbols per call
+        # Batch OHLC & LTP lookup via Upstox (supports up to 500 keys per call)
         ohlc_map = await self._quotes.get_ohlc_batch(all_syms[:50], exchange="NSE", segment="CASH")
         ltp_map = await self._quotes.get_ltp_batch(
             all_syms[:50], exchange="NSE", segment="CASH", market_open=market_open
@@ -181,7 +181,7 @@ class StockIntelligenceService:
 
         return {
             "ok": True,
-            "provider": "groww",
+            "provider": "upstox",
             "sectors": sector_summary,
             "top_gainers": gainers,
             "top_losers": losers,

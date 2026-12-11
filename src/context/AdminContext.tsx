@@ -29,7 +29,11 @@ export interface KeyInfo {
   lastUsedAt: string | number | null;
 }
 
-export type KeyStatusMap = Record<KeyScope, KeyInfo>;
+export interface KeyStatusMap {
+  nse: KeyInfo;
+  global: KeyInfo;
+  storageConfigured?: boolean;
+}
 
 export type LoginResult = { ok: true } | { ok: false; status: number; error: string };
 
@@ -133,10 +137,6 @@ const LEGACY_STORAGE_KEYS = [
   "investiq_admin_settings_v2",
   "investiq_admin_settings_v3",
   "investiq_admin_settings_v5",
-  "groww_session",
-  "groww_holdings",
-  "groww_token",
-  "groww_credentials",
 ];
 const SETTINGS_KEY = "investiq_admin_settings_v6";
 
@@ -279,7 +279,11 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         string,
         unknown
       >;
-      setKeyStatus({ nse: parseKeyInfo(src.nse), global: parseKeyInfo(src.global) });
+      setKeyStatus({
+        nse: parseKeyInfo(src.nse),
+        global: parseKeyInfo(src.global),
+        storageConfigured: typeof data.storageConfigured === "boolean" ? data.storageConfigured : undefined,
+      });
     } catch {
       /* leave the previous status in place */
     } finally {
@@ -350,7 +354,10 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         if (!res.ok) {
           setSettings((prev) => ({ ...prev, [KEY_FIELD[scope]]: previous }));
           handleExpired(res.status);
-          toast.error(describeStatus(res.status, `Could not register key (${res.status})`));
+          const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+          toast.error(
+            payload?.error || describeStatus(res.status, `Could not register key (${res.status})`),
+          );
           return false;
         }
         await refreshKeyStatus();
@@ -379,7 +386,10 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         const res = await adminFetch(`/api/admin/keys?scope=${scope}`, { method: "DELETE" });
         if (!res.ok) {
           handleExpired(res.status);
-          toast.error(describeStatus(res.status, `Could not revoke key (${res.status})`));
+          const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+          toast.error(
+            payload?.error || describeStatus(res.status, `Could not revoke key (${res.status})`),
+          );
           return false;
         }
         setSettings((prev) => ({ ...prev, [KEY_FIELD[scope]]: "" }));

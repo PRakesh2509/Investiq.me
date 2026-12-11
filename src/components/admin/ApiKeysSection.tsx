@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { useAdmin } from "@/context/AdminContext";
 import { ApiKeyCard } from "./ApiKeyCard";
-import { GrowwConnectionPanel } from "./GrowwConnectionPanel";
+import { UpstoxConnectionPanel } from "./UpstoxConnectionPanel";
 import { MarketDataProviderCard } from "./MarketDataProviderCard";
 import { SystemConnectionIndicators } from "@/components/SystemConnectionIndicators";
 import { HighProfitTradesPanel } from "./HighProfitTradesPanel";
@@ -15,31 +15,38 @@ export function ApiKeysSection() {
   const { keyStatus } = useAdmin();
   const { fresh, busy, rotate, revoke, dismiss } = useKeyActions();
   const { testingEndpoint, testResult, setTestResult, runLiveTest } = useApiKeyTester();
-  const [serverGrowwConnected, setServerGrowwConnected] = useState(false);
-  const [serverGrowwConfigured, setServerGrowwConfigured] = useState(false);
+  const [serverUpstoxConnected, setServerUpstoxConnected] = useState(false);
+  const [serverUpstoxConfigured, setServerUpstoxConfigured] = useState(false);
 
-  const refreshGrowwCount = useCallback(() => {
-    void fetch("/api/groww/status", { headers: { "Cache-Control": "no-store" } })
+  const refreshUpstoxCount = useCallback(() => {
+    void fetch("/api/upstox/status", {
+      credentials: "same-origin",
+      headers: { "Cache-Control": "no-store" },
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { connected?: boolean; configured?: boolean; isExpired?: boolean } | null) => {
         if (d) {
-          setServerGrowwConnected(Boolean(d.connected && !d.isExpired));
-          setServerGrowwConfigured(Boolean(d.configured));
+          setServerUpstoxConnected(Boolean(d.connected && !d.isExpired));
+          setServerUpstoxConfigured(Boolean(d.configured));
         }
       })
       .catch(() => {});
   }, []);
 
   useEffect(() => {
-    refreshGrowwCount();
-    const onUpdate = () => refreshGrowwCount();
-    window.addEventListener("investiq-groww-updated", onUpdate);
-    return () => window.removeEventListener("investiq-groww-updated", onUpdate);
-  }, [refreshGrowwCount]);
+    refreshUpstoxCount();
+    const onUpdate = () => refreshUpstoxCount();
+    window.addEventListener("investiq-upstox-updated", onUpdate);
+    window.addEventListener("investiq-market-data-updated", onUpdate);
+    return () => {
+      window.removeEventListener("investiq-upstox-updated", onUpdate);
+      window.removeEventListener("investiq-market-data-updated", onUpdate);
+    };
+  }, [refreshUpstoxCount]);
 
   const activeCount =
     [keyStatus.nse, keyStatus.global].filter((k) => k.configured).length +
-    (serverGrowwConnected ? 1 : 0);
+    (serverUpstoxConnected ? 1 : 0);
 
   return (
     <div className="space-y-6">
@@ -50,17 +57,26 @@ export function ApiKeysSection() {
             <h3 className="font-display text-lg font-semibold">API Key Management</h3>
             <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">
               {activeCount} Active Credential{activeCount === 1 ? "" : "s"}
-              {serverGrowwConfigured && !serverGrowwConnected ? " · Groww Key Linked" : ""}
+              {serverUpstoxConfigured && !serverUpstoxConnected ? " · Upstox Key Linked" : ""}
             </span>
           </div>
           <p className="mt-1 text-xs text-muted-foreground max-w-2xl leading-relaxed">
-            Manage your primary <strong>Groww Market Data API</strong> connection alongside
-            dedicated REST API keys. Use <strong>Groww Connection</strong> (market-data only, personal
-            account excluded) for live NSE/BSE quotes, historical candles &amp; option chains, the{" "}
-            <strong>1st Key</strong> for NSE F&amp;O research signals, and the{" "}
+            Manage your permanent primary <strong>Upstox Market Data API</strong> connection
+            alongside dedicated REST API keys. Use <strong>Upstox Connection</strong> (market-data
+            only, personal account excluded) for live NSE/BSE quotes, historical candles &amp;
+            option chains, the <strong>1st Key</strong> for NSE F&amp;O research signals, and the{" "}
             <strong>2nd Key</strong> for Global index feeds.
           </p>
           <SystemConnectionIndicators className="mt-3" />
+          {keyStatus.storageConfigured === false && (
+            <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+              Note: Server-side key rotation requires{" "}
+              <code className="font-mono text-amber-100">SUPABASE_SERVICE_ROLE_KEY</code> in
+              deployment env vars (or pre-configure{" "}
+              <code className="font-mono text-amber-100">NSE_FNO_API_KEY</code> /{" "}
+              <code className="font-mono text-amber-100">GLOBAL_API_KEY</code>).
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -80,10 +96,10 @@ export function ApiKeysSection() {
         </div>
       </div>
 
-      {/* SECTION 1: Primary Groww Market Data API Connection */}
-      <GrowwConnectionPanel />
+      {/* SECTION 1: Permanent Primary Upstox Market Data API Connection */}
+      <UpstoxConnectionPanel />
 
-      {/* SECTION 1B: Optional Alternative Market Data Provider */}
+      {/* SECTION 1B: Routing & Optional External Market Data Relay */}
       <MarketDataProviderCard />
 
       {/* SECTION 2: 1st Dedicated Key - NSE F&O */}

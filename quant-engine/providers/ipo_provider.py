@@ -40,7 +40,7 @@ class IndependentIpoDataProvider:
     """
     Phase 11 Authorized Independent IPO Intelligence Provider.
 
-    Groww Trade API covers Equity CASH & Derivatives FNO and does NOT offer
+    Upstox Market Data API covers Equity CASH & Derivatives F&O and does NOT offer
     primary-market IPO endpoints. This provider retrieves verified official IPO data
     from NSE/BSE public issue feeds and strictly separates:
       - `official_data` (NSE/BSE/SEBI/Registrar filing fields)
@@ -172,7 +172,8 @@ class IndependentIpoDataProvider:
 
         return {
             "ok": True,
-            "groww_ipo_endpoint_supported": False,
+            "provider_ipo_endpoint_supported": False,
+            "upstox_ipo_endpoint_supported": False,
             "sources_checked": sources_checked,
             "count": len(records),
             "ipos": list(records.values()),

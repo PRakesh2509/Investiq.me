@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 
 export interface SystemIndicatorsPayload {
-  growwMarketDataApi: "CONNECTED" | "DISCONNECTED";
+  upstoxMarketDataApi: "CONNECTED" | "DISCONNECTED";
   marketDataProvider: "CONNECTED" | "DISCONNECTED";
   quantEngine: "RUNNING" | "STOPPED";
   greeksEngine: "VALID" | "INVALID INPUTS";
   ipoProvider?: "INDEPENDENT_NSE_BSE";
-  groww?: {
+  upstox?: {
     connected?: boolean;
     authStatus?: string;
-    marketDataSubscriptionActive?: boolean;
+    tokenKind?: string;
     expiresAtIst?: string | null;
     lastError?: string | null;
   };
@@ -53,29 +53,27 @@ export function SystemConnectionIndicators({
 
   useEffect(() => {
     load();
-    const onGroww = () => load();
+    const onUpstox = () => load();
     const onMd = () => load();
-    window.addEventListener("investiq-groww-updated", onGroww);
+    window.addEventListener("investiq-upstox-updated", onUpstox);
     window.addEventListener("investiq-market-data-updated", onMd);
     return () => {
-      window.removeEventListener("investiq-groww-updated", onGroww);
+      window.removeEventListener("investiq-upstox-updated", onUpstox);
       window.removeEventListener("investiq-market-data-updated", onMd);
     };
   }, [load]);
 
-  const growwOk = status?.growwMarketDataApi === "CONNECTED";
-  const growwSubMissing = !growwOk && status?.groww?.authStatus === "SUBSCRIPTION_REQUIRED";
-  const growwApprovalNeeded = !growwOk && status?.groww?.authStatus === "APPROVAL_REQUIRED";
-  const growwPendingWarn = growwSubMissing || growwApprovalNeeded;
-  const growwLabel = !status
+  const upstoxOk = status?.upstoxMarketDataApi === "CONNECTED";
+  const upstoxOauthNeeded = !upstoxOk && status?.upstox?.authStatus === "OAUTH_REQUIRED";
+  const upstoxLabel = !status
     ? "CHECKING"
-    : growwOk
+    : upstoxOk
       ? "CONNECTED"
-      : growwSubMissing
-        ? "SUBSCRIPTION REQUIRED"
-        : growwApprovalNeeded
-          ? "APPROVAL REQUIRED"
-          : status.growwMarketDataApi;
+      : upstoxOauthNeeded
+        ? "OAUTH / TOKEN REQUIRED"
+        : status.upstox?.authStatus === "EXPIRED"
+          ? "TOKEN EXPIRED"
+          : status.upstoxMarketDataApi;
   const mdOk = status?.marketDataProvider === "CONNECTED";
   const quantOk = (status?.quantEngine ?? "RUNNING") === "RUNNING";
   const greeksOk = status?.greeksEngine === "VALID";
@@ -96,24 +94,25 @@ export function SystemConnectionIndicators({
     >
       <span
         title={
-          growwOk
-            ? `Groww Market Data API active (Expires ${status?.groww?.expiresAtIst ?? "06:00 AM IST"})`
-            : status?.groww?.lastError || "Connect Groww Market Data credentials in Admin Panel -> API Keys"
+          upstoxOk
+            ? `Upstox Market Data API active (Expires ${status?.upstox?.expiresAtIst ?? "03:30 AM IST"})`
+            : status?.upstox?.lastError ||
+              "Connect Upstox Market Data token or API keys in Admin Panel -> API Keys"
         }
-        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(growwOk, growwPendingWarn)}`}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(upstoxOk, upstoxOauthNeeded)}`}
       >
-        <span className={`h-1.5 w-1.5 rounded-full ${dotCls(growwOk, growwPendingWarn)}`} />
-        GROWW MARKET DATA API: {growwLabel}
+        <span className={`h-1.5 w-1.5 rounded-full ${dotCls(upstoxOk, upstoxOauthNeeded)}`} />
+        UPSTOX MARKET DATA API: {upstoxLabel}
       </span>
 
       <span
         title={
           status?.marketData?.lastError ||
-          `Active Provider: ${status?.marketData?.providerLabel ?? "Groww Market Data API"}`
+          `Active Provider: ${status?.marketData?.providerLabel ?? "Upstox Market Data API"}`
         }
-        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(mdOk, !mdOk && growwOk)}`}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(mdOk, !mdOk && upstoxOk)}`}
       >
-        <span className={`h-1.5 w-1.5 rounded-full ${dotCls(mdOk, !mdOk && growwOk)}`} />
+        <span className={`h-1.5 w-1.5 rounded-full ${dotCls(mdOk, !mdOk && upstoxOk)}`} />
         MARKET DATA PROVIDER: {status ? status.marketDataProvider : "CHECKING"}
       </span>
 
@@ -128,13 +127,17 @@ export function SystemConnectionIndicators({
       <span
         title={
           status?.greeks?.errors?.length
-            ? status.greeks.errors.join(" · ")
-            : "Independent Generalized BSM / Black-76 IV & Greeks Solver"
+            ? status.greeks.errors.join(" | ")
+            : greeksOk
+              ? `Proprietary BSM Greeks verified (${status?.greeks?.validContracts ?? 0} valid contracts)`
+              : "Valid market premiums required for independent BSM Greeks"
         }
-        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(greeksOk, !mdOk)}`}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(greeksOk, status?.greeksEngine === "INVALID INPUTS")}`}
       >
-        <span className={`h-1.5 w-1.5 rounded-full ${dotCls(greeksOk, !mdOk)}`} />
-        GREEKS ENGINE: {status ? status.greeksEngine : "INVALID INPUTS"}
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${dotCls(greeksOk, status?.greeksEngine === "INVALID INPUTS")}`}
+        />
+        GREEKS ENGINE: {status ? status.greeksEngine : "VALIDATING"}
       </span>
     </div>
   );

@@ -1,4 +1,4 @@
-// Nifty 100 universe with sector tags. Clean symbols for Groww Market Data live feeds.
+// Nifty 100 universe with sector tags. Clean symbols for Upstox Market Data live feeds.
 // Used for live movers, sector heatmap, and pre-market / post-market Telegram scans.
 export interface NiftyStock {
   symbol: string;

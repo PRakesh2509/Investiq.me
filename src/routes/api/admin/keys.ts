@@ -4,6 +4,7 @@ import {
   MIN_MANAGED_KEY_LENGTH,
   getEnvKeys,
   getServiceClient,
+  isServiceRoleConfigured,
   readStoredKeys,
   sha256Hex,
   type KeyScope,
@@ -43,7 +44,11 @@ export const Route = defineApiRoute("/api/admin/keys")({
                 : null,
           };
         };
-        return adminJson({ nse: view("nse"), global: view("global") });
+        return adminJson({
+          nse: view("nse"),
+          global: view("global"),
+          storageConfigured: isServiceRoleConfigured(),
+        });
       },
 
       /** POST { scope, key }: store sha256(key), replacing the previous key (rotation). */

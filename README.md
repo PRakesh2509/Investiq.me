@@ -22,7 +22,7 @@ src/
                        alert, Telegram bot. All require authentication.
   components/          UI (terminal, option chain, tradingview widgets, shadcn/ui in ui/)
   context/             Client state: AdminContext, OnboardingContext
-  lib/                 Data engines and services (Groww, Upstox, InvestIQ Greeks, IPO,
+  lib/                 Data engines and services (Upstox, InvestIQ Greeks, IPO,
                        funds, F&O engine, Greeks, scoring, backtest, regime detection)
     *.server.ts        Server-only modules (secrets, service-role Supabase, provider tokens).
                        Never import these from client code.
@@ -118,10 +118,10 @@ request time via `process.env` (available on Workers through the `nodejs_compat`
 | `TELEGRAM_BOT_TOKEN`                                                                                                       | **yes** | Telegram bot                                                                 |
 | `TELEGRAM_CHAT_ID`                                                                                                         | no      | Alert recipients (comma-separated)                                           |
 | `GEMINI_API_KEY`, `LOVABLE_API_KEY`                                                                                        | **yes** | AI providers                                                                 |
-| `GROWW_API_KEY`, `GROWW_API_SECRET`                                                                                        | **yes** | Groww Market Data API                                                        |
-| `GROWW_TOTP_SECRET`, `GROWW_ACCESS_TOKEN`                                                                                  | no      | Optional TOTP secret or daily Groww access token                             |
+| `UPSTOX_ANALYTICS_TOKEN`                                                                                                   | **yes** | Upstox 1-Year Read-Only Market Data Token (recommended)                      |
+| `UPSTOX_API_KEY`, `UPSTOX_API_SECRET`, `UPSTOX_ACCESS_TOKEN`                                                               | **yes** | Upstox OAuth App credentials & daily access token (`03:30 AM IST` reset)     |
+| `UPSTOX_REDIRECT_URI`                                                                                                      | no      | Upstox OAuth callback URL (`https://www.investiqq.me/api/upstox/callback`)   |
 | `QUANT_ENGINE_URL`, `VITE_QUANT_API_URL`                                                                                   | no      | Python FastAPI Quant Engine URL (`./quant-engine`, default `:8000`)          |
-| `UPSTOX_ACCESS_TOKEN`, `UPSTOX_CLIENT_ID`, `UPSTOX_CLIENT_SECRET`                                                          | no      | Optional alternative Upstox market data feed                                 |
 | `ENABLE_GLOBAL_OPTIONS_FEED`                                                                                               | no      | `true` enables the delayed CBOE US options feed (check its terms first)      |
 | `RSI_SHEET_URL`, `RSI_SHEET_NAME`                                                                                          | no      | Google Sheet for the RSI alert                                               |
 | `ALLOW_MOCK_DATA`                                                                                                          | no      | `true` enables synthetic data. Leave unset in production                     |
@@ -140,7 +140,7 @@ npx wrangler secret put TELEGRAM_CHAT_ID
 npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put NSE_FNO_API_KEY
 npx wrangler secret put GLOBAL_API_KEY
-# ...plus any market-data provider keys you use (GROWW_*, UPSTOX_*)
+# ...plus Upstox Market Data keys (UPSTOX_ANALYTICS_TOKEN / UPSTOX_API_KEY / UPSTOX_API_SECRET)
 ```
 
 Generate random secrets with `openssl rand -hex 32`. Non-secret values (`PROD_URL`,

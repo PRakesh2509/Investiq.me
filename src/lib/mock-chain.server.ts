@@ -9,7 +9,7 @@ import type {
   UiOptionChain as OptionChain,
   UiOptionRow as OptionRow,
   UiOptionSide as OptionSide,
-} from "./groww-chain-adapter.server.ts";
+} from "./upstox-chain-adapter.server.ts";
 import type { AiTradePlan, PremiumTrade } from "./ai-trades";
 import { allowMockData, nextThursdayISO } from "./provider-utils";
 

@@ -5,7 +5,7 @@ import { parseChatIds } from "@/lib/telegram.server";
 /**
  * F&O alert dispatcher (manual & test trigger).
  *
- * Pulls live derivatives data from Groww Market Data API v1, generates Grade A+ sniper trades,
+ * Pulls live derivatives data from Upstox Market Data API v2/v3, generates Grade A+ sniper trades,
  * and pushes them directly to Telegram using the boxed card layout with
  * the F&O Alerts button.
  * Requires CRON_SECRET or Admin Session.
@@ -60,7 +60,7 @@ export const Route = defineApiRoute("/api/fno-alert")({
               expiry,
               trades: plan.trades.length,
               notified,
-              feedSource: "Groww Market Data Live Feed",
+              feedSource: "Upstox Market Data Live Feed",
             },
             { headers: { "cache-control": "no-store" } },
           );

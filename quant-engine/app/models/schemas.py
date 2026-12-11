@@ -61,7 +61,7 @@ class MarketTick(BaseModel):
     exchange_timestamp: Optional[datetime] = None
     received_at: datetime
     update_interval_ms: Optional[float] = None
-    data_source: str = "groww"
+    data_source: str = "upstox"
 
 
 class OptionContractQuote(BaseModel):
@@ -147,7 +147,7 @@ class GreeksValidationEntry(BaseModel):
     iv_abs_diff: Optional[float] = None
     iv_pct_diff: Optional[float] = None
     validation_status: str = "OK"
-    source: str = "INDEPENDENT_BSM_OVER_GROWW_MARKET_DATA"
+    source: str = "INDEPENDENT_BSM_OVER_UPSTOX_MARKET_DATA"
 
 
 class FactorScoreDetail(BaseModel):

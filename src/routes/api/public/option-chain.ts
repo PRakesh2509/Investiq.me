@@ -10,7 +10,7 @@ import { defineApiRoute } from "../../../lib/api-route.ts";
  * (checked against the OPTION_CHAIN_API_KEY secret; comma-separated list allowed).
  * CORS is open so any external site can call it with the key.
  *
- * Data comes from the authorized Groww Market Data feed only; the response carries `dataSource`,
+ * Data comes from the authorized Upstox Market Data feed only; the response carries `dataSource`,
  * `isSimulated` and `freshnessStatus` so consumers can tell how current it is.
  */
 
@@ -47,11 +47,11 @@ export const Route = defineApiRoute("/api/public/option-chain")({
       OPTIONS: async () => new Response(null, { status: 204, headers: CORS }),
       GET: async ({ request }) => {
         const {
-          GROWW_UNDERLYINGS,
-          GrowwChainUnavailableError,
-          fetchGrowwUiExpiries,
-          fetchGrowwUiOptionChain,
-        } = await import("../../../lib/groww-chain-adapter.server.ts");
+          UPSTOX_UNDERLYINGS,
+          UpstoxChainUnavailableError,
+          fetchUpstoxUiExpiries,
+          fetchUpstoxUiOptionChain,
+        } = await import("../../../lib/upstox-chain-adapter.server.ts");
         const {
           classifyFreshness,
           isMarketOpenAt,
@@ -79,13 +79,13 @@ export const Route = defineApiRoute("/api/public/option-chain")({
           let instrumentKey = (url.searchParams.get("instrument_key") ?? "").trim();
 
           if (!instrumentKey && symbol) {
-            const match = GROWW_UNDERLYINGS.find((u) => u.label === symbol);
+            const match = UPSTOX_UNDERLYINGS.find((u) => u.label === symbol);
             if (!match) {
               return json(
                 {
                   ok: false,
                   error: `Unknown symbol "${symbol.replace(/[^A-Z0-9 &._-]/g, "")}"`,
-                  supported: GROWW_UNDERLYINGS.map((u) => u.label),
+                  supported: UPSTOX_UNDERLYINGS.map((u) => u.label),
                 },
                 400,
               );
@@ -97,7 +97,7 @@ export const Route = defineApiRoute("/api/public/option-chain")({
               {
                 ok: false,
                 error: "symbol or instrument_key is required",
-                supported: GROWW_UNDERLYINGS.map((u) => u.label),
+                supported: UPSTOX_UNDERLYINGS.map((u) => u.label),
               },
               400,
             );
@@ -110,14 +110,14 @@ export const Route = defineApiRoute("/api/public/option-chain")({
             return json({ ok: false, error: "invalid expiry (expected YYYY-MM-DD)" }, 400);
           }
 
-          const expiries = await fetchGrowwUiExpiries(instrumentKey);
+          const expiries = await fetchUpstoxUiExpiries(instrumentKey);
           const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
           const expiry = requested || pickNearestExpiry(expiries, today);
           if (!expiry) {
             return json({ ok: false, error: "No expiries available for this instrument" }, 404);
           }
 
-          const chain = await fetchGrowwUiOptionChain(instrumentKey, expiry);
+          const chain = await fetchUpstoxUiOptionChain(instrumentKey, expiry);
           const now = Date.now();
           const marketOpen = isMarketOpenAt(new Date(now), false);
           const freshnessStatus = chain.stale
@@ -134,12 +134,12 @@ export const Route = defineApiRoute("/api/public/option-chain")({
             ok: true,
             expiries,
             chain,
-            dataSource: "groww",
+            dataSource: "upstox",
             isSimulated: false,
             freshnessStatus,
           });
         } catch (e) {
-          if (e instanceof GrowwChainUnavailableError) {
+          if (e instanceof UpstoxChainUnavailableError) {
             return json(
               {
                 ok: false,

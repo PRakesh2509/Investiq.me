@@ -36,12 +36,12 @@ export default function OptionChain() {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<string[] | null>(null);
   const [tokenExpired, setTokenExpired] = useState(false);
-  const [growwConnected, setGrowwConnected] = useState<boolean | null>(null);
-  const [growwStatusMsg, setGrowwStatusMsg] = useState<string | null>(null);
+  const [upstoxConnected, setUpstoxConnected] = useState<boolean | null>(null);
+  const [upstoxStatusMsg, setUpstoxStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const syncStatus = () => {
-      void fetch("/api/groww/status", { headers: { "Cache-Control": "no-store" } })
+      void fetch("/api/upstox/status", { headers: { "Cache-Control": "no-store" } })
         .then((r) => (r.ok ? r.json() : null))
         .then(
           (
@@ -59,7 +59,7 @@ export default function OptionChain() {
           ) => {
             if (!d) return;
             const err = d.lastError ?? d.authError;
-            setGrowwConnected(Boolean(d.connected));
+            setUpstoxConnected(Boolean(d.connected));
             setTokenExpired(
               Boolean(
                 d.statusCode === "TOKEN_EXPIRED" ||
@@ -68,30 +68,31 @@ export default function OptionChain() {
               ),
             );
             if (!d.configured) {
-              setGrowwStatusMsg("Groww Market Data API key is not connected in Admin Panel -> API Keys.");
+              setUpstoxStatusMsg("Upstox Market Data API credential is not connected in Admin Panel -> API Keys.");
             } else if (d.statusCode === "TOKEN_EXPIRED" || d.authStatus === "EXPIRED") {
-              setGrowwStatusMsg(err || `Groww token expired (${d.validUntil ?? "06:00 AM IST"}).`);
+              setUpstoxStatusMsg(err || `Upstox token expired (${d.validUntil ?? "03:30 AM IST"}).`);
             } else if (
               d.statusCode === "APPROVAL_REQUIRED" ||
+              d.statusCode === "OAUTH_REQUIRED" ||
               d.statusCode === "SUBSCRIPTION_INACTIVE"
             ) {
-              setGrowwStatusMsg(err || "Groww daily approval or Market Data subscription required.");
+              setUpstoxStatusMsg(err || "Upstox OAuth approval or Market Data token required.");
             } else if (d.statusCode === "AUTH_REJECTED") {
-              setGrowwStatusMsg(`Groww API rejected authentication (${err ?? "HTTP 401"}).`);
+              setUpstoxStatusMsg(`Upstox API rejected authentication (${err ?? "HTTP 401"}).`);
             } else if (d.expiringSoon && typeof d.minutesRemaining === "number") {
-              setGrowwStatusMsg(
-                `Groww Access Token expires in ${d.minutesRemaining}m (${d.validUntil ?? ""}) — renew soon in Admin Panel.`,
+              setUpstoxStatusMsg(
+                `Upstox Access Token expires in ${d.minutesRemaining}m (${d.validUntil ?? ""}) — renew soon in Admin Panel.`,
               );
             } else {
-              setGrowwStatusMsg(null);
+              setUpstoxStatusMsg(null);
             }
           },
         )
         .catch(() => {});
     };
     syncStatus();
-    window.addEventListener("investiq-groww-updated", syncStatus);
-    return () => window.removeEventListener("investiq-groww-updated", syncStatus);
+    window.addEventListener("investiq-upstox-updated", syncStatus);
+    return () => window.removeEventListener("investiq-upstox-updated", syncStatus);
   }, []);
 
   /* filters */
@@ -452,11 +453,11 @@ export default function OptionChain() {
     return (
       <div className="space-y-5">
         <SystemConnectionIndicators instrument={selected?.label} />
-        {growwConnected === false && growwStatusMsg && (
+        {upstoxConnected === false && upstoxStatusMsg && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
             <span className="inline-flex items-center gap-2 font-medium">
               <PlugZap className="h-4 w-4 text-rose-400 shrink-0" />
-              {growwStatusMsg}
+              {upstoxStatusMsg}
             </span>
             <Link
               to="/desktop/admin"
@@ -476,18 +477,18 @@ export default function OptionChain() {
           <div className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-6 text-center">
             <KeyRound className="mx-auto h-7 w-7 text-amber-400" />
             <h2 className="mt-2 font-display text-lg font-semibold">
-              {growwStatusMsg || "Groww Option Chain unavailable"}
+              {upstoxStatusMsg || "Upstox Option Chain unavailable"}
             </h2>
             <p className="mx-auto mt-1 max-w-lg text-xs text-muted-foreground">
               {error ??
-                "Authenticate Groww Market Data API in Admin Panel (read-only market data endpoints only; personal account excluded)."}
+                "Authenticate Upstox Market Data API in Admin Panel (read-only market data endpoints only; personal account excluded)."}
             </p>
           </div>
         ) : (
           <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5">
             <div className="flex items-center gap-2 font-semibold text-amber-200 text-sm">
               <AlertTriangle className="h-4 w-4 text-amber-400" />{" "}
-              {error || "Groww Option Chain unavailable"}
+              {error || "Upstox Option Chain unavailable"}
             </div>
             <ul className="mt-2 space-y-1 text-xs">
               {missing?.map((m) => (
@@ -608,7 +609,7 @@ export default function OptionChain() {
       )}
 
       <p className="text-[11px] text-muted-foreground">
-        Market data sourced via Groww Market Data API v1 (server-side, personal endpoints excluded)
+        Market data sourced via Upstox Market Data API v2/v3 (server-side, personal endpoints excluded)
         or configured authorized feed. Educational research use only — not investment advice.
       </p>
     </div>

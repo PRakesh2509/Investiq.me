@@ -462,7 +462,7 @@ export default function LandingPage() {
                 {
                   icon: BarChart3,
                   title: "Live charts & F&O signals",
-                  body: "Real-time Groww Market Data feed with CPR, Camarilla and pivot-confluence F&O setups.",
+                  body: "Real-time Upstox Market Data feed with CPR, Camarilla and pivot-confluence F&O setups.",
                   lead: false,
                 },
                 {

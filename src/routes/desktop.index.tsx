@@ -36,7 +36,7 @@ export default function DesktopDashboard() {
   const navigate = useNavigate();
   const [quotes, setQuotes] = useState<LiveQuote[]>([]);
   const [indices, setIndices] = useState<LiveQuote[]>([]);
-  const [feedSource, setFeedSource] = useState<string>("Groww Live Market Data");
+  const [feedSource, setFeedSource] = useState<string>("Upstox Live Market Data");
   const [loading, setLoading] = useState(false);
   const loadingRef = useRef(false);
   const [live, setLive] = useState(true);
@@ -194,7 +194,7 @@ export default function DesktopDashboard() {
             <h2 className="font-display text-lg font-semibold">Market indices</h2>
             <button
               onClick={() => navigate("/desktop/admin")}
-              title="Click to manage Groww Market Data feed in Admin Panel"
+              title="Click to manage Upstox Market Data feed in Admin Panel"
               className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-400 hover:bg-emerald-500/20 transition cursor-pointer"
             >
               <Zap className="h-3 w-3" />

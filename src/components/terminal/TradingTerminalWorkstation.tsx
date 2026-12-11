@@ -42,7 +42,7 @@ export default function TradingTerminalWorkstation() {
 
   const loadBrokerStatus = useCallback(async () => {
     try {
-      const r = await fetch("/api/groww/status", { headers: { Accept: "application/json" } });
+      const r = await fetch("/api/upstox/status", { headers: { Accept: "application/json" } });
       if (!r.ok) return;
       const s = (await r.json()) as WorkstationBrokerStatus;
       setBrokerStatus(s);
@@ -59,11 +59,11 @@ export default function TradingTerminalWorkstation() {
       setFeedRefreshNonce((n) => n + 1);
     };
     window.addEventListener("focus", onRefreshEvent);
-    window.addEventListener("investiq-groww-updated", onRefreshEvent);
+    window.addEventListener("investiq-upstox-updated", onRefreshEvent);
     return () => {
       clearInterval(timer);
       window.removeEventListener("focus", onRefreshEvent);
-      window.removeEventListener("investiq-groww-updated", onRefreshEvent);
+      window.removeEventListener("investiq-upstox-updated", onRefreshEvent);
     };
   }, [loadBrokerStatus]);
 
@@ -143,18 +143,18 @@ export default function TradingTerminalWorkstation() {
       {!cfg.isGlobal &&
         (brokerStatus?.configured === false ||
           data?.tokenStatus?.configured === false ||
-          data?.grade === "GROWW_NOT_CONNECTED") && (
+          data?.grade === "UPSTOX_NOT_CONNECTED") && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/40 p-3.5 text-xs text-rose-200 shadow-md backdrop-blur"
         >
           <div className="space-y-0.5">
             <div className="font-bold uppercase tracking-wider text-rose-400">
-              🔌 GROWW MARKET DATA API NOT CONNECTED
+              🔌 UPSTOX MARKET DATA API NOT CONNECTED
             </div>
             <p className="text-rose-200/90">
-              No active Groww Market Data API credential is configured on the server. Add your
-              Groww API credentials in <strong>Admin Panel → API Keys</strong> (market data only,
+              No active Upstox Market Data API credential is configured on the server. Add your
+              Upstox API credentials in <strong>Admin Panel → API Keys</strong> (market data only,
               personal account excluded) to stream live F&amp;O feeds, candles, option chain &amp;
               Greeks.
             </p>
@@ -164,7 +164,7 @@ export default function TradingTerminalWorkstation() {
               to="/desktop/admin"
               className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-rose-600 transition"
             >
-              Connect Groww in Admin
+              Connect Upstox in Admin
             </Link>
           </div>
         </div>
@@ -180,12 +180,12 @@ export default function TradingTerminalWorkstation() {
         >
           <div className="flex items-center gap-2.5">
             <span className="font-bold uppercase tracking-wider text-amber-400">
-              ⏳ GROWW TOKEN EXPIRING SOON:
+              ⏳ UPSTOX TOKEN EXPIRING SOON:
             </span>
             <span>
-              Your Groww Access Token expires in{" "}
+              Your Upstox Access Token expires in{" "}
               <strong>{brokerStatus.minutesRemaining ?? "under 30"} min</strong> (
-              {brokerStatus.validUntil ?? "06:00 AM IST"}). Renew it now in Admin Panel to avoid feed interruption.
+              {brokerStatus.validUntil ?? "03:30 AM IST"}). Renew it now in Admin Panel to avoid feed interruption.
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -210,8 +210,8 @@ export default function TradingTerminalWorkstation() {
           <div className="flex items-center gap-2.5">
             <span className="font-bold uppercase tracking-wider text-rose-400">
               {brokerStatus?.statusCode === "AUTH_REJECTED"
-                ? "🚨 GROWW AUTHENTICATION REJECTED:"
-                : "🚨 GROWW ACCESS TOKEN EXPIRED:"}
+                ? "🚨 UPSTOX AUTHENTICATION REJECTED:"
+                : "🚨 UPSTOX ACCESS TOKEN EXPIRED:"}
             </span>
             <span>
               {(brokerStatus?.lastError ?? brokerStatus?.authError ?? data?.tokenStatus?.authError)
@@ -235,7 +235,7 @@ export default function TradingTerminalWorkstation() {
       )}
 
       {!cfg.isGlobal &&
-        (!data || data.grade === "GROWW_UNAVAILABLE" || data.spotPrice <= 0) &&
+        (!data || data.grade === "UPSTOX_UNAVAILABLE" || data.spotPrice <= 0) &&
         (data?.tokenStatus?.statusCode === "APPROVAL_REQUIRED" ||
           data?.tokenStatus?.statusCode === "SUBSCRIPTION_INACTIVE" ||
           brokerStatus?.statusCode === "APPROVAL_REQUIRED" ||
@@ -246,12 +246,12 @@ export default function TradingTerminalWorkstation() {
         >
           <div className="space-y-0.5">
             <span className="font-bold uppercase tracking-wider text-amber-400">
-              ℹ️ GROWW APPROVAL OR SUBSCRIPTION REQUIRED:
+              ℹ️ UPSTOX APPROVAL OR TOKEN REQUIRED:
             </span>{" "}
             <span>
               {data?.tokenStatus?.authError ??
                 brokerStatus?.authError ??
-                "Groww daily approval (before 06:00 AM IST reset) or Market Data API permission is required — or switch to"}{" "}
+                "Upstox daily OAuth approval (03:30 AM IST reset) or valid read-only Analytics Token is required — or switch to"}{" "}
               <strong>GLOBAL (S&amp;P 500, NASDAQ 100, DOW JONES)</strong> for live TradingView
               data.
             </span>
@@ -260,13 +260,13 @@ export default function TradingTerminalWorkstation() {
             to="/desktop/admin"
             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-amber-950 hover:bg-amber-400 transition"
           >
-            Check Groww Status
+            Check Upstox Status
           </Link>
         </div>
       )}
 
       {!cfg.isGlobal &&
-        data?.grade === "GROWW_UNAVAILABLE" &&
+        data?.grade === "UPSTOX_UNAVAILABLE" &&
         data?.tokenStatus?.statusCode === "CONNECTED" && (
         <div
           role="alert"
@@ -274,7 +274,7 @@ export default function TradingTerminalWorkstation() {
         >
           <div className="flex items-center gap-2">
             <span className="font-bold uppercase tracking-wider text-amber-400">
-              ⚠️ GROWW FEED STATUS:
+              ⚠️ UPSTOX FEED STATUS:
             </span>
             <span>
               {data.rationale} · Last check: <strong>{data.timestampIst}</strong>
@@ -284,7 +284,7 @@ export default function TradingTerminalWorkstation() {
             onClick={() => refresh(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/20 px-3 py-1 font-mono text-xs font-bold text-amber-200 hover:bg-amber-500/30 transition"
           >
-            Retry Groww Feed
+            Retry Upstox Feed
           </button>
         </div>
       )}

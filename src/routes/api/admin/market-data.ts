@@ -4,16 +4,14 @@ import {
   clearMarketDataProviderConfig,
   ensureMarketDataProviderLoaded,
   getMarketDataProviderStatus,
-  maskSecret,
   sanitizeProviderUrl,
   saveMarketDataProviderConfig,
   type MarketDataProviderKind,
 } from "../../../lib/market-data-store.server.ts";
 import {
-  ensureGrowwCredentialsLoaded,
-  getUnifiedGrowwStatus,
-} from "../../../lib/groww-token-store.server.ts";
-import { verifyUpstoxToken } from "../../../lib/upstox.server.ts";
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+} from "../../../lib/upstox-token-store.server.ts";
 import { fetchWithRetry, safeErrorMessage } from "../../../lib/provider-utils.ts";
 
 export const Route = defineApiRoute("/api/admin/market-data")({
@@ -24,7 +22,7 @@ export const Route = defineApiRoute("/api/admin/market-data")({
         const denied = await requireAdmin(request);
         if (denied) return denied;
 
-        await Promise.all([ensureMarketDataProviderLoaded(), ensureGrowwCredentialsLoaded()]);
+        await Promise.all([ensureMarketDataProviderLoaded(), ensureUpstoxCredentialsLoaded()]);
         const md = getMarketDataProviderStatus();
         return adminJson({
           ok: true,
@@ -59,52 +57,15 @@ export const Route = defineApiRoute("/api/admin/market-data")({
             ok: true,
             ...cleared,
             ...getMarketDataProviderStatus(),
-            message: "Alternative Market Data Provider disconnected cleanly.",
+            message: "External Market Data Relay disconnected cleanly (Primary Upstox active).",
           });
         }
 
         await ensureMarketDataProviderLoaded();
         const action = body.action === "save" ? "save" : "test";
         const provider: MarketDataProviderKind =
-          body.provider === "upstox" || body.provider === "custom_rest" || body.provider === "groww"
-            ? body.provider
-            : "groww";
+          body.provider === "custom_rest" ? "custom_rest" : "upstox";
         const verifiedAt = new Date().toISOString();
-
-        if (provider === "upstox") {
-          const token = String(body.accessToken || "").trim();
-          if (!token) {
-            return adminJson({ ok: false, error: "Upstox Access Token is required." }, 400);
-          }
-          const check = await verifyUpstoxToken(token);
-          if (!check.ok) {
-            return adminJson(
-              { ok: false, error: check.error || "Upstox token verification failed." },
-              401,
-            );
-          }
-          if (action === "test") {
-            return adminJson({
-              ok: true,
-              provider: "upstox",
-              maskedCredential: maskSecret(token),
-              verifiedAt,
-              message: `Verified Upstox v2 profile (${check.userName || check.userId || "active"}).`,
-            });
-          }
-          const saveRes = await saveMarketDataProviderConfig({
-            provider: "upstox",
-            accessToken: token,
-            providerLabel: body.providerLabel?.trim() || "Upstox v2 Authorized Feed",
-            validatedAt: verifiedAt,
-          });
-          return adminJson({
-            ok: true,
-            ...saveRes,
-            ...getMarketDataProviderStatus(),
-            message: `Upstox v2 Market Data Provider activated (${check.userName || check.userId || "active"}).`,
-          });
-        }
 
         if (provider === "custom_rest") {
           const baseUrl = sanitizeProviderUrl(body.baseUrl);
@@ -161,17 +122,17 @@ export const Route = defineApiRoute("/api/admin/market-data")({
           });
         }
 
-        // groww: verify active Groww Market Data authorization & activate Groww primary
-        await ensureGrowwCredentialsLoaded();
-        const growwStatus = getUnifiedGrowwStatus();
-        if (!growwStatus.connected || growwStatus.isExpired) {
+        // upstox: verify active Upstox Market Data authorization & activate Upstox primary
+        await ensureUpstoxCredentialsLoaded();
+        const upstoxStatus = getUnifiedUpstoxStatus();
+        if (!upstoxStatus.connected || upstoxStatus.isExpired) {
           return adminJson(
             {
               ok: false,
               error:
-                growwStatus.lastError ||
-                "Connect Groww Market Data API credentials first under Groww Connection.",
-              growwStatus,
+                upstoxStatus.lastError ||
+                "Connect Upstox Market Data API credentials first under Upstox Connection.",
+              upstoxStatus,
             },
             401,
           );
@@ -179,21 +140,21 @@ export const Route = defineApiRoute("/api/admin/market-data")({
         if (action === "test") {
           return adminJson({
             ok: true,
-            provider: "groww",
+            provider: "upstox",
             verifiedAt,
-            message: "Groww Market Data API verified Active.",
+            message: "Upstox Market Data API verified Active.",
           });
         }
         const saveRes = await saveMarketDataProviderConfig({
-          provider: "groww",
-          providerLabel: "Groww Market Data API",
-          validatedAt: growwStatus.validatedAt || verifiedAt,
+          provider: "upstox",
+          providerLabel: "Upstox Market Data API",
+          validatedAt: upstoxStatus.validatedAt || verifiedAt,
         });
         return adminJson({
           ok: true,
           ...saveRes,
           ...getMarketDataProviderStatus(),
-          message: "Groww Market Data API activated as primary provider.",
+          message: "Upstox Market Data API activated as primary provider.",
         });
       },
     },

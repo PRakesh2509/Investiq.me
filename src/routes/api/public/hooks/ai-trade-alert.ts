@@ -53,23 +53,20 @@ export const Route = defineApiRoute("/api/public/hooks/ai-trade-alert")({
           if (!token) return hookFailure("TELEGRAM_BOT_TOKEN not configured", 503);
           const chatIds = resolveChatIds(body?.chatIds);
 
-          const { ensureGrowwCredentialsLoaded, getUnifiedGrowwStatus } = await import(
-            "@/lib/groww-token-store.server.ts"
+          const { ensureUpstoxCredentialsLoaded, getUnifiedUpstoxStatus } = await import(
+            "@/lib/upstox-token-store.server.ts"
           );
-          const { sendTelegramGrowwTokenWarning } = await import("@/lib/telegram.server.ts");
+          const { sendTelegramUpstoxTokenWarning } = await import("@/lib/telegram.server.ts");
           const { claimOnce, releaseClaim } = await import("@/lib/hook-dedupe.server.ts");
           const { dateStr: today } = getIstTime();
 
-          await ensureGrowwCredentialsLoaded(true);
-          const tokenStatus = getUnifiedGrowwStatus();
-          if (
-            tokenStatus.authStatus === "SUBSCRIPTION_REQUIRED" ||
-            tokenStatus.authStatus === "APPROVAL_REQUIRED"
-          ) {
-            await sendTelegramGrowwTokenWarning(tokenStatus.lastError ?? undefined);
+          await ensureUpstoxCredentialsLoaded(true);
+          const tokenStatus = getUnifiedUpstoxStatus();
+          if (tokenStatus.authStatus === "OAUTH_REQUIRED") {
+            await sendTelegramUpstoxTokenWarning(tokenStatus.lastError ?? undefined);
             return Response.json({
               ok: false,
-              error: `GROWW_${tokenStatus.authStatus}`,
+              error: `UPSTOX_${tokenStatus.authStatus}`,
               validUntil: tokenStatus.validUntil,
             });
           }
@@ -77,16 +74,16 @@ export const Route = defineApiRoute("/api/public/hooks/ai-trade-alert")({
             tokenStatus.configured &&
             (tokenStatus.isExpired || tokenStatus.authStatus === "AUTH_ERROR")
           ) {
-            await sendTelegramGrowwTokenWarning(
+            await sendTelegramUpstoxTokenWarning(
               tokenStatus.lastError ??
-                `Groww token expired (${tokenStatus.validUntil ?? "06:00 AM IST daily"})`,
+                `Upstox token expired (${tokenStatus.validUntil ?? "03:30 AM IST daily"})`,
             );
             return Response.json({
               ok: false,
               error:
                 tokenStatus.authStatus === "AUTH_ERROR"
-                  ? "GROWW_AUTH_REJECTED"
-                  : "GROWW_TOKEN_EXPIRED",
+                  ? "UPSTOX_AUTH_REJECTED"
+                  : "UPSTOX_TOKEN_EXPIRED",
               validUntil: tokenStatus.validUntil,
               lastError: tokenStatus.lastError,
             });

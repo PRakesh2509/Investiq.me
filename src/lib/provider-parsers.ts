@@ -76,10 +76,10 @@ export interface ChartData {
 }
 
 /* ----------------------------------------------------------------------------------------- */
-/* Normalized Chain Interfaces & Groww v1 Parsers                                            */
+/* Normalized Chain Interfaces & Upstox Candles Parsers                                      */
 /* ----------------------------------------------------------------------------------------- */
 
-export interface GrowwCandlePoint {
+export interface UpstoxCandlePoint {
   /** epoch ms */
   t: number;
   price: number;
@@ -89,27 +89,38 @@ export interface GrowwCandlePoint {
   low: number;
 }
 
-const GrowwCandleEnvelope = z.object({
+const UpstoxCandleEnvelope = z.object({
+  data: z
+    .object({
+      candles: z.array(z.array(z.unknown())).optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
   candles: z.array(z.array(z.unknown())).optional().catch(undefined),
 });
 
-export function parseGrowwCandles(json: unknown): GrowwCandlePoint[] {
-  const root = z.object({ payload: z.unknown().optional() }).passthrough().safeParse(json);
-  const body = root.success ? (root.data.payload ?? json) : json;
-  const env = GrowwCandleEnvelope.safeParse(body);
-  if (!env.success || !env.data.candles) return [];
-  const out: GrowwCandlePoint[] = [];
-  for (const row of env.data.candles) {
+export function parseUpstoxCandles(json: unknown): UpstoxCandlePoint[] {
+  const env = UpstoxCandleEnvelope.safeParse(json);
+  const rawCandles = env.success ? (env.data.data?.candles ?? env.data.candles) : undefined;
+  if (!rawCandles) return [];
+  const out: UpstoxCandlePoint[] = [];
+  for (const row of rawCandles) {
     if (!Array.isArray(row) || row.length < 5) continue;
-    const rawT = Number(row[0]);
+    const rawTs = row[0];
+    const tMs =
+      typeof rawTs === "number"
+        ? rawTs > 1e11
+          ? rawTs
+          : rawTs * 1000
+        : Date.parse(String(rawTs));
     const o = Number(row[1]);
     const h = Number(row[2]);
     const l = Number(row[3]);
     const c = Number(row[4]);
     const v = Number(row[5] ?? 0);
-    if (!Number.isFinite(rawT) || !Number.isFinite(c) || c <= 0) continue;
+    if (!Number.isFinite(tMs) || !Number.isFinite(c) || c <= 0) continue;
     out.push({
-      t: rawT > 1e11 ? rawT : rawT * 1000,
+      t: tMs,
       open: Number.isFinite(o) && o > 0 ? o : c,
       high: Number.isFinite(h) && h > 0 ? h : c,
       low: Number.isFinite(l) && l > 0 ? l : c,
@@ -141,93 +152,6 @@ export interface ParsedChainRow {
   strike: number;
   ce: ParsedChainLeg;
   pe: ParsedChainLeg;
-}
-
-export interface ParsedGrowwChain {
-  spot?: number;
-  expiry?: string;
-  rows: ParsedChainRow[];
-}
-
-const GrowwLegSchema = z
-  .object({
-    ltp: optNum,
-    last_price: optNum,
-    open_interest: optNum,
-    oi: optNum,
-    prev_oi: optNum,
-    volume: optNum,
-    iv: optNum,
-    implied_volatility: optNum,
-    greeks: z
-      .object({
-        delta: optNum,
-        gamma: optNum,
-        theta: optNum,
-        vega: optNum,
-        rho: optNum,
-        iv: optNum,
-      })
-      .optional()
-      .catch(undefined),
-  })
-  .passthrough();
-
-function growwLegFrom(raw: unknown): ParsedChainLeg {
-  const p = GrowwLegSchema.safeParse(raw ?? {});
-  if (!p.success) return {};
-  const l = p.data;
-  const g = l.greeks;
-  return {
-    ltp: l.ltp ?? l.last_price,
-    oi: l.open_interest ?? l.oi,
-    prevOi: l.prev_oi,
-    volume: l.volume,
-    iv: g?.iv ?? l.iv ?? l.implied_volatility,
-    delta: g?.delta,
-    gamma: g?.gamma,
-    theta: g?.theta,
-    vega: g?.vega,
-    rho: g?.rho,
-  };
-}
-
-export function parseGrowwOptionChain(json: unknown): ParsedGrowwChain | null {
-  if (typeof json !== "object" || json === null) return null;
-  const root = (json as { payload?: unknown }).payload ?? json;
-  if (typeof root !== "object" || root === null) return null;
-  const rec = root as Record<string, unknown>;
-  const strikesObj = rec.strikes;
-  if (!strikesObj || typeof strikesObj !== "object" || Array.isArray(strikesObj)) return null;
-
-  const rows: ParsedChainRow[] = [];
-  for (const [kStr, pair] of Object.entries(strikesObj as Record<string, unknown>)) {
-    const strike = Number(kStr);
-    if (!Number.isFinite(strike) || strike <= 0 || typeof pair !== "object" || pair === null) continue;
-    const p = pair as Record<string, unknown>;
-    rows.push({
-      strike,
-      ce: growwLegFrom(p.CE ?? p.ce),
-      pe: growwLegFrom(p.PE ?? p.pe),
-    });
-  }
-  rows.sort((a, b) => a.strike - b.strike);
-  if (rows.length === 0) return null;
-  const spot = optNum.parse(rec.underlying_ltp ?? rec.spot_price);
-  return {
-    spot,
-    expiry: optStr.parse(rec.expiry_date),
-    rows,
-  };
-}
-
-export function parseGrowwExpiryList(json: unknown): string[] {
-  const root = typeof json === "object" && json !== null ? ((json as { payload?: unknown }).payload ?? json) : json;
-  const env = z.object({ expiries: z.array(z.unknown()).optional().catch(undefined) }).safeParse(root);
-  if (!env.success) return [];
-  return (env.data.expiries ?? [])
-    .filter((x): x is string => typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x))
-    .sort();
 }
 
 /* ----------------------------------------------------------------------------------------- */

@@ -93,7 +93,7 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
               Quantitative Multi-Factor Intelligence &amp; Ranked Candidates ({underlying})
             </h3>
             <p className="text-[11px] text-muted-foreground">
-              {payload?.source ?? "Groww Market Data API"} · Execution disabled (research-only engine)
+              {payload?.source ?? "Upstox Market Data API"} · Execution disabled (research-only engine)
             </p>
           </div>
         </div>

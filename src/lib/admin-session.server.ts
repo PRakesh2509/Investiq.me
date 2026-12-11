@@ -286,6 +286,12 @@ export function buildClearCookie(opts: { secure: boolean }): string {
  * CSRF guard for state-changing admin routes: the browser-supplied Origin must be this site.
  * Missing Origin is rejected (browsers always send it on cross-site and fetch POST/DELETE).
  */
+const CANONICAL_ADMIN_ORIGINS = new Set([
+  "https://www.investiqq.me",
+  "https://investiqq.me",
+  "https://investiq-me.rakeshpavuluri999.workers.dev",
+]);
+
 export function isSameOrigin(request: Request): boolean {
   const fetchSite = request.headers.get("sec-fetch-site");
   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
@@ -294,12 +300,33 @@ export function isSameOrigin(request: Request): boolean {
   if (!origin) return false;
   const norm = origin.trim().replace(/\/+$/, "").toLowerCase();
   let reqOrigin = "";
+  let reqHost = "";
   try {
-    reqOrigin = new URL(request.url).origin.toLowerCase();
+    const parsed = new URL(request.url);
+    reqOrigin = parsed.origin.toLowerCase();
+    reqHost = parsed.host.toLowerCase();
   } catch {
     // ignore
   }
-  return norm === reqOrigin || norm === getAppBaseUrl().toLowerCase();
+  const xfHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim().toLowerCase() ?? "";
+  const xfProto =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() || "https";
+  const forwardedOrigin = xfHost ? `${xfProto}://${xfHost}` : "";
+  if (norm === reqOrigin || norm === forwardedOrigin || norm === getAppBaseUrl().toLowerCase()) {
+    return true;
+  }
+  // Allow HTTPS upgrade / apex-www match on canonical production hosts when sec-fetch-site did not fail.
+  if (CANONICAL_ADMIN_ORIGINS.has(norm)) {
+    const activeHost = xfHost || reqHost;
+    if (
+      activeHost === "www.investiqq.me" ||
+      activeHost === "investiqq.me" ||
+      activeHost === "investiq-me.rakeshpavuluri999.workers.dev"
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function adminJson(

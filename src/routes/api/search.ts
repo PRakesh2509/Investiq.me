@@ -1,5 +1,6 @@
 import { defineApiRoute } from "../../lib/api-route.ts";
-import { searchGrowwUnderlyings } from "../../lib/groww-chain-adapter.server.ts";
+import { searchUpstoxUnderlyingsList } from "../../lib/upstox-chain-adapter.server.ts";
+import { searchUnderlyings } from "../../lib/upstox.server.ts";
 import { safeErrorMessage } from "../../lib/provider-utils.ts";
 
 export const Route = defineApiRoute("/api/search")({
@@ -15,7 +16,20 @@ export const Route = defineApiRoute("/api/search")({
               { status: 400 },
             );
           }
-          const results = searchGrowwUnderlyings(q);
+          let results: Array<{ key: string; label: string; segment: string; name?: string }> =
+            searchUpstoxUnderlyingsList(q).map((u) => ({
+              key: u.key,
+              label: u.label,
+              segment: u.key.startsWith("NSE_EQ") ? "EQ" : "INDEX",
+              name: u.name,
+            }));
+          if (q && results.length < 3) {
+            try {
+              results = await searchUnderlyings(q);
+            } catch {
+              /* fallback to local list if unauthenticated */
+            }
+          }
           return Response.json({ ok: true, results }, { headers: { "cache-control": "no-store" } });
         } catch (e) {
           const message = safeErrorMessage(e as Error, "search unavailable");

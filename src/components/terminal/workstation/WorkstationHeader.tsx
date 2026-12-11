@@ -111,23 +111,23 @@ export function WorkstationHeader({
               tokenH.authError ??
               (tokenH.lastTickAt
                 ? `Last live tick: ${new Date(tokenH.lastTickAt).toLocaleTimeString()}`
-                : "Click to configure or renew Groww Market Data API credentials in Admin Panel")
+                : "Click to configure or renew Upstox Market Data API credentials in Admin Panel")
             }
           >
             <PlugZap className="h-3.5 w-3.5" />
             {tokenH.connected
               ? tokenH.expiringSoon
-                ? `GROWW EXPIRING (${tokenH.minutesRemaining ?? 0}m left)`
-                : `GROWW API CONNECTED${tokenH.hoursRemaining ? ` (${tokenH.hoursRemaining}h)` : ""}`
+                ? `UPSTOX EXPIRING (${tokenH.minutesRemaining ?? 0}m left)`
+                : `UPSTOX API CONNECTED${tokenH.hoursRemaining ? ` (${tokenH.hoursRemaining}h)` : ""}`
               : !tokenH.configured
-                ? "GROWW API: NOT CONNECTED"
+                ? "UPSTOX API: NOT CONNECTED"
                 : tokenH.statusCode === "APPROVAL_REQUIRED"
-                  ? "GROWW: DAILY APPROVAL REQUIRED"
+                  ? "UPSTOX: OAUTH APPROVAL REQUIRED"
                   : tokenH.statusCode === "SUBSCRIPTION_INACTIVE"
-                    ? "GROWW: DATA SUBSCRIPTION REQUIRED"
+                    ? "UPSTOX: PERMISSION REQUIRED"
                     : tokenH.statusCode === "AUTH_REJECTED"
-                      ? "GROWW AUTH REJECTED"
-                      : "GROWW TOKEN EXPIRED"}
+                      ? "UPSTOX AUTH REJECTED"
+                      : "UPSTOX TOKEN EXPIRED"}
           </button>
         )}
 

@@ -19,10 +19,10 @@ import {
 import {
   aggregateBars,
   parseCboeChainText,
-  parseGrowwCandles,
-  parseGrowwExpiryList,
-  parseGrowwOptionChain,
   parseOccSymbol,
+  parseUpstoxCandles,
+  parseUpstoxChain,
+  parseUpstoxExpiries,
 } from "../provider-parsers.ts";
 
 describe("TtlCache", () => {
@@ -217,14 +217,14 @@ describe("OHLCV aggregation", () => {
   });
 });
 
-describe("Groww Market Data parsing", () => {
-  test("candles accept seconds or milliseconds arrays", () => {
-    const out = parseGrowwCandles({
-      status: "SUCCESS",
-      payload: {
+describe("Upstox Market Data parsing", () => {
+  test("candles accept ISO or epoch arrays", () => {
+    const out = parseUpstoxCandles({
+      status: "success",
+      data: {
         candles: [
-          [1_700_000_000, 100, 105, 99, 104, 1500],
-          [1_700_000_060_000, 104, 108, 103, 107.5, 2200],
+          [1_700_000_000, 100, 105, 99, 104, 1500, 0],
+          [1_700_000_060_000, 104, 108, 103, 107.5, 2200, 0],
         ],
       },
     });
@@ -232,45 +232,47 @@ describe("Groww Market Data parsing", () => {
     assert.equal(out[0].t, 1_700_000_000_000);
     assert.equal(out[1].t, 1_700_000_060_000);
     assert.equal(out[1].price, 107.5);
-    assert.equal(parseGrowwCandles({ candles: "nope" }).length, 0);
+    assert.equal(parseUpstoxCandles({ candles: "nope" }).length, 0);
   });
 
-  test("option chain parses strikes keyed object and rejects empty input", () => {
-    const parsed = parseGrowwOptionChain({
-      status: "SUCCESS",
-      payload: {
-        underlying_ltp: 24642.8,
-        expiry_date: "2026-12-10",
-        strikes: {
-          "24700": {
-            CE: {
-              ltp: 100,
-              open_interest: 1000,
-              prev_oi: 800,
-              greeks: { delta: 0.4, gamma: 0.001, theta: -10, vega: 12, rho: 1.8, iv: 11.2 },
-            },
-            PE: { ltp: 120, open_interest: 2000, prev_oi: 2500 },
+  test("option chain parses Upstox call_options/put_options array and rejects empty input", () => {
+    const parsed = parseUpstoxChain({
+      status: "success",
+      data: [
+        {
+          strike_price: 24700,
+          underlying_spot_price: 24642.8,
+          call_options: {
+            instrument_key: "NSE_FO|NIFTY26DEC24700CE",
+            market_data: { ltp: 100, oi: 1000, prev_oi: 800, volume: 5000 },
+            option_greeks: { delta: 0.4, gamma: 0.001, theta: -10, vega: 12, iv: 11.2 },
           },
-          "24650": { CE: { ltp: 130 }, PE: { ltp: 90 } },
+          put_options: {
+            instrument_key: "NSE_FO|NIFTY26DEC24700PE",
+            market_data: { ltp: 120, oi: 2000, prev_oi: 2500, volume: 7000 },
+          },
         },
-      },
+        {
+          strike_price: 24650,
+          underlying_spot_price: 24642.8,
+          call_options: { market_data: { ltp: 130 } },
+          put_options: { market_data: { ltp: 90 } },
+        },
+      ],
     });
-    assert.ok(parsed);
-    assert.equal(parsed.spot, 24642.8);
-    assert.deepEqual(
-      parsed.rows.map((r) => r.strike),
-      [24650, 24700],
-    );
-    assert.equal(parsed.rows[1].ce.delta, 0.4);
-    assert.equal(parsed.rows[1].ce.rho, 1.8);
-    assert.equal(parsed.rows[1].ce.prevOi, 800);
-    assert.equal(parseGrowwOptionChain({ payload: { strikes: {} } }), null);
-    assert.equal(parseGrowwOptionChain(null), null);
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].underlying_spot_price, 24642.8);
+    assert.equal(parsed[0].call_options?.option_greeks?.delta, 0.4);
+    assert.equal(parsed[0].call_options?.market_data?.prev_oi, 800);
+    assert.equal(parseUpstoxChain({ data: [] }).length, 0);
+    assert.equal(parseUpstoxChain(null).length, 0);
   });
 
-  test("expiry list keeps valid dates only, sorted", () => {
+  test("expiry list keeps non-empty expiries, sorted", () => {
     assert.deepEqual(
-      parseGrowwExpiryList({ payload: { expiries: ["2026-12-10", "bad", "2026-12-03", 5] } }),
+      parseUpstoxExpiries({
+        data: [{ expiry: "2026-12-10" }, { expiry: "" }, { expiry: "2026-12-03" }],
+      }),
       ["2026-12-03", "2026-12-10"],
     );
   });

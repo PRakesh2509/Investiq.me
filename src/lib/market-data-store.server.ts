@@ -1,10 +1,9 @@
 /**
  * Canonical Server Store & Status State Machine for Authorized Market Data Providers.
  *
- * Primary provider is Groww Market Data API (`groww`, backed by `groww-token-store.server.ts`).
- * Optional alternative authorized market-data relays:
- *   - "groww"       : Official Groww Trade & Market Data API (primary)
- *   - "upstox"      : Upstox v2 API (optional alternative)
+ * Primary provider: Upstox Market Data API (`upstox`, backed by `upstox-token-store.server.ts`).
+ * Optional secondary authorized relay:
+ *   - "upstox"      : Official Upstox Market Data API v2/v3 (primary)
  *   - "custom_rest" : Any authorized external HTTPS / loopback market-data relay server
  *   - "none"        : No Market Data Provider configured / connected
  *
@@ -12,10 +11,10 @@
  */
 
 import { readEnv } from "./api-auth.server.ts";
-import { getUnifiedGrowwStatus } from "./groww-token-store.server.ts";
 import { tryGetServiceClient } from "../integrations/supabase/client.server.ts";
+import { getUnifiedUpstoxStatus } from "./upstox-token-store.server.ts";
 
-export type MarketDataProviderKind = "none" | "groww" | "upstox" | "custom_rest";
+export type MarketDataProviderKind = "none" | "upstox" | "custom_rest";
 
 export interface MarketDataProviderStoreState {
   provider: MarketDataProviderKind;
@@ -164,7 +163,6 @@ function getLocalMdStorePath(pathMod: typeof import("node:path")): string {
 
 function normalizeProviderKind(raw: string | undefined | null): MarketDataProviderKind {
   const s = String(raw || "").trim().toLowerCase();
-  if (s === "groww") return "groww";
   if (s === "upstox") return "upstox";
   if (s === "custom_rest" || s === "custom" || s === "truedata") return "custom_rest";
   return "none";
@@ -172,10 +170,8 @@ function normalizeProviderKind(raw: string | undefined | null): MarketDataProvid
 
 function defaultLabel(kind: MarketDataProviderKind): string {
   switch (kind) {
-    case "groww":
-      return "Groww Market Data API";
     case "upstox":
-      return "Upstox v2 Authorized Feed";
+      return "Upstox Market Data API";
     case "custom_rest":
       return "Authorized External Market Data Relay";
     default:
@@ -343,28 +339,26 @@ function seedMdFromEnv(): void {
   if (store.disconnected || store.provider !== "none") return;
 
   const envKind = normalizeProviderKind(readEnv("MARKET_DATA_PROVIDER"));
-  if (envKind === "upstox") {
-    const tok = (readEnv("UPSTOX_ACCESS_TOKEN") || "").trim();
-    if (!tok) return;
-    store.provider = "upstox";
-    store.accessToken = tok;
-    store.providerLabel = defaultLabel("upstox");
-    store.persistedSource = "env";
-    return;
-  }
   if (envKind === "custom_rest") {
     const baseUrl = sanitizeProviderUrl(readEnv("MARKET_DATA_FEED_URL"));
     if (!baseUrl) return;
     store.provider = "custom_rest";
     store.baseUrl = baseUrl;
     store.apiKey = (readEnv("MARKET_DATA_API_KEY") || "").trim();
-    store.providerLabel = readEnv("MARKET_DATA_PROVIDER_LABEL")?.trim() || defaultLabel("custom_rest");
+    store.providerLabel =
+      readEnv("MARKET_DATA_PROVIDER_LABEL")?.trim() || defaultLabel("custom_rest");
     store.persistedSource = "env";
     return;
   }
-  if (envKind === "groww") {
-    store.provider = "groww";
-    store.providerLabel = defaultLabel("groww");
+  const tok = (
+    readEnv("UPSTOX_ANALYTICS_TOKEN") ||
+    readEnv("UPSTOX_ACCESS_TOKEN") ||
+    ""
+  ).trim();
+  if (tok || envKind === "upstox") {
+    store.provider = "upstox";
+    if (tok) store.accessToken = tok;
+    store.providerLabel = defaultLabel("upstox");
     store.persistedSource = "env";
   }
 }
@@ -448,7 +442,11 @@ export async function saveMarketDataProviderConfig(params: {
 
   const localSaved = await writeNodeMdStore(store);
   const dbSaved = await writeSupabaseMdStore(store);
-  store.persistedSource = dbSaved ? "database" : localSaved && isNodeRuntime() ? "local_store" : "runtime";
+  store.persistedSource = dbSaved
+    ? "database"
+    : localSaved && isNodeRuntime()
+      ? "local_store"
+      : "runtime";
 
   for (const fn of getListeners()) {
     try {
@@ -512,48 +510,25 @@ export function clearMarketDataError(): void {
 
 /**
  * Resolve effective Market Data Provider.
- * Prefers configured alternative provider (`upstox` / `custom_rest`) when explicitly active,
- * otherwise routes through Groww Market Data API (`groww`) as primary provider.
+ * Prefers configured custom_rest relay only when explicitly active, otherwise
+ * routes permanently through Upstox Market Data API (`upstox`).
  */
 export function resolveActiveMarketDataProvider(): MarketDataProviderKind {
   const store = getMarketDataStoreState();
-  if (store.provider === "upstox" && store.accessToken && !store.disconnected) return "upstox";
-  if (store.provider === "custom_rest" && store.baseUrl && !store.disconnected) return "custom_rest";
-  const groww = getUnifiedGrowwStatus();
-  if (groww.connected && !groww.isExpired) return "groww";
-  if (store.provider === "groww" && !store.disconnected) return "groww";
-  if (groww.configured) return "groww";
+  if (store.provider === "custom_rest" && store.baseUrl && !store.disconnected) {
+    return "custom_rest";
+  }
+  const upstox = getUnifiedUpstoxStatus();
+  if (upstox.connected && !upstox.isExpired) return "upstox";
+  if (store.provider === "upstox" && !store.disconnected) return "upstox";
+  if (upstox.configured) return "upstox";
   return "none";
 }
 
 export function getMarketDataProviderStatus(): MarketDataProviderStatus {
   const store = getMarketDataStoreState();
   const activeKind = resolveActiveMarketDataProvider();
-  const groww = getUnifiedGrowwStatus();
-
-  if (activeKind === "upstox") {
-    const hasAuthErr = Boolean(store.lastError && /expired|401|403|unauthorized/i.test(store.lastError));
-    const connected = !hasAuthErr && Boolean(store.accessToken);
-    return {
-      provider: "upstox",
-      providerLabel: store.providerLabel || defaultLabel("upstox"),
-      connected,
-      configured: true,
-      status: connected ? "CONNECTED" : "DISCONNECTED",
-      statusCode: connected ? "CONNECTED" : "AUTH_REJECTED",
-      maskedCredential: maskSecret(store.accessToken),
-      baseUrl: "https://api.upstox.com",
-      validatedAt: store.validatedAt,
-      savedAt: store.savedAt,
-      lastTickAt: store.lastTickAt,
-      lastTickSymbol: store.lastTickSymbol,
-      lastError: store.lastError,
-      lastErrorAt: store.lastErrorAt,
-      persistedSource: store.persistedSource,
-      generation: store.generation,
-      capabilities: { liveQuotes: connected, optionChain: connected, historicalCandles: connected },
-    };
-  }
+  const upstox = getUnifiedUpstoxStatus();
 
   if (activeKind === "custom_rest") {
     const hasErr = Boolean(store.lastError && /401|403|unreachable|failed/i.test(store.lastError));
@@ -579,47 +554,46 @@ export function getMarketDataProviderStatus(): MarketDataProviderStatus {
     };
   }
 
-  if (activeKind === "groww") {
-    const connected = groww.connected && !groww.isExpired;
+  if (activeKind === "upstox") {
+    const connected = upstox.connected && !upstox.isExpired;
     return {
-      provider: "groww",
-      providerLabel: defaultLabel("groww"),
+      provider: "upstox",
+      providerLabel: defaultLabel("upstox"),
       connected,
-      configured: groww.configured,
+      configured: upstox.configured,
       status: connected ? "CONNECTED" : "DISCONNECTED",
       statusCode: connected
         ? "CONNECTED"
-        : groww.isExpired || groww.statusCode === "AUTH_REJECTED" || groww.statusCode === "APPROVAL_REQUIRED"
+        : upstox.isExpired ||
+            upstox.statusCode === "AUTH_REJECTED" ||
+            upstox.statusCode === "APPROVAL_REQUIRED"
           ? "AUTH_REJECTED"
-          : groww.configured
+          : upstox.configured
             ? "DISCONNECTED"
             : "NOT_CONFIGURED",
-      maskedCredential: groww.maskedApiKey || groww.maskedToken,
-      baseUrl: "https://api.groww.in",
-      validatedAt: groww.validatedAt,
-      savedAt: groww.savedAt,
-      lastTickAt: groww.lastMarketDataAt || store.lastTickAt,
-      lastTickSymbol: groww.lastTickSymbol || store.lastTickSymbol,
-      lastError: groww.lastError || store.lastError,
-      lastErrorAt: groww.lastErrorAt || store.lastErrorAt,
-      persistedSource: groww.persistedSource,
+      maskedCredential: upstox.maskedToken || upstox.maskedApiKey,
+      baseUrl: "https://api.upstox.com",
+      validatedAt: upstox.validatedAt,
+      savedAt: upstox.savedAt,
+      lastTickAt: upstox.lastMarketDataAt || store.lastTickAt,
+      lastTickSymbol: upstox.lastTickSymbol || store.lastTickSymbol,
+      lastError: upstox.lastError || store.lastError,
+      lastErrorAt: upstox.lastErrorAt || store.lastErrorAt,
+      persistedSource: upstox.persistedSource,
       generation: store.generation,
-      capabilities: {
-        liveQuotes: connected && groww.marketDataSubscriptionActive,
-        optionChain: connected && groww.marketDataSubscriptionActive,
-        historicalCandles: connected && groww.marketDataSubscriptionActive,
-      },
+      capabilities: { liveQuotes: connected, optionChain: connected, historicalCandles: connected },
     };
   }
 
   const notice =
     store.lastError ||
-    groww.lastError ||
-    "Groww Market Data API not connected. Configure credentials in Admin Panel -> Groww Connection.";
+    upstox.lastError ||
+    "Upstox Market Data API not connected. Configure your Upstox token or API keys in Admin Panel -> Upstox Connection.";
 
   return {
     provider: "none",
-    providerLabel: store.providerLabel !== "Not Configured" ? store.providerLabel : "Not Configured",
+    providerLabel:
+      store.providerLabel !== "Not Configured" ? store.providerLabel : "Upstox Market Data API",
     connected: false,
     configured: false,
     status: "DISCONNECTED",

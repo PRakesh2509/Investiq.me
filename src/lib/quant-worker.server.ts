@@ -10,11 +10,11 @@ import {
   type IvSmoothingMode,
   type OptionPriceSource,
 } from "./greeks-service.ts";
-import { GROWW_UNDERLYINGS } from "./groww-chain-adapter.server.ts";
+import { UPSTOX_UNDERLYINGS } from "./upstox-chain-adapter.server.ts";
 import {
-  ensureGrowwCredentialsLoaded,
-  getUnifiedGrowwStatus,
-} from "./groww-token-store.server.ts";
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+} from "./upstox-token-store.server.ts";
 import {
   ensureMarketDataProviderLoaded,
   getMarketDataProviderStatus,
@@ -153,8 +153,10 @@ function solveLegRawIv(
 }
 
 function resolveLotSize(code: string, wsName: string): number {
-  const fromGroww = GROWW_UNDERLYINGS.find((u) => u.label === code || u.name.toUpperCase() === wsName);
-  return fromGroww?.lotSize ?? WORKSTATION_INSTRUMENTS[wsName]?.lotSize ?? 25;
+  const fromUpstox = UPSTOX_UNDERLYINGS.find(
+    (u) => u.label === code || u.name.toUpperCase() === wsName,
+  );
+  return fromUpstox?.lotSize ?? WORKSTATION_INSTRUMENTS[wsName]?.lotSize ?? 25;
 }
 
 function evalProprietaryLeg(leg: NormalizedOptionLeg, ivPct: number | null, p: LegEvalParams) {
@@ -187,16 +189,16 @@ function evalProprietaryLeg(leg: NormalizedOptionLeg, ivPct: number | null, p: L
 
 export function getWorkerQuantHealth() {
   const session = tradingSessionService.getSessionInfo(new Date(), "NIFTY 50");
-  const token = getUnifiedGrowwStatus();
+  const token = getUnifiedUpstoxStatus();
   const md = getMarketDataProviderStatus();
   const marketConnected = md.connected || (token.connected && !token.isExpired);
   return {
     status: "ok",
     service: "InvestIQ Proprietary Quantitative Engine",
     model_version: "INVESTIQ_PROPRIETARY_GBS_v2.0",
-    data_source: md.provider !== "none" ? md.providerLabel : "groww",
-    groww_credentials_configured: token.configured,
-    groww_market_data_api: token.connected && !token.isExpired ? "CONNECTED" : "DISCONNECTED",
+    data_source: md.provider !== "none" ? md.providerLabel : "upstox",
+    upstox_credentials_configured: token.configured,
+    upstox_market_data_api: token.connected && !token.isExpired ? "CONNECTED" : "DISCONNECTED",
     market_data_provider: md.status,
     quant_engine: "RUNNING",
     session: { phase: session.phase, description: session.sessionText },
@@ -231,25 +233,25 @@ export async function getWorkerGeekView(params: {
   priceSource?: OptionPriceSource;
   ivMode?: IvSmoothingMode;
 }): Promise<GeekViewPayload> {
-  await Promise.all([ensureGrowwCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
+  await Promise.all([ensureUpstoxCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
   const code = normalizeUnderlyingCode(params.underlying);
   const wsName = WORKSTATION_LABEL_MAP[code] ?? code;
   const optionType = params.optionType ?? "ALL";
   const strikeWindow = params.strikeWindow ?? 10;
   const session = tradingSessionService.getSessionInfo(new Date(), wsName);
   const mdStatus = getMarketDataProviderStatus();
-  const growwStatus = getUnifiedGrowwStatus();
+  const upstoxStatus = getUnifiedUpstoxStatus();
   const health = getWorkerQuantHealth().health;
 
-  if (!mdStatus.connected && (!growwStatus.connected || growwStatus.isExpired)) {
+  if (!mdStatus.connected && (!upstoxStatus.connected || upstoxStatus.isExpired)) {
     return {
       available: false,
       status: "MARKET_DATA_DISCONNECTED",
       underlying: code,
       reason:
         mdStatus.lastError ||
-        growwStatus.lastError ||
-        "Groww Market Data API is DISCONNECTED. Configure Groww API credentials in Admin Panel -> API Keys.",
+        upstoxStatus.lastError ||
+        "Upstox Market Data API is DISCONNECTED. Configure Upstox API credentials in Admin Panel -> API Keys.",
       session: { phase: session.phase, description: session.sessionText },
       health,
     };
@@ -261,9 +263,9 @@ export async function getWorkerGeekView(params: {
   } catch (err) {
     return {
       available: false,
-      status: "GROWW_UNAVAILABLE",
+      status: "UPSTOX_UNAVAILABLE",
       underlying: code,
-      reason: err instanceof Error ? err.message : "Failed to load option chain from Groww.",
+      reason: err instanceof Error ? err.message : "Failed to load option chain from Upstox.",
       session: { phase: session.phase, description: session.sessionText },
       health,
     };
@@ -272,10 +274,10 @@ export async function getWorkerGeekView(params: {
   if (chain.unavailable || chain.isSimulated || !chain.rows.length || chain.underlyingPrice <= 0) {
     return {
       available: false,
-      status: "GROWW_UNAVAILABLE",
+      status: "UPSTOX_UNAVAILABLE",
       underlying: code,
       reason:
-        chain.dataQualityNotes?.join(" · ") || "Groww option chain unavailable or token expired.",
+        chain.dataQualityNotes?.join(" · ") || "Upstox option chain unavailable or token expired.",
       session: { phase: session.phase, description: session.sessionText },
       health,
     };
@@ -316,8 +318,8 @@ export async function getWorkerGeekView(params: {
     const barRes = await getInstrumentBars({
       symbol: code,
       range: "1mo",
+      minutes: 1440,
       isGlobal: false,
-      groww: { symbol: code, range: "1mo", minutes: 1440 },
     });
     hv20 = barRes?.bars?.length ? computeHistoricalVol20(barRes.bars.map((b) => b.close)) : null;
   } catch {
@@ -802,23 +804,23 @@ export async function getWorkerQuantTerminal(params: {
   underlying?: string;
   expiry?: string;
 }): Promise<QuantTerminalPayload> {
-  await Promise.all([ensureGrowwCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
+  await Promise.all([ensureUpstoxCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
   const code = normalizeUnderlyingCode(params.underlying);
   const wsName = WORKSTATION_LABEL_MAP[code] ?? code;
   const session = tradingSessionService.getSessionInfo(new Date(), wsName);
   const mdStatus = getMarketDataProviderStatus();
-  const growwStatus = getUnifiedGrowwStatus();
+  const upstoxStatus = getUnifiedUpstoxStatus();
   const health = getWorkerQuantHealth().health;
 
-  if (!mdStatus.connected && (!growwStatus.connected || growwStatus.isExpired)) {
+  if (!mdStatus.connected && (!upstoxStatus.connected || upstoxStatus.isExpired)) {
     return {
       available: false,
-      status: "GROWW_UNAVAILABLE",
+      status: "UPSTOX_UNAVAILABLE",
       underlying: code,
       reason:
         mdStatus.lastError ||
-        growwStatus.lastError ||
-        "Groww Market Data API is not connected. Configure Groww API credentials in Admin Panel -> API Keys.",
+        upstoxStatus.lastError ||
+        "Upstox Market Data API is not connected. Configure Upstox API credentials in Admin Panel -> API Keys.",
       session: { phase: session.phase, description: session.sessionText },
       health,
     };
@@ -1035,11 +1037,12 @@ export async function getWorkerQuantTerminal(params: {
       execution_separated: true,
     };
   } catch (err) {
-    const fallbackReason = getMarketDataProviderStatus().lastError || getUnifiedGrowwStatus().lastError;
+    const fallbackReason =
+      getMarketDataProviderStatus().lastError || getUnifiedUpstoxStatus().lastError;
     const msg = err instanceof Error ? err.message : "Quant terminal engine unavailable.";
     return {
       available: false,
-      status: "GROWW_UNAVAILABLE",
+      status: "UPSTOX_UNAVAILABLE",
       underlying: code,
       reason: fallbackReason && msg.startsWith("Greeks unavailable") ? fallbackReason : msg,
       session: { phase: session.phase, description: session.sessionText },

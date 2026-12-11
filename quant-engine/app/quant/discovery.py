@@ -50,7 +50,7 @@ def discover_trade_candidates(
                 strategy="NO TRADE",
                 factor_score=score_result.final_score,
                 entry_conditions="Data unavailable or spot invalid.",
-                trade_invalidation="Wait for synchronized Groww market feed.",
+                trade_invalidation="Wait for synchronized Upstox market feed.",
                 reasons_for=[],
                 reasons_against=["Live option contracts or spot price unavailable."],
             )

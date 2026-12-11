@@ -18,11 +18,11 @@ import {
   sendMessage as tgSend,
 } from "@/lib/telegram.server";
 import {
-  fetchGrowwDailyCloses,
-  fetchGrowwQuote,
-  fetchGrowwQuotes,
-  type GrowwNormalizedQuote,
-} from "@/lib/groww-quotes.server";
+  fetchUpstoxDailyCloses,
+  fetchUpstoxQuote,
+  fetchUpstoxQuotes,
+  type UpstoxQuoteSnapshot,
+} from "@/lib/upstox.server";
 
 // Interactive Telegram bot webhook. Register with a secret so Telegram signs every call
 // with the X-Telegram-Bot-Api-Secret-Token header (must equal TELEGRAM_WEBHOOK_SECRET):
@@ -159,7 +159,7 @@ export function resolveSymbol(input: string): string {
   );
   if (direct) return direct.symbol;
 
-  // Groww quotes support direct NSE ticker symbols (fallback clean uppercase ticker)
+  // Upstox quotes resolve NSE ticker symbols seamlessly
 
   // Loose match by name contains
   const loose = q
@@ -179,14 +179,14 @@ function fmt(n: number, digits = 2) {
 async function handleSearch(token: string, chatId: number, input: string) {
   let symbol = resolveSymbol(input.slice(0, 40));
   let safeSymbol = escapeHtml(symbol);
-  let [q, closes] = await Promise.all([fetchGrowwQuote(symbol), fetchGrowwDailyCloses(symbol, 90)]);
+  let [q, closes] = await Promise.all([fetchUpstoxQuote(symbol), fetchUpstoxDailyCloses(symbol, 90)]);
 
   // If quote not found, try stripping exchange suffix
   if (!q || !q.price) {
     const cleanSymbol = symbol.replace(/\.(NS|BO)$/i, "");
     const [cleanQ, cleanCloses] = await Promise.all([
-      fetchGrowwQuote(cleanSymbol),
-      fetchGrowwDailyCloses(cleanSymbol, 90),
+      fetchUpstoxQuote(cleanSymbol),
+      fetchUpstoxDailyCloses(cleanSymbol, 90),
     ]);
     if (cleanQ && cleanQ.price) {
       symbol = cleanSymbol;
@@ -248,10 +248,10 @@ async function handleSearch(token: string, chatId: number, input: string) {
   await sendMessage(token, chatId, lines.join("\n"));
 }
 
-type UniverseQuote = GrowwNormalizedQuote & { base: string; sector: string };
+type UniverseQuote = UpstoxQuoteSnapshot & { base: string; sector: string };
 
 async function fetchUniverseQuotes(): Promise<UniverseQuote[]> {
-  const quotes = await fetchGrowwQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
+  const quotes = await fetchUpstoxQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
   const out: UniverseQuote[] = [];
   NIFTY_UNIVERSE.forEach((s, i) => {
     const q = quotes[i];
@@ -330,20 +330,20 @@ async function handleFno(token: string, chatId: number, symbolArg?: string) {
 
   try {
     const {
-      fetchGrowwUiExpiries,
-      fetchGrowwUiOptionChain,
-      resolveGrowwUnderlyingKey,
-    } = await import("@/lib/groww-chain-adapter.server.ts");
+      fetchUpstoxUiExpiries,
+      fetchUpstoxUiOptionChain,
+      resolveUpstoxUnderlyingKey,
+    } = await import("@/lib/upstox-chain-adapter.server.ts");
     const { generatePremiumTrades, sendFnoAlerts } = await import("@/lib/ai-trades.server.ts");
 
-    const target = resolveGrowwUnderlyingKey(sym);
-    const expiries = await fetchGrowwUiExpiries(target.instrumentKey);
+    const target = resolveUpstoxUnderlyingKey(sym);
+    const expiries = await fetchUpstoxUiExpiries(target.instrumentKey);
     const expiry = expiries[0];
     if (!expiry) {
-      await sendMessage(token, chatId, `⚠️ Live Groww expiries unavailable for ${sym}.`);
+      await sendMessage(token, chatId, `⚠️ Live Upstox expiries unavailable for ${sym}.`);
       return;
     }
-    const uiChain = await fetchGrowwUiOptionChain(target.instrumentKey, expiry);
+    const uiChain = await fetchUpstoxUiOptionChain(target.instrumentKey, expiry);
     const plan = await generatePremiumTrades(sym, uiChain);
     // Send strictly top 1 best trade to prevent overflow
     await sendFnoAlerts(plan, [String(chatId)], 1);

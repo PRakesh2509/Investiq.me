@@ -2,10 +2,10 @@
  * F&O Market Data Service (`fnoMarketDataService`)
  *
  * Implements continuous ingestion of authorized Indian F&O market data.
- * Interfaces with Groww Market Data API v1 (primary) / Upstox v2 / Authorized Feed.
+ * Interfaces permanently with Upstox Market Data API v2/v3 (primary) or Authorized Relay.
  *
  * Integrity rules:
- * - Candles are REAL (Groww) or absent; they are never synthesised.
+ * - Candles are REAL (Upstox) or absent; they are never synthesised.
  * - Futures price / volume have no feed here and are reported as null (not estimated).
  * - A baseline/simulated option chain is flagged (`isSimulated`) so downstream gates can
  *   refuse to treat it as tradeable market data.
@@ -58,7 +58,7 @@ export interface FnoMarketSnapshot {
   /** True when the option chain is a locally generated baseline rather than a broker feed. */
   isSimulated: boolean;
   dataSource: "LIVE_BROKER" | "DELAYED_FEED" | "SIMULATED_BASELINE";
-  /** Machine-readable source reported by the provider layer (e.g. "groww", "cboe-delayed"). */
+  /** Machine-readable source reported by the provider layer (e.g. "upstox", "cboe-delayed"). */
   providerDataSource?: string;
   chainTimestamp: string;
   validation: MarketDataValidationReport;
@@ -74,7 +74,7 @@ export function isSimulatedChain(chain: NormalizedOptionChain): boolean {
   const flagged = (chain as { isSimulated?: boolean }).isSimulated;
   if (typeof flagged === "boolean") return flagged;
   return (
-    chain.provider !== "Groww API" &&
+    chain.provider !== "Upstox API" &&
     chain.provider !== "Upstox v2" &&
     chain.provider !== "Authorized Market Feed" &&
     chain.provider !== "CBOE / CME Global"
@@ -137,15 +137,10 @@ function describeProvider(chain: NormalizedOptionChain, isGlobal: boolean): Prov
   }
   if (!simulated) {
     const providerName =
-      chain.provider === "Upstox v2"
-        ? "Upstox v2"
-        : chain.provider === "Authorized Market Feed"
-          ? "Authorized Market Data Feed"
-          : "Groww Market Data API";
-    const docUrl =
-      chain.provider === "Upstox v2"
-        ? "https://upstox.com/developer/api-documentation/"
-        : "https://groww.in/trade-api/docs/curl";
+      chain.provider === "Authorized Market Feed"
+        ? "Authorized Market Data Feed"
+        : "Upstox Market Data API";
+    const docUrl = "https://upstox.com/developer/api-documentation/";
     return {
       providerName,
       isAuthorized: true,
@@ -156,12 +151,12 @@ function describeProvider(chain: NormalizedOptionChain, isGlobal: boolean): Prov
     };
   }
   return {
-    providerName: isGlobal ? "CBOE / CME" : "Groww Market Data API",
+    providerName: isGlobal ? "CBOE / CME" : "Upstox Market Data API",
     isAuthorized: false,
     status: "CONFIG_MISSING",
     reason:
       "No live provider feed for this instrument. Any option prices, OI and bid/ask are a model-generated baseline and are not tradeable market data.",
-    documentationUrl: isGlobal ? "https://www.cboe.com" : "https://groww.in/trade-api/docs/curl",
+    documentationUrl: isGlobal ? "https://www.cboe.com" : "https://upstox.com/developer/api-documentation/",
     canStreamLiveData: false,
   };
 }

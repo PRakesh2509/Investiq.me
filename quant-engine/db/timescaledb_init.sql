@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS market_snapshots (
   volume            bigint DEFAULT 0,
   change_pct        numeric,
   feed_frequency_ms integer,
-  data_source       text NOT NULL DEFAULT 'groww_feed',
+  data_source       text NOT NULL DEFAULT 'upstox_feed',
   freshness_status  text NOT NULL DEFAULT 'LIVE'
 );
 SELECT create_hypertable('market_snapshots', 'ts', if_not_exists => TRUE);
@@ -297,7 +297,7 @@ CREATE TABLE IF NOT EXISTS stock_fundamentals (
   debt_to_equity    numeric,
   dividend_yield    numeric,
   eps_ttm           numeric,
-  data_source       text NOT NULL DEFAULT 'groww',
+  data_source       text NOT NULL DEFAULT 'upstox',
   updated_at        timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (symbol, exchange)
 );

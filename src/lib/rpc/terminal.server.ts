@@ -16,19 +16,19 @@ interface TfConfig {
   interval: string;
   range: string;
   factor?: number;
-  growwRange?: string;
-  growwMinutes?: number;
+  upstoxRange?: string;
+  upstoxMinutes?: number;
 }
 
 const TF_MAP: Record<string, TfConfig> = {
-  "1M": { interval: "1m", range: "1d", growwRange: "1d", growwMinutes: 1 },
+  "1M": { interval: "1m", range: "1d", upstoxRange: "1d", upstoxMinutes: 1 },
   "3M": { interval: "1m", range: "2d", factor: 3 },
-  "5M": { interval: "5m", range: "5d", growwRange: "5d", growwMinutes: 5 },
-  "15M": { interval: "15m", range: "1mo", growwRange: "5d", growwMinutes: 15 },
-  "30M": { interval: "30m", range: "1mo", growwRange: "5d", growwMinutes: 30 },
-  "1H": { interval: "60m", range: "3mo", growwRange: "1mo", growwMinutes: 60 },
+  "5M": { interval: "5m", range: "5d", upstoxRange: "5d", upstoxMinutes: 5 },
+  "15M": { interval: "15m", range: "1mo", upstoxRange: "5d", upstoxMinutes: 15 },
+  "30M": { interval: "30m", range: "1mo", upstoxRange: "5d", upstoxMinutes: 30 },
+  "1H": { interval: "60m", range: "3mo", upstoxRange: "1mo", upstoxMinutes: 60 },
   "4H": { interval: "60m", range: "1y", factor: 4 },
-  "1D": { interval: "1d", range: "2y", growwRange: "1y", growwMinutes: 1440 },
+  "1D": { interval: "1d", range: "2y", upstoxRange: "1y", upstoxMinutes: 1440 },
 };
 
 /** Provenance returned alongside the bars so the UI can badge them. */
@@ -61,8 +61,8 @@ export const getBars = createServerFn({ method: "GET" })
       symbol: cleanSym,
       interval: tf.interval,
       range: tf.range,
+      minutes: tf.upstoxMinutes,
       isGlobal: !isIndian,
-      groww: { symbol: cleanSym, range: tf.growwRange || tf.range, minutes: tf.growwMinutes },
     });
 
     if (!result || result.bars.length === 0) {
@@ -80,10 +80,10 @@ export const getBars = createServerFn({ method: "GET" })
     return {
       ok: true as const,
       bars,
-      price: result.source === "groww" ? (last?.close ?? 0) : result.price,
+      price: result.source === "upstox" ? (last?.close ?? 0) : result.price,
       prevClose: result.prevClose,
       currency: result.currency,
-      source: (result.source === "groww" ? "groww" : "feed") as "groww" | "feed",
+      source: (result.source === "upstox" ? "upstox" : "feed") as "upstox" | "feed",
       ...provenance,
     };
   });

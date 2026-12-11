@@ -7,7 +7,7 @@ import type { Financials, Fundamentals, News, SectorAllocationData } from "./typ
 type IntervalOption = (typeof INTERVALS)[number];
 
 /**
- * Price series (Groww Market Data API / Authorized Feed) plus optional stock intelligence
+ * Price series (Upstox Market Data API / Authorized Feed) plus optional stock intelligence
  * metadata when the Python Quant Engine is reachable. Only real server data is returned.
  */
 export function useStockCharts(symbol: string, interval: IntervalOption, live: boolean) {
@@ -15,7 +15,7 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
   const [stockMeta, setStockMeta] = useState<StockChartMeta | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [feedSource, setFeedSource] = useState<string>("Checking Groww Feed...");
+  const [feedSource, setFeedSource] = useState<string>("Checking Upstox Feed...");
   const [statusCode, setStatusCode] = useState<string | null>(null);
   const [isSimulated, setIsSimulated] = useState(false);
   const [fund, setFund] = useState<Fundamentals | null>(null);
@@ -37,15 +37,15 @@ export function useStockCharts(symbol: string, interval: IntervalOption, live: b
       if (res.ok && res.points.length) {
         setData(res.points);
         if (res.meta) setStockMeta(res.meta);
-        setFeedSource(res.feedSource || "Groww Live Direct Feed");
+        setFeedSource(res.feedSource || "Upstox Live Direct Feed");
         setStatusCode("CONNECTED");
         setIsSimulated(Boolean(res.isSimulated));
         setError(null);
         return;
       }
-      setFeedSource(res.feedSource || "Groww Feed Unavailable");
+      setFeedSource(res.feedSource || "Upstox Feed Unavailable");
       setStatusCode(res.statusCode || null);
-      setError(res.error || `Live price data for ${symbol} is unavailable from Groww.`);
+      setError(res.error || `Live price data for ${symbol} is unavailable from Upstox.`);
     } catch (e) {
       if (id !== requestId.current) return;
       setError(e instanceof Error && e.message ? e.message : `Could not load ${symbol}.`);

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime
 from typing import Any, Callable, Coroutine, Optional
@@ -8,33 +7,23 @@ from zoneinfo import ZoneInfo
 
 from app.market_data.session_engine import MarketSessionEngine
 from app.models.schemas import MarketSessionPhase
-from .groww_auth import GrowwAuthManager
-from .groww_instruments import GrowwInstrumentsService
+from .upstox_auth import UpstoxAuthManager
+from .upstox_instruments import UpstoxInstrumentsService
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 
 
-class GrowwMarketScheduler:
+class UpstoxMarketScheduler:
     """
     Phase 9 Automatic Market Scheduler anchored strictly to `Asia/Kolkata` timezone
     and the official NSE/BSE exchange calendar (including holidays and special sessions).
-
-    Lifecycle responsibilities:
-      - Pre-market (08:30–09:15 IST): validate/refresh Groww authentication, sync instrument
-        master, resolve active F&O contracts & expiries, prepare WebSocket subscriptions,
-        and initialize quantitative state.
-      - Live Market Hours (09:15–15:30 IST or special Muhurat/budget sessions): drive live
-        stream consumption, option-chain polls (respecting Groww quota limits), independent
-        Greeks, positioning, chart updates, and multi-factor scoring.
-      - Market Close & Post-Close (15:30+ IST): save EOD snapshots, compute daily accuracy
-        & summary reports, and pause regular-session calculations until the next session.
     """
 
     def __init__(
         self,
-        auth: GrowwAuthManager,
-        instruments: GrowwInstrumentsService,
+        auth: UpstoxAuthManager,
+        instruments: UpstoxInstrumentsService,
         session_engine: Optional[MarketSessionEngine] = None,
     ) -> None:
         self._auth = auth
@@ -81,7 +70,7 @@ class GrowwMarketScheduler:
             try:
                 instr_count = await self._instruments.sync_instruments(force=True)
             except Exception as exc:
-                logger.warning("Pre-market instrument sync deferred: %s", exc)
+                logger.warning("Pre-market Upstox instrument sync deferred: %s", exc)
 
         expiries_loaded: dict[str, list[str]] = {}
         if auth_ok and option_chain_fetcher is not None:

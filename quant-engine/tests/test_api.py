@@ -75,12 +75,12 @@ def _sample_contracts_and_candles(now: datetime):
     return exp, spot, contracts, df, closes.tolist()
 
 
-def test_api_reports_groww_unavailable_without_fabricating_data():
+def test_api_reports_upstox_unavailable_without_fabricating_data():
     cfg = Settings(
-        GROWW_API_KEY="",
-        GROWW_API_SECRET="",
-        GROWW_TOTP_SECRET="",
-        GROWW_ACCESS_TOKEN="",
+        UPSTOX_ANALYTICS_TOKEN="",
+        UPSTOX_API_KEY="",
+        UPSTOX_API_SECRET="",
+        UPSTOX_ACCESS_TOKEN="",
         REDIS_URL="",
         DATABASE_URL="",
     )
@@ -88,23 +88,24 @@ def test_api_reports_groww_unavailable_without_fabricating_data():
     with TestClient(app) as client:
         h = client.get("/api/quant/health").json()
         assert h["status"] == "ok"
-        assert h["data_source"] == "groww"
-        assert h["groww_configured"] is False
+        assert h["data_source"] == "upstox"
+        assert h["upstox_configured"] is False
         assert h["allowlist"]["personal_data_blocked"] is True
         assert "dhan_trading_api" not in h["indicators"]
 
         gv = client.get("/api/quant/geek-view?underlying=NIFTY").json()
         assert gv["available"] is False
-        assert gv["status"] == "GROWW_CREDENTIALS_MISSING"
+        assert gv["status"] == "UPSTOX_CREDENTIALS_MISSING"
 
 
 @pytest.mark.asyncio
 async def test_api_geek_view_terminal_execute_disabled_and_backtest_with_real_pipeline():
     now = datetime(2026, 12, 1, 11, 30, tzinfo=IST)
     cfg = Settings(
-        GROWW_API_KEY="",
-        GROWW_API_SECRET="",
-        GROWW_ACCESS_TOKEN="",
+        UPSTOX_ANALYTICS_TOKEN="",
+        UPSTOX_API_KEY="",
+        UPSTOX_API_SECRET="",
+        UPSTOX_ACCESS_TOKEN="",
         REDIS_URL="",
         DATABASE_URL="",
         ORDER_EXECUTION_ENABLED=False,
@@ -132,7 +133,7 @@ async def test_api_geek_view_terminal_execute_disabled_and_backtest_with_real_pi
         # 1. Geek View with CE filter, Rho, Skew Curve, Expiry-wise Greeks & strike_window=1
         gv = client.get("/api/quant/geek-view?underlying=NIFTY&option_type=CE&strike_window=1").json()
         assert gv["available"] is True
-        assert "Source: Groww" in gv["source"]
+        assert "Source: Upstox" in gv["source"]
         assert len(gv["geek_view"]["greeks_by_strike"]) <= 3
         assert gv["geek_view"]["greeks_by_strike"][0]["pe_delta"] is None
         assert gv["geek_view"]["greeks_by_strike"][0]["ce_rho"] is not None
