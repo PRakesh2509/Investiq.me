@@ -33,6 +33,9 @@ import { fnoSignalAnalysisService } from "./services/fnoSignalAnalysisService.ts
 import { tradeCandidateService } from "./services/tradeCandidateService.ts";
 import { tradingSessionService } from "./services/tradingSessionService.ts";
 import { WORKSTATION_INSTRUMENTS } from "./workstation-config.ts";
+import { appUrl } from "./app-url.ts";
+import { analyzeCombinedFnoAndGreeks, type FusionStrikeInput } from "./fno-greeks-fusion.ts";
+import { computeTechnicalSnapshot } from "./services/fnoSignalAnalysisService.ts";
 import type {
   GeekViewPayload,
   QuantFactorDetail,
@@ -312,16 +315,26 @@ export async function getWorkerGeekView(params: {
     priceSource,
   };
 
-  // Daily historical candles from active Market Data Provider for real HV-20 (best effort, null when unavailable)
+  // Daily historical (for HV-20) and 5m intraday candles (for F&O + Geeks combined trade setup)
   let hv20: number | null = null;
+  let intradayBars: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> = [];
   try {
-    const barRes = await getInstrumentBars({
-      symbol: code,
-      range: "1mo",
-      minutes: 1440,
-      isGlobal: false,
-    });
-    hv20 = barRes?.bars?.length ? computeHistoricalVol20(barRes.bars.map((b) => b.close)) : null;
+    const [dailyRes, intraRes] = await Promise.all([
+      getInstrumentBars({
+        symbol: code,
+        range: "1mo",
+        minutes: 1440,
+        isGlobal: false,
+      }),
+      getInstrumentBars({
+        symbol: code,
+        range: "5d",
+        minutes: 5,
+        isGlobal: false,
+      }),
+    ]);
+    hv20 = dailyRes?.bars?.length ? computeHistoricalVol20(dailyRes.bars.map((b) => b.close)) : null;
+    intradayBars = intraRes?.bars ?? [];
   } catch {
     hv20 = null;
   }
@@ -668,6 +681,87 @@ export async function getWorkerGeekView(params: {
   const modelVersionStr =
     model === "BLACK_76_FUTURES" ? "INVESTIQ_BLACK76_v2.0" : "INVESTIQ_BSM_DIV_v2.0";
 
+  // F&O Live + Geeks View unified best trade synthesis
+  const techSnap = computeTechnicalSnapshot(intradayBars, spot);
+  const wsMeta = WORKSTATION_INSTRUMENTS[wsName] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
+  const stepSize = wsMeta?.step ?? 50;
+  let maxPain = chain.atmStrike;
+  if (visibleRows.length > 0) {
+    let minLoss = Number.POSITIVE_INFINITY;
+    for (const exp of visibleRows) {
+      let loss = 0;
+      for (const rRow of visibleRows) {
+        if (exp.strike > rRow.strike) loss += (exp.strike - rRow.strike) * (rRow.ce.openInterest || 0);
+        if (exp.strike < rRow.strike) loss += (rRow.strike - exp.strike) * (rRow.pe.openInterest || 0);
+      }
+      if (loss < minLoss) {
+        minLoss = loss;
+        maxPain = exp.strike;
+      }
+    }
+  }
+  const fusionStrikes: FusionStrikeInput[] = visibleRows.map((vRow, idx) => {
+    const gRow = greeksByStrike[idx];
+    return {
+      strike: vRow.strike,
+      isAtm: gRow?.is_atm ?? vRow.strike === chain.atmStrike,
+      call: {
+        ltp: vRow.ce.ltp,
+        bid: vRow.ce.bid,
+        ask: vRow.ce.ask,
+        oi: vRow.ce.openInterest,
+        oiChg: gRow?.ce_oi_change ?? 0,
+        vol: vRow.ce.volume,
+        iv: gRow?.ce_iv ?? vRow.ce.impliedVolatility,
+        delta: gRow?.ce_delta ?? vRow.ce.delta,
+        gamma: gRow?.ce_gamma ?? vRow.ce.gamma,
+        theta: gRow?.ce_theta ?? vRow.ce.theta,
+        vega: gRow?.ce_vega ?? vRow.ce.vega,
+      },
+      put: {
+        ltp: vRow.pe.ltp,
+        bid: vRow.pe.bid,
+        ask: vRow.pe.ask,
+        oi: vRow.pe.openInterest,
+        oiChg: gRow?.pe_oi_change ?? 0,
+        vol: vRow.pe.volume,
+        iv: gRow?.pe_iv ?? vRow.pe.impliedVolatility,
+        delta: gRow?.pe_delta ?? vRow.pe.delta,
+        gamma: gRow?.pe_gamma ?? vRow.pe.gamma,
+        theta: gRow?.pe_theta ?? vRow.pe.theta,
+        vega: gRow?.pe_vega ?? vRow.pe.vega,
+      },
+    };
+  });
+  const combinedTrade = analyzeCombinedFnoAndGreeks({
+    instrument: wsName,
+    symbolTag: code,
+    expiry: expiryDate,
+    spot,
+    lotSize,
+    step: stepSize,
+    strikes: fusionStrikes,
+    ema9: techSnap.ema9 ?? 0,
+    ema21: techSnap.ema21 ?? 0,
+    vwap: techSnap.vwap ?? 0,
+    supertrendDir:
+      techSnap.supertrendBullish === true ? "UP" : techSnap.supertrendBullish === false ? "DOWN" : "FLAT",
+    rsi14: techSnap.rsi14,
+    volume: intradayBars.length > 0 ? intradayBars[intradayBars.length - 1].volume : 0,
+    pcr: chain.pcr,
+    maxPain,
+    timeToExpiryYears: tYears,
+    riskFreeRate: r,
+    dividendYield: q,
+    netGexProxy: +netGexTotal.toFixed(2),
+    gammaFlip,
+    isMarketOpen: session.isMarketOpen,
+    currencySymbol: wsMeta?.currency ?? "₹",
+    terminalUrl: appUrl("/desktop/terminal"),
+    timestampIst: `${formatIstClock(now)} IST`,
+    technicalsAvailable: techSnap.available,
+  });
+
   return {
     available: true,
     status: chain.freshnessStatus,
@@ -797,6 +891,7 @@ export async function getWorkerGeekView(params: {
         : null,
       entries: validationEntries,
     },
+    best_combined_trade: combinedTrade.summary,
   };
 }
 

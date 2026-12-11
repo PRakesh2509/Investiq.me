@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { getFnoSignals } from "@/lib/fno-engine.functions";
 import type { Signal } from "@/lib/fno-engine";
 import { SkeletonCard } from "@/components/Skeleton";
-import { PlugZap, RefreshCw, TrendingUp, TrendingDown } from "lucide-react";
+import { Check, Copy, PlugZap, RefreshCw, TrendingUp, TrendingDown } from "lucide-react";
+import { toast } from "sonner";
 
 const fmt = (n: number, cur: string) =>
   cur === "INR"
@@ -14,10 +15,12 @@ export default function FnoView({
   market,
   title,
   currency,
+  focusSymbol,
 }: {
   market: "india" | "usa";
   title: string;
   currency: string;
+  focusSymbol?: string;
 }) {
   const fetchFn = getFnoSignals;
   const [signals, setSignals] = useState<Signal[]>([]);
@@ -25,6 +28,32 @@ export default function FnoView({
   const [ts, setTs] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [upstoxOfflineMsg, setUpstoxOfflineMsg] = useState<string | null>(null);
+  const [copiedSymbol, setCopiedSymbol] = useState<string | null>(null);
+
+  const buildEasyCardText = (s: Signal) => {
+    const cur = currency === "INR" ? "₹" : "$";
+    const action = s.direction === "LONG" ? "🟢 BUY CALL / LONG" : "🔴 BUY PUT / SHORT";
+    if (s.note.includes("TRADE LEVELS (Option Price)")) return s.note;
+    return [
+      `${action} · ${s.name} (${s.grade})`,
+      `• Entry  : ${cur}${fmt(s.entry, currency)} (CMP ${cur}${fmt(s.ltp, currency)})`,
+      `• Target : ${cur}${fmt(s.target, currency)}`,
+      `• Stop   : ${cur}${fmt(s.stop, currency)} (R:R 1 : ${s.rr.toFixed(2)})`,
+      `• Reasons: ${s.confluences.join(" · ")}`,
+      `• Note   : ${s.note}`,
+    ].join("\n");
+  };
+
+  const copySignalCard = async (s: Signal) => {
+    try {
+      await navigator.clipboard.writeText(buildEasyCardText(s));
+      setCopiedSymbol(s.symbol);
+      toast.success(`Copied trade message for ${s.symbol}`);
+      window.setTimeout(() => setCopiedSymbol(null), 1800);
+    } catch {
+      toast.error("Could not copy automatically.");
+    }
+  };
 
   useEffect(() => {
     if (market !== "india") return;
@@ -179,11 +208,21 @@ export default function FnoView({
           No high-confluence setups right now. Come back near the next session.
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {signals.map((s) => {
             const isLong = s.direction === "LONG";
+            const isFocused =
+              Boolean(focusSymbol) &&
+              s.symbol.replace(/\s+/g, "").toUpperCase() === focusSymbol?.toUpperCase();
             return (
-              <div key={s.symbol} className="rounded-2xl border border-border bg-surface/60 p-5">
+              <div
+                key={s.symbol}
+                className={`rounded-2xl border p-5 ${
+                  isFocused
+                    ? "border-primary/60 bg-primary/5"
+                    : "border-border bg-surface/60"
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-xs uppercase tracking-wider text-muted-foreground">
@@ -251,7 +290,23 @@ export default function FnoView({
                   ))}
                 </div>
 
-                <p className="mt-3 text-xs text-muted-foreground">{s.note}</p>
+                <div className="mt-3 flex items-start justify-between gap-2">
+                  <pre className="text-xs text-muted-foreground whitespace-pre-wrap font-sans flex-1">
+                    {s.note}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => void copySignalCard(s)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-background/70 px-2.5 py-1 text-[11px] font-medium hover:bg-accent"
+                  >
+                    {copiedSymbol === s.symbol ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedSymbol === s.symbol ? "Copied" : "Copy Msg"}
+                  </button>
+                </div>
               </div>
             );
           })}

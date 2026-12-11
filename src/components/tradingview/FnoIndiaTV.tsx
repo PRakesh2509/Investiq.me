@@ -2,7 +2,7 @@ import { useState } from "react";
 import TVWidget from "./TVWidget";
 import LiveIndexChart from "./LiveIndexChart";
 
-const INSTRUMENTS = [
+export const FNO_INDIA_TV_INSTRUMENTS = [
   { key: "NIFTY", label: "NIFTY 50", tv: "NSE:NIFTY", upstox: "NIFTY", exchange: "NSE" },
   {
     key: "BANKNIFTY",
@@ -14,6 +14,10 @@ const INSTRUMENTS = [
   { key: "SENSEX", label: "SENSEX", tv: "BSE:SENSEX", upstox: "SENSEX", exchange: "BSE" },
 ] as const;
 
+export type FnoIndiaInstrumentKey = (typeof FNO_INDIA_TV_INSTRUMENTS)[number]["key"];
+
+const INSTRUMENTS = FNO_INDIA_TV_INSTRUMENTS;
+
 const INTERVALS = [
   { label: "5m", value: "5", chart: { interval: "5m", range: "1d" } },
   { label: "15m", value: "15", chart: { interval: "15m", range: "5d" } },
@@ -22,9 +26,22 @@ const INTERVALS = [
 ] as const;
 
 /** TradingView-powered Indian index F&O panel: chart + technical rating + watchlist. */
-export default function FnoIndiaTV() {
-  const [sym, setSym] = useState<(typeof INSTRUMENTS)[number]>(INSTRUMENTS[0]);
+export default function FnoIndiaTV({
+  selectedKey,
+  onSelectKey,
+}: {
+  selectedKey?: FnoIndiaInstrumentKey;
+  onSelectKey?: (key: FnoIndiaInstrumentKey) => void;
+} = {}) {
+  const [internalSym, setInternalSym] = useState<(typeof INSTRUMENTS)[number]>(INSTRUMENTS[0]);
   const [interval, setInterval] = useState<(typeof INTERVALS)[number]>(INTERVALS[1]);
+  const sym = selectedKey
+    ? (INSTRUMENTS.find((i) => i.key === selectedKey) ?? internalSym)
+    : internalSym;
+  const pickSym = (next: (typeof INSTRUMENTS)[number]) => {
+    setInternalSym(next);
+    onSelectKey?.(next.key);
+  };
 
   return (
     <div className="space-y-4">
@@ -33,7 +50,7 @@ export default function FnoIndiaTV() {
           {INSTRUMENTS.map((i) => (
             <button
               key={i.key}
-              onClick={() => setSym(i)}
+              onClick={() => pickSym(i)}
               className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
                 i.key === sym.key
                   ? "bg-primary text-primary-foreground shadow-glow"

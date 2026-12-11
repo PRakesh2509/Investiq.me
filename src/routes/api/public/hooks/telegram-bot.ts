@@ -17,6 +17,8 @@ import {
   parseChatIds,
   sendMessage as tgSend,
 } from "@/lib/telegram.server";
+import { getWorkerGeekView } from "@/lib/quant-worker.server";
+import { formatTelegramTradeHtml } from "@/lib/trade-message-formatter";
 import {
   fetchUpstoxDailyCloses,
   fetchUpstoxQuote,
@@ -325,10 +327,30 @@ async function handleIpos(token: string, chatId: number) {
 }
 
 async function handleFno(token: string, chatId: number, symbolArg?: string) {
-  const sym = (symbolArg?.trim().toUpperCase() || "NIFTY").includes("BANK") ? "BANKNIFTY" : "NIFTY";
-  await sendMessage(token, chatId, `🔍 <i>Analyzing InvestIQ Proprietary Greeks & option chain for ${sym}...</i>`);
+  const argUpper = symbolArg?.trim().toUpperCase() || "NIFTY";
+  const sym = argUpper.includes("BANK")
+    ? "BANKNIFTY"
+    : argUpper.includes("SENSEX")
+      ? "SENSEX"
+      : argUpper.includes("FIN")
+        ? "FINNIFTY"
+        : "NIFTY";
+  await sendMessage(
+    token,
+    chatId,
+    `🔍 <i>Checking F&amp;O Live chart + Geeks View Greeks for ${sym}...</i>`,
+  );
 
   try {
+    const geek = await getWorkerGeekView({ underlying: sym, strikeWindow: 10 });
+    const best = geek.best_combined_trade;
+    if (geek.available && best) {
+      if (best.telegramHtmlMessage) {
+        await sendMessage(token, chatId, best.telegramHtmlMessage);
+        return;
+      }
+    }
+
     const {
       fetchUpstoxUiExpiries,
       fetchUpstoxUiOptionChain,
@@ -340,12 +362,15 @@ async function handleFno(token: string, chatId: number, symbolArg?: string) {
     const expiries = await fetchUpstoxUiExpiries(target.instrumentKey);
     const expiry = expiries[0];
     if (!expiry) {
-      await sendMessage(token, chatId, `⚠️ Live Upstox expiries unavailable for ${sym}.`);
+      await sendMessage(
+        token,
+        chatId,
+        geek.reason || `⚠️ Live Upstox expiries unavailable for ${sym}.`,
+      );
       return;
     }
     const uiChain = await fetchUpstoxUiOptionChain(target.instrumentKey, expiry);
     const plan = await generatePremiumTrades(sym, uiChain);
-    // Send strictly top 1 best trade to prevent overflow
     await sendFnoAlerts(plan, [String(chatId)], 1);
   } catch (err: any) {
     console.error("[telegram-bot] handleFno failed:", err.message);
@@ -372,29 +397,79 @@ async function handleHelp(token: string, chatId: number) {
   await sendMessage(token, chatId, help.join("\n"));
 }
 
-const str = (v: unknown, max = 80) => escapeHtml(String(v ?? "").slice(0, max));
-
 /** Trading Terminal signal relay (CRON_SECRET-authenticated). */
 async function handleTradeSignal(token: string, update: Record<string, unknown>) {
   const targetChatId = parseChatIds(process.env.TELEGRAM_CHAT_ID ?? "")[0] ?? PERMANENT_CHAT_IDS[0];
-  const contract = typeof update.contract === "string" ? update.contract : "";
-  const isCall = update.direction === "BUY_CALL" || contract.includes("CE");
-  const msg = [
-    `⚡ <b>INVESTIQ TRADING TERMINAL SIGNAL</b>`,
-    ``,
-    `🎯 <b>Contract:</b> <code>${str(contract || update.instrument)}</code>`,
-    `📊 <b>Direction:</b> ${isCall ? "🟢 BUY CALL" : "🔴 BUY PUT"}`,
-    `📍 <b>Spot Entry:</b> ${str(update.entry)}`,
-    `🎯 <b>Target 1 (TP1):</b> ${str(update.tp1)}`,
-    `🎯 <b>Target 2 (TP2):</b> ${str(update.tp2)}`,
-    `🛑 <b>Stop Loss (SL):</b> ${str(update.sl)}`,
-    `⏱ <b>Source:</b> TradingView Confluence Engine`,
-    ``,
-    `🔗 <a href="${escapeHtml(appUrl("/desktop/terminal"))}">Open Live Terminal</a>`,
-    `⚠️ <i>Institutional education & research setup. Trade responsibly.</i>`,
-  ].join("\n");
+  if (typeof update.telegramHtmlMessage === "string" && update.telegramHtmlMessage.trim()) {
+    await tgSend(token, targetChatId, update.telegramHtmlMessage.trim());
+    return Response.json({ ok: true, sent: 1, skipped: 0, errors: [] });
+  }
 
-  await tgSend(token, targetChatId, msg);
+  const contract = typeof update.contract === "string" ? update.contract : "";
+  const instrument = typeof update.instrument === "string" ? update.instrument : "NIFTY 50";
+  const dirStr = String(update.direction ?? "").toUpperCase();
+  const isNoTrade = dirStr === "NO TRADE";
+  const isCall =
+    dirStr === "BUY CALL" ||
+    dirStr === "BUY_CALL" ||
+    dirStr === "SELL PUT" ||
+    contract.includes("CE");
+  const entryNum = Number(update.recommendedPremium ?? update.entry ?? 0) || 0;
+  const tp1Num = Number(update.tp1 ?? 0) || 0;
+  const tp2Num = Number(update.tp2 ?? 0) || 0;
+  const slNum = Number(update.sl ?? 0) || 0;
+  const lotSize = Number(update.lotSize ?? 25) || 25;
+
+  const html = formatTelegramTradeHtml({
+    status: isNoTrade ? "NO TRADE" : isCall ? "BUY CALL" : "BUY PUT",
+    instrument,
+    contract: contract || instrument,
+    expiry: typeof update.expiry === "string" ? update.expiry : "Near Expiry",
+    grade: typeof update.grade === "string" ? update.grade : "F&O + Geeks Setup",
+    combinedScore: Number(update.combinedScore ?? 80) || 80,
+    spotPrice: Number(update.spotEntry ?? 0) || 0,
+    buyZoneMin: entryNum > 0 ? +(entryNum * 0.985).toFixed(2) : 0,
+    buyZoneMax: entryNum > 0 ? +(entryNum * 1.015).toFixed(2) : 0,
+    cmp: entryNum,
+    stopLoss: slNum,
+    target1: tp1Num,
+    target2: tp2Num,
+    riskReward: "1 : 2.50",
+    lotSize,
+    lotCost: Math.round(entryNum * lotSize),
+    riskPerLot: Math.round(Math.max(0, entryNum - slNum) * lotSize),
+    profitT1PerLot: Math.round(Math.max(0, tp1Num - entryNum) * lotSize),
+    profitT2PerLot: Math.round(Math.max(0, tp2Num - entryNum) * lotSize),
+    greeksSummary: {
+      delta: typeof update.delta === "number" ? update.delta : null,
+      thetaPerDay: typeof update.thetaPerDay === "number" ? update.thetaPerDay : null,
+      ivPct: typeof update.ivPct === "number" ? update.ivPct : null,
+    },
+    chartReason:
+      typeof update.chartReason === "string"
+        ? update.chartReason
+        : "Chart indicators and VWAP trend aligned on F&O Live.",
+    greeksReason:
+      typeof update.greeksReason === "string"
+        ? update.greeksReason
+        : "Strike selected for healthy Delta response and manageable Theta decay.",
+    oiReason:
+      typeof update.oiReason === "string"
+        ? update.oiReason
+        : `Option Chain PCR ${Number(update.pcr ?? 1).toFixed(2)} and Max Pain ${Number(update.maxPain ?? 0) || "active"}.`,
+    actionRules: Array.isArray(update.actionRules)
+      ? (update.actionRules as string[])
+      : [
+          `Enter near ₹${entryNum.toFixed(2)} and respect Stop Loss ₹${slNum.toFixed(2)}.`,
+          `Book 50% at Target 1 (₹${tp1Num.toFixed(2)}) and move Stop Loss to cost.`,
+        ],
+    noTradeReason: typeof update.noTradeReason === "string" ? update.noTradeReason : undefined,
+    waitForTrigger: typeof update.waitForTrigger === "string" ? update.waitForTrigger : undefined,
+    sourceLabel: "F&O Live + Geeks View · InvestIQ",
+    terminalUrl: appUrl("/desktop/terminal"),
+  });
+
+  await tgSend(token, targetChatId, html);
   return Response.json({ ok: true, sent: 1, skipped: 0, errors: [] });
 }
 

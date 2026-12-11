@@ -138,11 +138,17 @@ export function OptionChainPanel({
                 </td>
               </tr>
             ) : (
-              (data.strikes ?? []).map((row) => (
+              (data.strikes ?? []).map((row) => {
+                const isBestStrike = data.combinedGreeksTrade?.selectedStrike === row.strike;
+                return (
                 <tr
                   key={row.strike}
                   className={`hover:bg-accent/30 transition ${
-                    row.isAtm ? "bg-primary/10 border-y border-primary/40 font-bold" : ""
+                    isBestStrike
+                      ? "bg-emerald-500/10 border-y border-emerald-500/40 font-bold"
+                      : row.isAtm
+                        ? "bg-primary/10 border-y border-primary/40 font-bold"
+                        : ""
                   }`}
                 >
                   {/* CE Data */}
@@ -165,7 +171,10 @@ export function OptionChainPanel({
                     </span>
                   </td>
                   <td className="py-2 px-2 text-left text-[10px] text-muted-foreground">
-                    {row.callIv ? `${row.callIv.toFixed(1)}%` : "—"}
+                    <div>{row.callIv ? `${row.callIv.toFixed(1)}%` : "—"}</div>
+                    {typeof row.callDelta === "number" && (
+                      <div className="text-[9px] text-primary">Δ {row.callDelta.toFixed(2)}</div>
+                    )}
                   </td>
                   <td className="py-2 px-2 text-left font-bold text-emerald-400">
                     {curSymbol}
@@ -187,7 +196,15 @@ export function OptionChainPanel({
 
                   {/* Strike Center */}
                   <td className="py-2 px-3 font-bold text-foreground text-sm">
-                    {row.strike} {row.isAtm ? "(ATM)" : ""}
+                    <div className="inline-flex items-center gap-1">
+                      <span>{row.strike}</span>
+                      {row.isAtm && <span className="text-[10px] text-primary">(ATM)</span>}
+                      {isBestStrike && (
+                        <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-1 py-0.5 text-[9px] font-bold text-emerald-300">
+                          BEST
+                        </span>
+                      )}
+                    </div>
                   </td>
 
                   {/* PE Data */}
@@ -209,7 +226,10 @@ export function OptionChainPanel({
                     {row.putLtp.toFixed(2)}
                   </td>
                   <td className="py-2 px-2 text-right text-[10px] text-muted-foreground">
-                    {row.putIv ? `${row.putIv.toFixed(1)}%` : "—"}
+                    <div>{row.putIv ? `${row.putIv.toFixed(1)}%` : "—"}</div>
+                    {typeof row.putDelta === "number" && (
+                      <div className="text-[9px] text-rose-300">Δ {row.putDelta.toFixed(2)}</div>
+                    )}
                   </td>
                   <td className="py-2 px-2 text-right text-[11px]">
                     <span
@@ -250,7 +270,8 @@ export function OptionChainPanel({
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

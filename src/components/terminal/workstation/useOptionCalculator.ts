@@ -17,8 +17,16 @@ export function useOptionCalculator(
   const [customPremium, setCustomPremium] = useState<string>("");
   const [selectedContract, setSelectedContract] = useState<string>("");
 
-  // Seed the contract & live premium from the server payload
+  const prevInstrumentRef = useRef<string>(instrument);
+
+  // Reset manual overrides when switching instruments, and seed live premium from server
   useEffect(() => {
+    if (prevInstrumentRef.current !== instrument) {
+      prevInstrumentRef.current = instrument;
+      setSelectedContract("");
+      setCustomPremium("");
+      return;
+    }
     if (!data) return;
     if (data.contractName && !selectedContract) {
       setSelectedContract(data.contractName);
@@ -26,7 +34,7 @@ export function useOptionCalculator(
     if (data.recommendedPremium > 0 && !customPremium) {
       setCustomPremium(data.recommendedPremium.toFixed(2));
     }
-  }, [data, selectedContract, customPremium]);
+  }, [instrument, data, selectedContract, customPremium]);
 
   // Section 6.2: Live premium from option chain; if custom is blank, use live recommendedPremium
   const liveLtp = data?.recommendedPremium && data.recommendedPremium > 0 ? data.recommendedPremium : 115.0;

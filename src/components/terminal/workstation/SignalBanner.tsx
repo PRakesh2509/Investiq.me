@@ -1,5 +1,6 @@
-import { ArrowDown, ArrowUp, AlertCircle, Shield, CheckCircle2, XCircle } from "lucide-react";
+import { ArrowDown, ArrowUp, AlertCircle, Shield } from "lucide-react";
 import type { WorkstationData } from "./types";
+import { CombinedTradeBriefBox } from "../CombinedTradeBriefBox";
 
 export function SignalBanner({ data, curSymbol }: { data: WorkstationData; curSymbol: string }) {
   const isNoTrade = data.direction === "NO TRADE";
@@ -122,6 +123,13 @@ export function SignalBanner({ data, curSymbol }: { data: WorkstationData; curSy
           </p>
         </div>
       </div>
+
+      {/* Combined F&O Live + Geeks View Plain-English Trade Card */}
+      {data.combinedGreeksTrade && (
+        <div className="mt-3">
+          <CombinedTradeBriefBox trade={data.combinedGreeksTrade} currency={curSymbol} />
+        </div>
+      )}
 
       {/* Confluences Gates Strip & News Influence */}
       {data.confluences && (

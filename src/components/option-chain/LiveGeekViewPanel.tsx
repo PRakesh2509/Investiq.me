@@ -32,12 +32,15 @@ import {
   type GeekAlgorithmParams,
   type GeekViewPayload,
 } from "@/lib/quant-client";
+import { CombinedTradeBriefBox } from "@/components/terminal/CombinedTradeBriefBox";
 
 interface LiveGeekViewPanelProps {
   underlyingLabel: string;
   expiry?: string;
   optionFilter: "ALL" | "CE" | "PE";
   strikeWindow?: number;
+  highlightedStrike?: number | null;
+  onSelectTradeStrike?: (strike: number, type: "CE" | "PE", ltp: number) => void;
   onOpenConnect?: () => void;
   refreshSignal?: number;
 }
@@ -85,6 +88,8 @@ export function LiveGeekViewPanel({
   expiry,
   optionFilter,
   strikeWindow = 10,
+  highlightedStrike = null,
+  onSelectTradeStrike,
   onOpenConnect,
   refreshSignal = 0,
 }: LiveGeekViewPanelProps) {
@@ -521,6 +526,30 @@ export function LiveGeekViewPanel({
         </div>
       ) : (
         <div className="space-y-4">
+          {/* Combined F&O Live + Geeks View Best Trade */}
+          {payload.best_combined_trade && (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-muted-foreground">
+                <span className="font-semibold text-primary uppercase">
+                  Combined F&amp;O Live + Geeks View Best Trade
+                </span>
+                {(highlightedStrike ?? payload.best_combined_trade.selectedStrike) && (
+                  <span>
+                    Highlighted Contract Strike:{" "}
+                    <strong className="text-foreground">
+                      {highlightedStrike ?? payload.best_combined_trade.selectedStrike}{" "}
+                      {payload.best_combined_trade.optionType ?? ""}
+                    </strong>
+                  </span>
+                )}
+              </div>
+              <CombinedTradeBriefBox
+                trade={payload.best_combined_trade}
+                onApplyStrike={onSelectTradeStrike}
+              />
+            </div>
+          )}
+
           {/* Greeks Summary Strip */}
           {greeksSummary && (
             <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 text-[11px] font-mono">

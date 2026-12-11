@@ -1,3 +1,5 @@
+import type { CombinedFnoGreekSummary } from "./fno-greeks-fusion";
+
 export type GeekPricingModel = "BSM_DIVIDEND" | "BLACK_76_FUTURES";
 export type GeekDteBasis = 365 | 252;
 export type GeekPriceSource = "MID_OR_LTP" | "LTP_ONLY";
@@ -235,6 +237,7 @@ export interface GeekViewPayload {
       price_abs_diff?: number | null;
     }>;
   };
+  best_combined_trade?: CombinedFnoGreekSummary;
 }
 
 export interface QuantFactorDetail {

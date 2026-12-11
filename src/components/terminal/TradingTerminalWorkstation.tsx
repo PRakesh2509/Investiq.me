@@ -101,15 +101,33 @@ export default function TradingTerminalWorkstation() {
     if (!data) return;
     setSendingAlert(true);
     try {
+      const combined = data.combinedGreeksTrade;
       const res = await adminPost("/api/public/hooks/telegram-bot", {
         action: "trade_signal",
         instrument,
-        contract: calc.selectedContract,
+        contract: combined?.contract && combined.contract !== "—" ? combined.contract : calc.selectedContract,
         entry: data.spotEntry,
-        tp1: data.tp1,
-        tp2: data.tp2,
-        sl: data.stopLoss,
+        spotEntry: data.spotEntry,
+        recommendedPremium: combined?.cmp && combined.cmp > 0 ? combined.cmp : data.recommendedPremium,
+        tp1: combined?.target1 && combined.target1 > 0 ? combined.target1 : data.tp1,
+        tp2: combined?.target2 && combined.target2 > 0 ? combined.target2 : data.tp2,
+        sl: combined?.stopLoss && combined.stopLoss > 0 ? combined.stopLoss : data.stopLoss,
         direction: data.direction,
+        grade: combined?.grade ?? data.grade,
+        combinedScore: combined?.combinedScore ?? data.confidenceScore,
+        lotSize: combined?.lotSize ?? data.lotSize,
+        delta: combined?.delta ?? undefined,
+        thetaPerDay: combined?.thetaPerDay ?? undefined,
+        ivPct: combined?.ivPct ?? undefined,
+        chartReason: combined?.chartReason ?? data.rationale,
+        greeksReason: combined?.greeksReason,
+        oiReason: combined?.oiReason,
+        actionRules: combined?.actionRules,
+        noTradeReason: combined?.noTradeReason,
+        waitForTrigger: combined?.waitForTrigger,
+        telegramHtmlMessage: combined?.telegramHtmlMessage,
+        pcr: data.pcr,
+        maxPain: data.maxPain,
       });
       if (res.ok) {
         toast.success(`Alert sent to Telegram for ${calc.selectedContract}!`);
@@ -394,6 +412,8 @@ export default function TradingTerminalWorkstation() {
             expiry={data?.selectedExpiry || undefined}
             optionFilter="ALL"
             strikeWindow={10}
+            highlightedStrike={data?.combinedGreeksTrade?.selectedStrike ?? null}
+            onSelectTradeStrike={(strike, type, ltp) => calc.handleSelectStrike(strike, type, ltp)}
             onOpenConnect={() => navigate("/desktop/admin")}
             refreshSignal={feedRefreshNonce}
           />

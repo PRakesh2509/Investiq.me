@@ -6,6 +6,11 @@ import {
   ensureMarketDataProviderLoaded,
   getMarketDataProviderStatus,
 } from "../market-data-store.server.ts";
+import { getWorkerGeekView } from "../quant-worker.server.ts";
+import {
+  ensureUpstoxCredentialsLoaded,
+  getUnifiedUpstoxStatus,
+} from "../upstox-token-store.server.ts";
 import {
   analyzeGlobalTradingViewTrade,
   fetchAllGlobalTradingViewQuotes,
@@ -105,15 +110,17 @@ export const getFnoSignals = createServerFn({ method: "GET" })
         console.warn("[fno-engine/usa] TradingView signals error:", (e as Error).message);
       }
     } else {
-      await ensureMarketDataProviderLoaded();
+      await ensureUpstoxCredentialsLoaded();
+      const upstoxSt = getUnifiedUpstoxStatus();
       const mdStatus = getMarketDataProviderStatus();
-      if (!mdStatus.connected) {
+      if (!mdStatus.connected && (!upstoxSt.connected || upstoxSt.isExpired)) {
         return {
           ok: true as const,
           signals: [],
           generatedAt: Date.now(),
           unavailableReason:
             mdStatus.lastError ||
+            upstoxSt.lastError ||
             "Market Data Provider is DISCONNECTED — live Indian F&O signals suppressed cleanly.",
         };
       }
@@ -136,6 +143,55 @@ export const getFnoSignals = createServerFn({ method: "GET" })
           });
           if (s) signals.push(s);
         });
+      }
+
+      // Fuse major NSE/BSE index trades with Geeks View combined analysis
+      if (upstoxSt.connected && !upstoxSt.isExpired) {
+        const indexTargets = ["NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY"] as const;
+        const geekResults = await Promise.allSettled(
+          indexTargets.map((idxSym) => getWorkerGeekView({ underlying: idxSym, strikeWindow: 8 })),
+        );
+        for (const res of geekResults) {
+          if (res.status !== "fulfilled") continue;
+          const payload = res.value;
+          const best = payload.best_combined_trade;
+          if (!payload.available || !best || best.status === "NO TRADE") continue;
+          const isLong = best.status === "BUY CALL";
+          const entry = best.cmp > 0 ? best.cmp : payload.spot_price ?? 0;
+          const stop = best.stopLoss > 0 ? best.stopLoss : +(entry * 0.81).toFixed(2);
+          const target = best.target2 > 0 ? best.target2 : +(entry * 1.48).toFixed(2);
+          const risk = Math.max(0.5, entry - stop);
+          const rr = risk > 0 ? Number(((target - entry) / risk).toFixed(2)) : 2.5;
+          const geekConfluences = [
+            "F&O Live + Geeks View Aligned",
+            `${best.contract}`,
+            best.delta !== null ? `Delta ${Math.abs(best.delta).toFixed(2)}` : null,
+            best.thetaPerDay !== null ? `Decay -₹${Math.abs(best.thetaPerDay).toFixed(1)}/d` : null,
+            best.ivPct !== null ? `IV ${best.ivPct.toFixed(1)}%` : null,
+            `PCR ${best.pcr.toFixed(2)}`,
+          ].filter((x): x is string => Boolean(x));
+
+          const existingIdx = signals.findIndex(
+            (s) => s.symbol.replace(/\s+/g, "").toUpperCase() === payload.underlying,
+          );
+          const fusedSignal: Signal = {
+            symbol: payload.underlying,
+            name: `${payload.underlying} · ${best.contract}`,
+            grade: best.grade.includes("A+") ? "A+" : "A",
+            direction: isLong ? "LONG" : "SHORT",
+            ltp: entry,
+            entry,
+            target,
+            stop,
+            rr,
+            confidence: best.combinedScore,
+            confluences: geekConfluences,
+            timeframe: "5m Chart + Live Greeks",
+            note: best.plainTextMessage,
+          };
+          if (existingIdx >= 0) signals[existingIdx] = fusedSignal;
+          else signals.unshift(fusedSignal);
+        }
       }
     }
     // Sort by grade then confidence

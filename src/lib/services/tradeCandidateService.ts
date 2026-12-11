@@ -23,6 +23,7 @@ import { marketRiskService } from "./marketRiskService.ts";
 import { tradingSessionService } from "./tradingSessionService.ts";
 import { WORKSTATION_INSTRUMENTS } from "../terminal-workstation.functions.ts";
 import type { NormalizedOptionLeg } from "../options-data-provider.server.ts";
+import { scoreStrikesForDirection } from "../fno-greeks-fusion.ts";
 
 export type CandidateLifecycleStatus =
   | "WATCHING"
@@ -394,10 +395,78 @@ export class TradeCandidateService {
       });
     }
 
-    // 5. Build candidate from REAL quotes only
+    // 5. Build candidate from REAL quotes only (verify ATM liquidity first, then optimize across nearby liquid strikes)
     const curSymbol = isGlobalInstrument(instrument) ? "$" : "₹";
     const isBullish = combinedAnalysis.marketBias.includes("BULLISH");
-    const selectedStrike = Math.round(underlyingPrice / step) * step;
+    const atmRoundedStrike = Math.round(underlyingPrice / step) * step;
+    const atmRow = rows.find((r) => r.strike === atmRoundedStrike);
+    const atmLeg = isBullish ? atmRow?.call : atmRow?.put;
+
+    if (!hasRealQuote(atmLeg)) {
+      return noTradeResult({
+        isNoTrade: true,
+        reasonCode: "DATA_STALE_OR_INSUFFICIENT",
+        headline: "NO TRADE: No Real Quote for Target Strike",
+        summary: `The ${atmRoundedStrike} ${isBullish ? "CE" : "PE"} has no valid two-sided market (LTP/bid/ask). Prices are never assumed.`,
+        evidence: [
+          atmRow
+            ? `LTP=${atmLeg?.ltp ?? "n/a"}, bid=${atmLeg?.bid ?? "n/a"}, ask=${atmLeg?.ask ?? "n/a"}`
+            : `Strike ${atmRoundedStrike} not present in the chain`,
+        ],
+        capitalPreservationMessage: "No trade without an executable quote.",
+        reevaluationTriggers: ["Wait for a two-sided quote at the target strike"],
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const liquidFusionPool = rows
+      .filter((r) => hasRealQuote(isBullish ? r.call : r.put))
+      .map((r) => ({
+        strike: r.strike,
+        isAtm: r.strike === atmRoundedStrike,
+        call: {
+          ltp: r.call.ltp,
+          bid: r.call.bid,
+          ask: r.call.ask,
+          oi: r.call.openInterest,
+          oiChg: r.call.oiChange ?? 0,
+          vol: r.call.volume,
+          iv: r.call.impliedVolatility,
+          delta: r.call.delta,
+          gamma: r.call.gamma,
+          theta: r.call.theta,
+          vega: r.call.vega,
+        },
+        put: {
+          ltp: r.put.ltp,
+          bid: r.put.bid,
+          ask: r.put.ask,
+          oi: r.put.openInterest,
+          oiChg: r.put.oiChange ?? 0,
+          vol: r.put.volume,
+          iv: r.put.impliedVolatility,
+          delta: r.put.delta,
+          gamma: r.put.gamma,
+          theta: r.put.theta,
+          vega: r.put.vega,
+        },
+      }));
+    const strikePick = liquidFusionPool.length
+      ? scoreStrikesForDirection({
+          strikes: liquidFusionPool,
+          direction: isBullish ? "CE" : "PE",
+          spot: underlyingPrice,
+          step,
+          atmStrike: atmRoundedStrike,
+          atmIv: greeksReport.summary.atmIv || 14.5,
+          supportWall: combinedAnalysis.positioning.highestPutOiStrike,
+          resistanceWall: combinedAnalysis.positioning.highestCallOiStrike,
+          timeToExpiryYears: Math.max(marketSnapshot.daysToExpiry / 365, 1 / 365),
+          symbolTag: instrument.replace(/[^A-Z0-9]/g, ""),
+          expiry: expiryDate,
+        }).best
+      : null;
+    const selectedStrike = strikePick?.strike ?? atmRoundedStrike;
     const row = rows.find((r) => r.strike === selectedStrike);
     const leg = isBullish ? row?.call : row?.put;
 

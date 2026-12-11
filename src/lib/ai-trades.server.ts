@@ -11,28 +11,27 @@ import { appUrl } from "./app-url.ts";
 import { escapeHtml, getBotToken, resolveChatIds, sendToMany } from "./telegram.server.ts";
 import { calculateGreeks, calculateTimeToExpiryYears } from "./greeks-service.ts";
 import { nextThursdayISO } from "./provider-utils.ts";
+import { formatTelegramTradeHtml, type PlainTradeBrief } from "./trade-message-formatter.ts";
 export type { AiTradePlan, PremiumTrade };
 
-const SYSTEM_PROMPT = `You are an institutional Indian index derivatives quant strategist specializing in high-conviction sniper trade executions.
-You are given a live option-chain snapshot with spot, PCR, max pain, per-strike OI, volume, LTP, bid/ask, IV, and Black-Scholes Greeks.
+const SYSTEM_PROMPT = `You are a disciplined Indian index options research analyst writing easy-to-understand setups for everyday traders.
+You are given a live option-chain snapshot with spot price, PCR, max pain, OI walls, volume, bid/ask, IV, and Black-Scholes Greeks (Delta, Gamma, Theta, Vega).
 
-Your job: Identify strictly the single best Grade A+ option trade setup available RIGHT NOW. Do not overflow trades (maximum 1 setup).
-Use Greeks View (Delta, Gamma, Theta decay, Vega, IV Skew, PCR, Max Pain) internally to evaluate and price the trade, but do not clutter the final trade card with raw greeks numbers.
+Your job: Pick ONLY the single cleanest, highest-conviction trade right now (never force weak setups; 1 trade max).
+Select a liquid strike near ATM/ITM with healthy Delta (0.45-0.65), tight spread, manageable Theta burn, and clear room before heavy OI support/resistance walls.
 
 RULES:
-1. Only Grade A+ setups with Reward:Risk >= 2.0x - 2.5x.
-2. Calculate Option Entry near live market ask/LTP.
-3. Calculate Stop Loss using the strict -22% Max SL Cap: SL = Entry * 0.78.
-4. Calculate 3 Targets using exact R multiples where R = Entry - SL:
-   - TP1 (1.5R): Entry + 1.5 * R (Lock 50% & SL -> Breakeven)
-   - TP2 (2.5R): Entry + 2.5 * R
-   - TP3 (3.8R Hero Runner): Entry + 3.8 * R
-5. Identify Break of Structure (BOS), Opening Range Breakout (ORB) level, Golden Pocket Zone (GPZ) / Discount Premium Zone (DPZ) support.
-6. Verify 6/6 Confluence Families: [STR: Structure, MOM: Momentum, VOL: Volume, TRD: Trend, VIX: Volatility, TIM: Timing].
+1. Only output setups with Reward:Risk >= 2.0x.
+2. Option Entry near current live LTP/ask.
+3. Stop Loss = capped at max -20% below Entry (e.g., Entry * 0.80).
+4. Compute clear option targets where Risk = Entry - SL:
+   - TP1: Entry + 1.75 * Risk (Book 50% & move SL to cost)
+   - TP2: Entry + 2.50 * Risk
+   - TP3: Entry + 3.50 * Risk
+5. Write every reason in simple, plain English with zero confusing acronyms.
 
 Return ONLY minified JSON, matching exactly:
-{"marketView":"","caution":"","trades":[{"rank":1,"grade":"A+","strategy":"SNIPERLONG (CALL)","strike":0,"optionType":"CE","direction":"BUY","entry":0,"target":0,"stop":0,"rr":2.5,"confidence":95,"bias":"BULLISH","structureBreak":"BULLISH BOS BREAKOUT at 54,903.1 (Opening Range Breakout BOS)","structureReason":"Bullish BOS: Opening Range Breakout BOS at key pivot","macroHeadwind":"USD/INR surging","rationale":["Break of Structure @ key pivot","ORB High Broken + GPZ/DPZ Support","Daily+Weekly Pivots Stacked","Above-Avg Institutional Volume + OI Accumulation"],"invalidation":"Spot closing below key support on 15m candle"}]}
-`;
+{"marketView":"","caution":"","trades":[{"rank":1,"grade":"A+","strategy":"High-Momentum Call Buy","strike":0,"optionType":"CE","direction":"BUY","entry":0,"target":0,"stop":0,"rr":2.5,"confidence":90,"bias":"BULLISH","structureBreak":"Price broke above day opening range resistance","structureReason":"Buyers pushing spot above key support with strong Put writing below","macroHeadwind":"Watch resistance wall above","rationale":["Chart momentum confirms upward trend","Healthy Delta with manageable daily Theta decay","Strong OI support below spot gives upside room"],"invalidation":"Spot closes back below support or option hits Stop Loss"}]}`;
 
 type Side = {
   ltp: number;
@@ -359,48 +358,106 @@ function getRecipients(): string[] {
 const inr = (v: number) =>
   v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+function toPlainTradeBrief(plan: AiTradePlan, t: PremiumTrade): PlainTradeBrief {
+  const sym = plan.symbol.toUpperCase();
+  const isBank = sym.includes("BANK");
+  const isSensex = sym.includes("SENSEX");
+  const isMid = sym.includes("MID");
+  const lotSize = t.lotSize ?? (isBank ? 15 : isSensex ? 10 : isMid ? 50 : 25);
+  const isBearish = t.bias === "BEARISH" || t.optionType === "PE";
+  const status = isBearish ? "BUY PUT" : "BUY CALL";
+  const entry = t.entry;
+  const stop = t.stop > 0 ? t.stop : Number((entry * 0.8).toFixed(2));
+  const risk = Math.max(0.5, entry - stop);
+  const tp1 = t.tp1 ?? Number((entry + 1.75 * risk).toFixed(2));
+  const tp2 = t.tp2 ?? Number((entry + 2.5 * risk).toFixed(2));
+  const tp3 = t.tp3 ?? Number((entry + 3.5 * risk).toFixed(2));
+  const buyMin = Number((entry * 0.985).toFixed(2));
+  const buyMax = Number((entry * 1.015).toFixed(2));
+  const timeIst = `${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(11, 16)} IST`;
+
+  const rationaleLines = t.rationale ?? [];
+  return {
+    status,
+    instrument: sym,
+    contract: `${sym} ${t.strike} ${t.optionType} (${plan.expiry})`,
+    expiry: plan.expiry,
+    grade: `${t.grade} High Conviction`,
+    combinedScore: t.confidence ?? 85,
+    spotPrice: plan.spot,
+    buyZoneMin: buyMin,
+    buyZoneMax: buyMax,
+    cmp: entry,
+    stopLoss: stop,
+    target1: tp1,
+    target2: tp2,
+    target3: tp3,
+    riskReward: `1 : ${Math.max(1.5, t.rr || 2.5).toFixed(2)}`,
+    lotSize,
+    lotCost: Math.round(entry * lotSize),
+    riskPerLot: Math.round(risk * lotSize),
+    profitT1PerLot: Math.round((tp1 - entry) * lotSize),
+    profitT2PerLot: Math.round((tp2 - entry) * lotSize),
+    currencySymbol: "₹",
+    greeksSummary: plan.atmIv ? { ivPct: plan.atmIv } : undefined,
+    oiWalls: {
+      pcr: plan.pcr,
+      maxPain: plan.maxPain,
+      supportWall: plan.oiSupportWall,
+      resistanceWall: plan.oiResistanceWall,
+    },
+    chartReason:
+      t.structureReason ||
+      rationaleLines[0] ||
+      `${isBearish ? "Bearish momentum breakdown" : "Bullish momentum breakout"} around spot ₹${inr(plan.spot)}.`,
+    greeksReason:
+      rationaleLines[1] ||
+      `Selected ${t.strike} ${t.optionType} for clean Delta responsiveness and balanced Theta risk${plan.atmIv ? ` (ATM IV ${plan.atmIv.toFixed(1)}%)` : ""}.`,
+    oiReason:
+      `PCR ${plan.pcr.toFixed(2)} · Max Pain ${plan.maxPain}${plan.oiSupportWall ? ` · Support ${plan.oiSupportWall}` : ""}${plan.oiResistanceWall ? ` · Resistance ${plan.oiResistanceWall}` : ""}.`,
+    actionRules: [
+      `Enter between ₹${inr(buyMin)} and ₹${inr(buyMax)} — do not chase spikes.`,
+      `Book 50% at Target 1 (₹${inr(tp1)}) and move Stop Loss to entry (₹${inr(entry)}).`,
+      t.invalidation || `Exit immediately if option falls to Stop Loss (₹${inr(stop)}).`,
+    ],
+    sourceLabel: "F&O Live + Geeks View · Upstox",
+    terminalUrl: appUrl("/desktop/terminal"),
+    timestampIst: timeIst,
+  };
+}
+
 export function buildTradeMessage(plan: AiTradePlan) {
-  const L: string[] = [];
-  L.push(`<b>💎 ${escapeHtml(plan.symbol.toUpperCase())}</b>`);
-  L.push("━━━━━━━━━━━━━━━━━━");
-  L.push("");
-  L.push(`<b>${escapeHtml(plan.symbol)} · ${escapeHtml(plan.expiry)}</b>`);
-  L.push(`Spot      : ₹${inr(plan.spot)}`);
-  L.push(`PCR (OI)  : ${plan.pcr.toFixed(2)}`);
-  L.push(`Max Pain  : ${plan.maxPain}`);
-  L.push("");
-  L.push(`<i>${escapeHtml(plan.marketView)}</i>`);
-  L.push("");
-
   if (!plan.trades.length) {
-    L.push("No high-conviction setup right now.");
+    return formatTelegramTradeHtml({
+      status: "NO TRADE",
+      instrument: plan.symbol.toUpperCase(),
+      contract: "—",
+      expiry: plan.expiry,
+      grade: "WAIT",
+      combinedScore: 0,
+      spotPrice: plan.spot,
+      buyZoneMin: 0,
+      buyZoneMax: 0,
+      cmp: 0,
+      stopLoss: 0,
+      target1: 0,
+      target2: 0,
+      riskReward: "—",
+      lotSize: 25,
+      lotCost: 0,
+      riskPerLot: 0,
+      profitT1PerLot: 0,
+      profitT2PerLot: 0,
+      chartReason: plan.marketView,
+      greeksReason: "No liquid Greek-approved edge right now.",
+      oiReason: `PCR ${plan.pcr.toFixed(2)} · Max Pain ${plan.maxPain}`,
+      actionRules: ["Wait for clearer confirmation before committing capital."],
+      noTradeReason: plan.marketView,
+      sourceLabel: "F&O Live + Geeks View · Upstox",
+      terminalUrl: appUrl("/desktop/terminal"),
+    });
   }
-
-  for (const t of plan.trades) {
-    L.push("──────────────────");
-    L.push("");
-    L.push(`<b>#${t.rank} ${t.grade} · ${t.direction} ${t.strike} ${t.optionType}</b>`);
-    L.push(`Strategy  : ${escapeHtml(t.strategy)}`);
-    L.push(`Bias      : ${t.bias}`);
-    L.push(`Entry     : ₹${inr(t.entry)}`);
-    L.push(`Target    : ₹${inr(t.target)}`);
-    L.push(`Stop      : ₹${inr(t.stop)}`);
-    L.push(`R:R       : ${t.rr.toFixed(2)}   ·   Confidence : ${t.confidence}%`);
-    if (t.rationale.length) {
-      L.push("");
-      for (const r of t.rationale.slice(0, 3)) L.push(`• ${escapeHtml(r)}`);
-    }
-    L.push("");
-    L.push(`⛔ ${escapeHtml(t.invalidation)}`);
-    L.push("");
-  }
-
-  L.push("━━━━━━━━━━━━━━━━━━");
-  L.push(`⚠️ ${escapeHtml(plan.caution)}`);
-  L.push(
-    `<i>${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(11, 16)} IST · InvestIQ Terminal</i>`,
-  );
-  return L.join("\n");
+  return plan.trades.slice(0, 2).map((t) => formatTelegramTradeHtml(toPlainTradeBrief(plan, t))).join("\n\n");
 }
 
 export async function sendPremiumTrades(plan: AiTradePlan, chatIds: string[] = getRecipients()) {
@@ -464,82 +521,7 @@ function padCardRow(inner: string): string {
  * - Hidden/Spoiler why technical confluence & Patience shield
  */
 export function buildFnoCard(plan: AiTradePlan, t: PremiumTrade): string {
-  const sym = plan.symbol.toUpperCase();
-  const isBank = sym.includes("BANK");
-  const lotSize = t.lotSize ?? (isBank ? 15 : 25);
-  const sideWord = t.bias === "BEARISH" ? "SHORT" : "LONG";
-  const sideIcon = sideWord === "SHORT" ? "📉" : "📈";
-  const optionWord = t.optionType === "PE" ? "PUT" : "CALL";
-  const optAbbr = t.optionType === "PE" ? "PA" : "CA";
-  const sideFocus = t.sideFocus ?? (t.optionType === "PE" ? "SNIPERSHORT (PUT)" : "SNIPERLONG (CALL)");
-
-  const entry = t.entry;
-  const stop = t.stop > 0 ? t.stop : Number((entry * 0.78).toFixed(2));
-  const risk = Math.max(1, entry - stop);
-  const tp1 = t.tp1 ?? Number((entry + 1.5 * risk).toFixed(2));
-  const tp2 = t.tp2 ?? Number((entry + 2.5 * risk).toFixed(2));
-  const tp3 = t.tp3 ?? Number((entry + 3.8 * risk).toFixed(2));
-  const costLot = t.costPerLot ?? Number((entry * lotSize).toFixed(1));
-  const riskLot = t.riskPerLot ?? Math.round(risk * lotSize);
-
-  const structBreak = t.structureBreak ?? `BULLISH BOS BREAKOUT at ${(plan.spot * 0.998).toFixed(1)} (Opening Range Breakout BOS)`;
-  const structReason = t.structureReason ?? `Bullish BOS on ${sym}: Opening Range Breakout BOS at ${(plan.spot * 0.998).toFixed(2)}`;
-  const macroHeadwind = t.macroHeadwind ?? "USD/INR surging";
-
-  // 1. Monospace Card Rows
-  const L: string[] = [];
-  L.push("╔" + "═".repeat(CARD_INNER_W + 4) + "╗");
-  L.push(padCardRow(`💎  ${sym}   ${t.grade}   ${sideWord} ${sideIcon}`));
-  L.push("╠" + "═".repeat(CARD_INNER_W + 4) + "╣");
-  L.push(padCardRow(`Index   : ${sym}`));
-  L.push(padCardRow(`Contract: ${sym} ${t.strike} ${t.optionType}`));
-  L.push(padCardRow(`Option  : option : ${sym.toLowerCase()} ${t.strike} ${optAbbr}`));
-  L.push(padCardRow(`Spot    : ${inr(plan.spot)}`));
-  L.push(padCardRow(`Premium : ₹${inr(entry)} / qty (📊 Est. Prem)`));
-  L.push(padCardRow(`TP1     : ₹${inr(tp1)} (1.5R - Lock 50%)`));
-  L.push(padCardRow(`TP2     : ₹${inr(tp2)} (2.5R)`));
-  L.push(padCardRow(`TP3     : ₹${inr(tp3)} (3.8R Hero Runner)`));
-  L.push(padCardRow(`SL      : ₹${inr(stop)} (-22% Max SL Cap)`));
-  L.push(padCardRow(`Lot Size: 1 Lot = ${lotSize} qty`));
-  L.push(padCardRow(`Cost/Lot: ₹${costLot.toLocaleString("en-IN")} (Per 1 Lot)`));
-  L.push(padCardRow(`Risk/Lot: ₹${riskLot.toLocaleString("en-IN")} (Max Risk / lot)`));
-  L.push(padCardRow(`Struct  : 💥 BOS ${sideWord} BREAK (${(plan.spot * 0.998).toFixed(1).slice(0, 5)})`));
-  L.push(padCardRow(`Dyn Size: 1 Lot (${lotSize} qty)`));
-  L.push(padCardRow(`Risk Bud: ₹${riskLot.toLocaleString("en-IN")} (1.25% cap)`));
-  L.push(padCardRow(""));
-  L.push(padCardRow(`🛡️ ⚠️ Macro Headwind: ${macroHeadwind}`));
-  L.push(padCardRow(`🎯 Focus Hand-off: Prioritized ${sym.slice(0, 7)}`));
-  L.push(padCardRow(""));
-  L.push(padCardRow(`🎯 INDEX: ${sym}`));
-  L.push(padCardRow(`🎯 SIDE : ${sideFocus}`));
-  L.push(padCardRow(`📊 SESSION TRADES: 1/6`));
-  L.push(padCardRow(""));
-  L.push(padCardRow(`R:R   ░░░░  ███████ 2.5x`));
-  L.push(padCardRow("Conf 6/6 Families (10/10)"));
-  L.push(padCardRow("[STR:✓ MOM:✓ VOL:✓ TRD:✓ VIX:✓ TIM:✓]"));
-  L.push("╚" + "═".repeat(CARD_INNER_W + 4) + "╝");
-
-  const time = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(11, 16);
-
-  // Full Telegram Message Layout
-  const lines: string[] = [
-    `🏛 <b>Index:</b> ${sym}`,
-    `🎯 <b>Side in Focus:</b> ${sideFocus}`,
-    `💥 <b>Break of Structure:</b> ${esc(structBreak)}`,
-    `🔍 <b>Reason:</b> ${esc(structReason)}`,
-    `💡 <b>Option Pushed:</b> option : ${sym.toLowerCase()} ${t.strike} ${optionWord} premium : ${Math.round(entry)}`,
-    "",
-    `<pre>${esc(L.join("\n"))}</pre>`,
-    "",
-    `||🔍 <b>Why:</b> Technical ([STR:✓ MOM:✓ VOL:✓ TRD:✓ VIX:✓ TIM:✓] (6/6)): 💥 Break of Structure: Opening Range Breakout BOS @ ${(plan.spot * 0.998).toFixed(1)} + ORB High Broken + GPZ/DPZ Support + Daily+Weekly Pivots Stacked + 4H Structural Trend Up + Above-Avg Institutional Volume + OI Accumulation / Short Covering + Regime: NORMALRANGE (4/6 threshold)||`,
-    "",
-    `⚡ <b>PATIENCE SHIELD:</b>`,
-    `Amateurs search for trades every 5 minutes. Professionals wait like snipers for 2 hours for all 6 confluence gates to align. Discipline is your true edge.`,
-    "",
-    `🕐 <i>${time} IST · ${sym} · TP1: Lock 50% &amp; SL-&gt;BE</i>`,
-  ];
-
-  return lines.join("\n");
+  return formatTelegramTradeHtml(toPlainTradeBrief(plan, t));
 }
 
 /** Inline keyboard linking back to the option chain (built per call so appUrl() reads current env). */

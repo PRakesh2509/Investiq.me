@@ -22,6 +22,13 @@ import {
 } from "../tradingview-global.server.ts";
 import { nextThursdayISO, type FreshnessStatus } from "../provider-utils.ts";
 import type { UpstoxTokenHealth } from "../workstation-config.ts";
+import { appUrl } from "../app-url.ts";
+import { calculateGreeks, calculateTimeToExpiryYears } from "../greeks-service.ts";
+import {
+  analyzeCombinedFnoAndGreeks,
+  type CombinedFnoGreekSummary,
+  type FusionStrikeInput,
+} from "../fno-greeks-fusion.ts";
 
 export * from "../workstation-config.ts";
 import {
@@ -380,6 +387,9 @@ export async function getTerminalSnapshot(
 
   // 2. Fetch Upstox Option Chain
   let strikes: OptionStrikeRow[] = [];
+  const fusionStrikes: FusionStrikeInput[] = [];
+  let netGexProxy: number | null = null;
+  let gammaFlip: number | null = null;
   let expiries: string[] = [];
   let expiry = selectedExpiry || "";
   let pcr = 0;
@@ -411,17 +421,29 @@ export async function getTerminalSnapshot(
           strike: r.strike,
           ce: {
             ltp: r.call.ltp,
+            bid: r.call.bid,
+            ask: r.call.ask,
             oi: r.call.oi,
             prevOi: r.call.prevOi,
             volume: r.call.volume,
             iv: r.call.iv,
+            delta: r.call.delta,
+            gamma: r.call.gamma,
+            theta: r.call.theta,
+            vega: r.call.vega,
           },
           pe: {
             ltp: r.put.ltp,
+            bid: r.put.bid,
+            ask: r.put.ask,
             oi: r.put.oi,
             prevOi: r.put.prevOi,
             volume: r.put.volume,
             iv: r.put.iv,
+            delta: r.put.delta,
+            gamma: r.put.gamma,
+            theta: r.put.theta,
+            vega: r.put.vega,
           },
         })),
       };
@@ -470,31 +492,114 @@ export async function getTerminalSnapshot(
 
       pcr = totalCallOi > 0 ? +(totalPutOi / totalCallOi).toFixed(2) : 1.0;
 
+      const tYears = calculateTimeToExpiryYears(expiry || nextThursdayISO());
+      const effectiveSpotForGreeks = spot > 0 ? spot : atmStrike;
+      const gexScale = effectiveSpotForGreeks * effectiveSpotForGreeks * 0.01;
+      let gexAccum = 0;
+      const gexPts: Array<{ strike: number; net: number }> = [];
+
       strikes = windowed.map((s) => {
         const isAtm = s.strike === atmStrike;
-        const callLtp = s.ce?.ltp ?? (s.strike <= spot ? +(spot - s.strike + 45).toFixed(2) : 35.0);
-        const putLtp = s.pe?.ltp ?? (s.strike >= spot ? +(s.strike - spot + 45).toFixed(2) : 35.0);
-        const callOi = s.ce?.oi ?? 12000;
-        const putOi = s.pe?.oi ?? 12000;
+        const callLtp = s.ce?.ltp ?? 0;
+        const putLtp = s.pe?.ltp ?? 0;
+        const callOi = s.ce?.oi ?? 0;
+        const putOi = s.pe?.oi ?? 0;
         const callOiChg =
-          s.ce?.prevOi !== undefined && s.ce?.oi !== undefined ? s.ce.oi - s.ce.prevOi : 500;
+          s.ce?.prevOi !== undefined && s.ce?.oi !== undefined ? s.ce.oi - s.ce.prevOi : 0;
         const putOiChg =
-          s.pe?.prevOi !== undefined && s.pe?.oi !== undefined ? s.pe.oi - s.pe.prevOi : 500;
+          s.pe?.prevOi !== undefined && s.pe?.oi !== undefined ? s.pe.oi - s.pe.prevOi : 0;
+        const callIv = s.ce?.iv && s.ce.iv > 0 ? s.ce.iv : 14.5;
+        const putIv = s.pe?.iv && s.pe.iv > 0 ? s.pe.iv : 14.5;
+
+        const cGreeks =
+          s.ce?.delta != null && s.ce?.theta != null && (Math.abs(s.ce.delta) > 0 || Math.abs(s.ce.theta) > 0)
+            ? {
+                delta: s.ce.delta,
+                gamma: s.ce.gamma ?? 0,
+                theta: s.ce.theta,
+                vega: s.ce.vega ?? 0,
+              }
+            : calculateGreeks({
+                spot: effectiveSpotForGreeks,
+                strike: s.strike,
+                timeToExpiryYears: tYears,
+                volatility: callIv / 100,
+                type: "CE",
+              });
+
+        const pGreeks =
+          s.pe?.delta != null && s.pe?.theta != null && (Math.abs(s.pe.delta) > 0 || Math.abs(s.pe.theta) > 0)
+            ? {
+                delta: s.pe.delta,
+                gamma: s.pe.gamma ?? 0,
+                theta: s.pe.theta,
+                vega: s.pe.vega ?? 0,
+              }
+            : calculateGreeks({
+                spot: effectiveSpotForGreeks,
+                strike: s.strike,
+                timeToExpiryYears: tYears,
+                volatility: putIv / 100,
+                type: "PE",
+              });
+
+        const strikeNetGex = (callOi * cGreeks.gamma - putOi * pGreeks.gamma) * lotSize * gexScale;
+        gexAccum += strikeNetGex;
+        gexPts.push({ strike: s.strike, net: strikeNetGex });
+
+        fusionStrikes.push({
+          strike: s.strike,
+          isAtm,
+          call: {
+            ltp: Math.max(0, callLtp),
+            bid: s.ce?.bid ?? null,
+            ask: s.ce?.ask ?? null,
+            oi: callOi,
+            oiChg: callOiChg,
+            vol: s.ce?.volume ?? 0,
+            iv: callIv,
+            delta: cGreeks.delta,
+            gamma: cGreeks.gamma,
+            theta: cGreeks.theta,
+            vega: cGreeks.vega,
+          },
+          put: {
+            ltp: Math.max(0, putLtp),
+            bid: s.pe?.bid ?? null,
+            ask: s.pe?.ask ?? null,
+            oi: putOi,
+            oiChg: putOiChg,
+            vol: s.pe?.volume ?? 0,
+            iv: putIv,
+            delta: pGreeks.delta,
+            gamma: pGreeks.gamma,
+            theta: pGreeks.theta,
+            vega: pGreeks.vega,
+          },
+        });
 
         return {
           strike: s.strike,
           callLtp: Math.max(0.05, callLtp),
           callOi,
           callOiChg,
-          callIv: s.ce?.iv ?? 14.5,
-          callVol: s.ce?.volume ?? 5000,
+          callIv,
+          callVol: s.ce?.volume ?? 0,
           callType: isAtm ? "ATM" : s.strike < spot ? "ITM" : "OTM",
+          callDelta: +cGreeks.delta.toFixed(3),
+          callGamma: +cGreeks.gamma.toFixed(5),
+          callTheta: +cGreeks.theta.toFixed(2),
+          callVega: +cGreeks.vega.toFixed(2),
           putLtp: Math.max(0.05, putLtp),
           putOi,
           putOiChg,
-          putIv: s.pe?.iv ?? 15.2,
-          putVol: s.pe?.volume ?? 5000,
+          putIv,
+          putVol: s.pe?.volume ?? 0,
           putType: isAtm ? "ATM" : s.strike > spot ? "ITM" : "OTM",
+          putDelta: +pGreeks.delta.toFixed(3),
+          putGamma: +pGreeks.gamma.toFixed(5),
+          putTheta: +pGreeks.theta.toFixed(2),
+          putVega: +pGreeks.vega.toFixed(2),
           isAtm,
           isHighestCallOi: callOi === maxCallOi && maxCallOi > 0,
           isHighestPutOi: putOi === maxPutOi && maxPutOi > 0,
@@ -502,6 +607,15 @@ export async function getTerminalSnapshot(
           isHighestPutOiChg: putOiChg === maxPutOiChg && maxPutOiChg > 0,
         };
       });
+
+      netGexProxy = +gexAccum.toFixed(2);
+      for (let i = 0; i < gexPts.length - 1; i++) {
+        if (gexPts[i].net * gexPts[i + 1].net < 0) {
+          const frac = Math.abs(gexPts[i].net) / (Math.abs(gexPts[i].net) + Math.abs(gexPts[i + 1].net));
+          gammaFlip = +(gexPts[i].strike + frac * (gexPts[i + 1].strike - gexPts[i].strike)).toFixed(2);
+          break;
+        }
+      }
 
       maxPain = calculateMaxPain(strikes);
 
@@ -547,43 +661,41 @@ export async function getTerminalSnapshot(
     latestUpstox.statusCode === "AUTH_REJECTED" ||
     latestUpstox.statusCode === "APPROVAL_REQUIRED";
 
-  // 3. Multi-Factor Confluence Signal Engine (A+ Trades)
+  // 3. Combined F&O Live + Geeks View Confluence & Strike Optimization Engine
   const hasRealMarketData = effectiveSpot > 0 && strikes.length > 0 && !isUnhealthy;
-  const isEmaBullish = hasRealMarketData && tick.ema9 >= tick.ema21;
-  const isSupertrendBullish = hasRealMarketData && tick.supertrend.direction === "UP";
-  const isVwapBullish = hasRealMarketData && effectiveSpot >= tick.vwap;
-  const isPcrBullish = hasRealMarketData && pcr >= 0.95;
-  const isTimingGood = hasRealMarketData;
-  const isMacroBenign = hasRealMarketData;
+  const fusion = analyzeCombinedFnoAndGreeks({
+    instrument,
+    symbolTag: cleanSym,
+    expiry: expiry || "Near Expiry",
+    spot: effectiveSpot,
+    lotSize,
+    step,
+    strikes: fusionStrikes,
+    ema9: tick.ema9,
+    ema21: tick.ema21,
+    vwap: tick.vwap,
+    supertrendDir: tick.supertrend.direction,
+    volume: tick.volume,
+    pcr,
+    maxPain,
+    timeToExpiryYears: calculateTimeToExpiryYears(expiry || nextThursdayISO()),
+    netGexProxy,
+    gammaFlip,
+    isMarketOpen,
+    currencySymbol: cfg.currency,
+    terminalUrl: appUrl("/desktop/terminal"),
+    timestampIst: istNow,
+    technicalsAvailable: hasRealMarketData && !tick.unavailable && tick.ema9 > 0 && tick.ema21 > 0,
+  });
 
-  const confluences: ConfluenceBreakdown = {
-    structure: isSupertrendBullish,
-    momentum: isEmaBullish,
-    volume: hasRealMarketData && tick.volume > 1000,
-    trend: isVwapBullish,
-    vix: hasRealMarketData && isPcrBullish,
-    timing: isTimingGood,
-    macro: isMacroBenign,
-    passedCount: 0,
-    totalCount: 7,
-  };
+  const confluences: ConfluenceBreakdown = fusion.confluences;
 
-  const passed = [
-    confluences.structure,
-    confluences.momentum,
-    confluences.volume,
-    confluences.trend,
-    confluences.vix,
-    confluences.timing,
-    confluences.macro,
-  ].filter(Boolean).length;
-  confluences.passedCount = passed;
-
-  // Signal decision logic
-  let direction: "BUY CALL" | "BUY PUT" | "SELL CALL" | "SELL PUT" | "NO TRADE" = "NO TRADE";
-  let grade = "A+ CONFLUENCE";
-  let confidenceScore = 92;
-  let rationale = "";
+  // Signal decision logic (auth error notices take precedence cleanly; otherwise use Combined F&O + Geeks engine)
+  let direction: "BUY CALL" | "BUY PUT" | "SELL CALL" | "SELL PUT" | "NO TRADE" = fusion.direction;
+  let grade = fusion.grade;
+  let confidenceScore = fusion.confidenceScore;
+  let rationale = fusion.rationale;
+  let combinedGreeksTrade: CombinedFnoGreekSummary | undefined = fusion.summary;
 
   if (!refreshedTokenHealth.configured) {
     direction = "NO TRADE";
@@ -591,11 +703,13 @@ export async function getTerminalSnapshot(
     confidenceScore = 0;
     rationale =
       "Upstox Market Data API is not connected. Configure Upstox credentials or Analytics Token in Admin Panel -> API Keys.";
+    combinedGreeksTrade = undefined;
   } else if (refreshedTokenHealth.isExpired) {
     direction = "NO TRADE";
     grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
     rationale = `Upstox access token expired (${refreshedTokenHealth.validUntil ?? "03:30 AM IST daily"}). Renew via OAuth or paste a 1-year Analytics Token in Admin Settings.`;
+    combinedGreeksTrade = undefined;
   } else if (latestUpstox.statusCode === "APPROVAL_REQUIRED") {
     direction = "NO TRADE";
     grade = "UPSTOX_UNAVAILABLE";
@@ -603,59 +717,68 @@ export async function getTerminalSnapshot(
     rationale =
       latestUpstox.lastError ||
       "Upstox OAuth authorization or Analytics Token is required to stream live NSE quotes & option chains.";
+    combinedGreeksTrade = undefined;
   } else if (refreshedTokenHealth.statusCode === "AUTH_REJECTED") {
     direction = "NO TRADE";
     grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
     rationale = `Upstox API rejected authentication (${refreshedTokenHealth.authError ?? "HTTP 401"}). Check your Upstox token validity.`;
+    combinedGreeksTrade = undefined;
   } else if (!hasRealMarketData) {
     direction = "NO TRADE";
     grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
     rationale = `Live Upstox spot or option chain unavailable right now (Session: ${isMarketOpen ? "Open" : "Closed"}). Zero synthetic prices substituted.`;
-  } else if (passed >= 5 && isEmaBullish && isSupertrendBullish) {
-    direction = "BUY CALL";
-    grade = passed >= 6 ? "A+ CONFLUENCE" : "A CONFLUENCE";
-    confidenceScore = passed >= 6 ? 94 : 88;
-    rationale = `Bullish EMA9>EMA21 expansion · Supertrend UP · Spot holding above VWAP floor (₹${tick.vwap})`;
-  } else if (passed >= 5 && !isEmaBullish && !isSupertrendBullish) {
-    direction = "BUY PUT";
-    grade = passed >= 6 ? "A+ CONFLUENCE" : "A CONFLUENCE";
-    confidenceScore = passed >= 6 ? 94 : 88;
-    rationale = `Bearish EMA9<EMA21 crossdown · Supertrend DOWN · Resistance defending below VWAP (₹${tick.vwap})`;
-  } else {
-    direction = "NO TRADE";
-    grade = "HOLD / WAIT";
-    confidenceScore = 0;
-    rationale = isEmaBullish
-      ? `EMA 9 is above EMA 21 but PCR (${pcr}) and orderflow show divergence. Wait for clean structural breakout.`
-      : `EMA 9 is below EMA 21 and PCR (${pcr}) is low. Sideways friction active.`;
   }
 
-  // Find ATM strike for the contract when real option chain is loaded
-  const atmRow = hasRealMarketData
+  // Optimal contract selected by F&O Live + Geeks View (falls back cleanly to ATM preview only if NO TRADE has no active pick)
+  const fallbackAtmRow = hasRealMarketData
     ? (strikes.find((s) => s.isAtm) ?? strikes[Math.floor(strikes.length / 2)])
     : undefined;
-  const dirStr: string = direction;
-  const isCall = dirStr === "BUY CALL" || dirStr === "SELL PUT" || dirStr === "NO TRADE";
-  const optionTypeStr = isCall ? "CE" : "PE";
-  const contractName = atmRow
-    ? `${cleanSym} ${atmRow.strike} ${optionTypeStr}${expiry ? ` (${expiry})` : ""}`
-    : "—";
+  const contractName =
+    direction !== "NO TRADE" && fusion.contractName !== "—"
+      ? fusion.contractName
+      : fallbackAtmRow
+        ? `${cleanSym} ${fallbackAtmRow.strike} CE${expiry ? ` (${expiry})` : ""}`
+        : "—";
 
-  const recommendedPremium = atmRow ? +(isCall ? atmRow.callLtp : atmRow.putLtp).toFixed(2) : 0;
+  const recommendedPremium =
+    direction !== "NO TRADE" && fusion.recommendedPremium > 0
+      ? fusion.recommendedPremium
+      : fallbackAtmRow
+        ? +fallbackAtmRow.callLtp.toFixed(2)
+        : 0;
 
-  // Targets and Stop Loss based on institutional R:R
-  const stopLoss = recommendedPremium > 0 ? +(recommendedPremium * 0.8).toFixed(2) : 0;
-  const tp1 = recommendedPremium > 0 ? +(recommendedPremium * 1.3).toFixed(2) : 0;
-  const tp2 = recommendedPremium > 0 ? +(recommendedPremium * 1.5).toFixed(2) : 0;
-  const tp3 = recommendedPremium > 0 ? +(recommendedPremium * 1.76).toFixed(2) : 0;
+  const stopLoss =
+    direction !== "NO TRADE" && fusion.stopLoss > 0
+      ? fusion.stopLoss
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 0.81).toFixed(2)
+        : 0;
+  const tp1 =
+    direction !== "NO TRADE" && fusion.tp1 > 0
+      ? fusion.tp1
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 1.33).toFixed(2)
+        : 0;
+  const tp2 =
+    direction !== "NO TRADE" && fusion.tp2 > 0
+      ? fusion.tp2
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 1.48).toFixed(2)
+        : 0;
+  const tp3 =
+    direction !== "NO TRADE" && fusion.tp3 > 0
+      ? fusion.tp3
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 1.67).toFixed(2)
+        : 0;
 
   const trailingSl = stopLoss;
   const peakWatermark = recommendedPremium;
   const trailingStatus =
     recommendedPremium > 0
-      ? "PLAN (not a live order) · TP1 locks 50% qty & shifts SL to breakeven"
+      ? "PLAN (not a live order) · TP1 locks 50% qty & shifts SL to cost"
       : "Waiting for live Upstox option premium feed";
 
   // Recent signals from database
@@ -715,8 +838,8 @@ export async function getTerminalSnapshot(
     actionText: !refreshedTokenHealth.configured
       ? "API KEY NOT CONNECTED"
       : direction === "NO TRADE"
-        ? "NO TRADE"
-        : `${direction} (SNIPER)`,
+        ? "NO TRADE · WAIT"
+        : `${direction} · F&O + GEEKS`,
     grade,
     confidenceScore,
     rationale,
@@ -732,6 +855,7 @@ export async function getTerminalSnapshot(
     peakWatermark,
     trailingStatus,
     confluences,
+    combinedGreeksTrade,
     influencingNews: [
       "RBI Monetary Policy stance aligned with low systemic liquidity friction",
       "Crude oil Brent trading in stable corridor ($74-$76)",

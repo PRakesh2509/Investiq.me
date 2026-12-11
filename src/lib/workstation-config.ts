@@ -1,4 +1,5 @@
 import type { FreshnessStatus } from "./provider-utils.ts";
+import type { CombinedFnoGreekSummary } from "./fno-greeks-fusion.ts";
 
 export interface OptionStrikeRow {
   strike: number;
@@ -8,12 +9,20 @@ export interface OptionStrikeRow {
   callIv: number;
   callVol: number;
   callType: "ITM" | "OTM" | "ATM";
+  callDelta?: number | null;
+  callGamma?: number | null;
+  callTheta?: number | null;
+  callVega?: number | null;
   putLtp: number;
   putOi: number;
   putOiChg: number;
   putIv: number;
   putVol: number;
   putType: "ITM" | "OTM" | "ATM";
+  putDelta?: number | null;
+  putGamma?: number | null;
+  putTheta?: number | null;
+  putVega?: number | null;
   isAtm?: boolean;
   isHighestCallOi?: boolean;
   isHighestPutOi?: boolean;
@@ -115,6 +124,7 @@ export interface TerminalWorkstationData {
   peakWatermark: number;
   trailingStatus: string;
   confluences: ConfluenceBreakdown;
+  combinedGreeksTrade?: CombinedFnoGreekSummary;
   influencingNews: string[];
   disclaimer: string;
 
