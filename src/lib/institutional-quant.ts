@@ -440,7 +440,7 @@ export function classifyGeopoliticalHeadlineTS(headline: string, summary = "", s
   } else if (/bank failure|insolvency|default|credit stress|liquidity crisis/.test(txt)) {
     eventType = "BANKING_FAILURE_OR_CREDIT_STRESS";
     impact = 0.9;
-  } else if (/rbi|mpc|repo rate|fomc|federal reserve|rate/.test(txt)) {
+  } else if (/\b(rbi|mpc|repo rate|fomc|federal reserve|rate cut|rate hike|monetary policy)\b/.test(txt)) {
     eventType = "CENTRAL_BANK_POLICY_DECISION";
     impact = 0.56;
   }
@@ -479,8 +479,16 @@ export function evaluateCrisisIntelligenceTS(
     classifyGeopoliticalHeadlineTS("Macro equilibrium baseline monitoring active", "", "InvestIQ Monitor", 0.9),
   ];
 
+  const riskSevs = list
+    .filter((c) => c.event_type !== "MACRO_EQUILIBRIUM")
+    .map((c) => c.severity_breakdown.event_severity)
+    .sort((a, b) => b - a)
+    .slice(0, 4);
+  const effectiveSevs =
+    riskSevs.length > 0 ? riskSevs : [Math.max(...list.map((c) => c.severity_breakdown.event_severity), 0.05)];
+
   let survival = 1;
-  for (const c of list) survival *= 1 - Math.min(0.95, c.severity_breakdown.event_severity * 0.75);
+  for (const s of effectiveSevs) survival *= 1 - Math.min(0.95, s * 0.72);
   const aggregateSeverity = +Math.min(1, Math.max(0, 1 - survival)).toFixed(4);
 
   const sectorSum: Record<string, number> = {};
@@ -514,7 +522,14 @@ export function evaluateCrisisIntelligenceTS(
   const sumExp = exps.BASE + exps.BULLISH + exps.BEARISH + exps.SEVERE_STRESS;
 
   return {
-    risk_tier: aggregateSeverity >= 0.42 || stress >= 2.2 ? "CRITICAL" : aggregateSeverity >= 0.25 ? "ELEVATED" : "MODERATE",
+    risk_tier:
+      aggregateSeverity >= 0.42 || stress >= 2.2
+        ? "CRITICAL"
+        : aggregateSeverity >= 0.25 || stress >= 1.25
+          ? "ELEVATED"
+          : aggregateSeverity >= 0.14
+            ? "MODERATE"
+            : "BENIGN",
     aggregate_severity: aggregateSeverity,
     formula: "Event Severity = Impact * Source Confidence * Market Relevance * Transmission Risk (normalized [0, 1])",
     events: list.slice(0, 6),

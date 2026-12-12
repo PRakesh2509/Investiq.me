@@ -192,7 +192,7 @@ _KEYWORDS: dict[GeopoliticalEventType, tuple[tuple[str, ...], float]] = {
         0.85,
     ),
     GeopoliticalEventType.CENTRAL_BANK_POLICY_DECISION: (
-        ("rbi", "mpc", "repo rate", "fomc", "federal reserve", "ecb", "rate cut", "rate hike", "liquidity"),
+        ("rbi", "mpc", "repo rate", "fomc", "federal reserve", "ecb", "rate cut", "rate hike", "monetary policy"),
         0.58,
     ),
 }
@@ -325,11 +325,20 @@ def evaluate_geopolitical_and_crisis_state(
             )
         ]
 
-    severities = [c["severity_breakdown"]["event_severity"] for c in classified]
-    # Soft-max noisy-OR style aggregate so multiple uncorrelated risks compound smoothly <= 1.0
+    # Aggregate severity from the top 4 non-equilibrium risk events (avoids false saturation on high news volume)
+    risk_sevs = sorted(
+        (
+            c["severity_breakdown"]["event_severity"]
+            for c in classified
+            if c["event_type"] != GeopoliticalEventType.MACRO_EQUILIBRIUM.value
+        ),
+        reverse=True,
+    )[:4]
+    if not risk_sevs:
+        risk_sevs = [max((c["severity_breakdown"]["event_severity"] for c in classified), default=0.05)]
     survival = 1.0
-    for s in severities:
-        survival *= (1.0 - min(0.95, s * 0.75))
+    for s in risk_sevs:
+        survival *= (1.0 - min(0.95, s * 0.72))
     aggregate_severity = round(min(1.0, max(0.0, 1.0 - survival)), 4)
 
     # Aggregate 11-sector exposure across active events
