@@ -41,6 +41,7 @@ import { Route as HookUsMarketAlertRoute } from "./routes/api/public/hooks/us-ma
 import { Route as PublicOptionChainRoute } from "./routes/api/public/option-chain";
 import { Route as QuantGeekViewRoute } from "./routes/api/quant/geek-view";
 import { Route as QuantHealthRoute } from "./routes/api/quant/health";
+import { Route as QuantIntelligenceRoute } from "./routes/api/quant/intelligence";
 import { Route as QuantTerminalRoute } from "./routes/api/quant/terminal";
 import { Route as SearchRoute } from "./routes/api/search";
 import { Route as SignalsRoute } from "./routes/api/signals";
@@ -88,6 +89,7 @@ const ALL_API_ROUTES: ApiRouteDefinition[] = [
   PublicOptionChainRoute,
   QuantGeekViewRoute,
   QuantHealthRoute,
+  QuantIntelligenceRoute,
   QuantTerminalRoute,
   SearchRoute,
   SignalsRoute,
