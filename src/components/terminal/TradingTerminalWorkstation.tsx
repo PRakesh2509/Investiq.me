@@ -8,6 +8,7 @@ import { WORKSTATION_INSTRUMENTS } from "@/lib/terminal-workstation.functions";
 import { LiveGeekViewPanel } from "@/components/option-chain/LiveGeekViewPanel";
 import GeopoliticalMacroIntelligence from "./GeopoliticalMacroIntelligence";
 import BacktestValidationModal from "./BacktestValidationModal";
+import { InstitutionalIntelligenceHub } from "./InstitutionalIntelligenceHub";
 import { REFRESH_INTERVAL_MS, type TF } from "./workstation/constants";
 import type { ChartToggles, ChartType } from "./workstation/types";
 import { useWorkstationFeed } from "./workstation/useWorkstationFeed";
@@ -420,6 +421,11 @@ export default function TradingTerminalWorkstation() {
 
           <QuantCandidatesPanel instrument={instrument} />
         </>
+      )}
+
+      {/* Institutional Quantitative Intelligence Engine (Modules 1-12) */}
+      {!cfg.isGlobal && (
+        <InstitutionalIntelligenceHub instrument={instrument} refreshSignal={feedRefreshNonce} />
       )}
 
       {/* Geopolitical & Macroeconomic Intelligence */}

@@ -364,3 +364,67 @@ SELECT add_retention_policy('option_chain_snapshots', INTERVAL '90 days', if_not
 SELECT add_retention_policy('greeks_snapshots', INTERVAL '90 days', if_not_exists => TRUE);
 SELECT add_retention_policy('technical_indicators', INTERVAL '90 days', if_not_exists => TRUE);
 SELECT add_retention_policy('data_quality_logs', INTERVAL '90 days', if_not_exists => TRUE);
+
+-- ============================================================================
+-- Institutional Intelligence Engine Extensions (Modules 1-12)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS intel_external_events (
+  id                  bigint GENERATED ALWAYS AS IDENTITY,
+  event_key           text NOT NULL,
+  domain              text NOT NULL,
+  event_type          text NOT NULL,
+  headline            text NOT NULL,
+  summary             text NOT NULL,
+  source_name         text NOT NULL,
+  source_url          text NOT NULL,
+  publication_ts      timestamptz NOT NULL,
+  retrieval_ts        timestamptz NOT NULL DEFAULT now(),
+  confidence          numeric NOT NULL,
+  verification_status text NOT NULL,
+  event_severity      numeric,
+  sector_impacts_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+  scenarios_json      jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+SELECT create_hypertable('intel_external_events', 'publication_ts', if_not_exists => TRUE);
+
+CREATE TABLE IF NOT EXISTS intel_regime_snapshots (
+  observed_ts         timestamptz NOT NULL,
+  symbol              text NOT NULL,
+  primary_regime      text NOT NULL,
+  regime_probabilities jsonb NOT NULL,
+  bocpd_changepoint_prob numeric NOT NULL,
+  cusum_break_detected boolean NOT NULL DEFAULT false,
+  volatility_regime   text NOT NULL,
+  breadth_score       numeric,
+  model_version       text NOT NULL
+);
+SELECT create_hypertable('intel_regime_snapshots', 'observed_ts', if_not_exists => TRUE);
+
+CREATE TABLE IF NOT EXISTS intel_prediction_ledger (
+  data_ts             timestamptz NOT NULL,
+  prediction_id       text NOT NULL,
+  engine_horizon      text NOT NULL,
+  symbol              text NOT NULL,
+  model_version       text NOT NULL,
+  feature_snapshot    jsonb NOT NULL,
+  predicted_probs     jsonb NOT NULL,
+  expected_return_pct numeric NOT NULL,
+  confidence          numeric NOT NULL,
+  model_disagreement  numeric NOT NULL,
+  actual_outcome      text,
+  actual_return_pct   numeric,
+  brier_error         numeric,
+  abs_error           numeric
+);
+SELECT create_hypertable('intel_prediction_ledger', 'data_ts', if_not_exists => TRUE);
+
+CREATE TABLE IF NOT EXISTS intel_backtest_runs (
+  run_id              text PRIMARY KEY,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  strategy_name       text NOT NULL,
+  benchmark_name      text NOT NULL,
+  symbol              text NOT NULL,
+  run_mode            text NOT NULL,
+  metrics_json        jsonb NOT NULL
+);

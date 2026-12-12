@@ -17,6 +17,7 @@ from app.config import Settings, get_settings
 from app.models.schemas import MarketSessionPhase
 from app.quant.backtester import BacktestConfig, run_walk_forward_backtest
 from app.quant.technical import compute_indicators_for_df
+from app.routers import intelligence_router
 from app.workers import QuantOrchestrator
 from providers.upstox.allowlist import ALLOWED_UPSTOX_REST_PATHS, PROHIBITED_UPSTOX_PATH_KEYWORDS
 
@@ -200,10 +201,11 @@ def create_app(
 
     app = FastAPI(
         title=cfg.app_name,
-        version="3.0.0",
+        version="4.0.0",
         description="Institutional Indian Financial Research Engine powered by Upstox Market Data API v2/v3 & Independent BSM Greeks.",
         lifespan=lifespan,
     )
+    app.include_router(intelligence_router)
 
     origins = [o.strip() for o in cfg.allowed_origins.split(",") if o.strip()]
     app.add_middleware(
