@@ -61,6 +61,14 @@ export interface GeekStrikeRow {
   ce_buildup: string;
   pe_buildup: string;
   net_gex_proxy: number;
+  gross_gex_oi?: number;
+  ce_dex?: number;
+  pe_dex?: number;
+  net_dex?: number;
+  ce_iv_reliable?: boolean;
+  pe_iv_reliable?: boolean;
+  ce_spread_pct?: number | null;
+  pe_spread_pct?: number | null;
   ce_quality_flags?: string[];
   pe_quality_flags?: string[];
 }
@@ -143,6 +151,7 @@ export interface GeekViewPayload {
       is_proxy: boolean;
       proxy_label?: string;
       assumptions?: string;
+      gross_oi_gex?: number;
       net_gex_proxy?: number;
       peak_gamma_concentration_strike?: number | null;
       estimated_gamma_flip?: number | null;
@@ -150,9 +159,72 @@ export interface GeekViewPayload {
         strike: number;
         call_gex_proxy: number;
         put_gex_proxy: number;
+        gross_gex_oi?: number;
         net_gex_proxy: number;
         net_gex_change: number | null;
       }>;
+    };
+    delta_exposure?: {
+      total_net_dex: number;
+      total_gross_dex: number;
+      methodology: string;
+      strikes: Array<{
+        strike: number;
+        ce_dex: number;
+        pe_dex: number;
+        net_dex: number;
+        gross_dex: number;
+      }>;
+    };
+    iv_surface?: Array<{
+      strike: number;
+      expiry: string;
+      dte_days: number;
+      call_iv: number | null;
+      put_iv: number | null;
+      atm_iv: number | null;
+      call_iv_reliable?: boolean;
+      put_iv_reliable?: boolean;
+      is_estimated: boolean;
+    }>;
+    theta_decay_monitor?: {
+      atm_ce_theta: number | null;
+      atm_pe_theta: number | null;
+      atm_straddle_daily_decay: number | null;
+      total_oi_daily_theta_burn: number;
+      peak_decay_strikes: Array<{
+        strike: number;
+        daily_theta_burn: number;
+        dominant_side: "CE" | "PE";
+      }>;
+    };
+    pcr_breakdown?: {
+      oi_pcr: number | null;
+      volume_pcr: number | null;
+      strike_wise_pcr: Array<{ strike: number; oi_pcr: number | null; volume_pcr: number | null }>;
+      expiry_wise_pcr: Array<{
+        expiry: string;
+        dte_days: number;
+        oi_pcr: number | null;
+        volume_pcr: number | null;
+      }>;
+    };
+    max_pain_analysis?: {
+      max_pain_strike: number;
+      distance_from_spot_pct: number | null;
+      methodology: string;
+      disclaimer: string;
+    };
+    ai_quant_brief?: {
+      available: boolean;
+      reason?: string;
+      market_posture: string;
+      volatility_regime_view: string;
+      gamma_positioning_view: string;
+      theta_decay_note: string;
+      observations: string[];
+      risk_warnings: string[];
+      methodology: string;
     };
     oi_heatmap: Array<{
       strike: number;
@@ -405,6 +477,50 @@ export async function fetchQuantTerminal(params: {
     `${base}/api/quant/terminal?${qs.toString()}`,
     "Quant Terminal",
   );
+}
+
+export async function runQuantStressSimulator(body: {
+  strategyName?: string;
+  underlyingSpot: number;
+  futuresPrice?: number;
+  daysToExpiry: number;
+  lotSize: number;
+  riskFreeRate?: number;
+  dividendYield?: number;
+  pricingModel?: GeekPricingModel;
+  dteBasis?: GeekDteBasis;
+  legs: Array<{
+    id: string;
+    strike: number;
+    type: "CE" | "PE";
+    action: "BUY" | "SELL";
+    quantity: number;
+    entryPrice: number;
+    currentPrice: number;
+    iv: number;
+  }>;
+  customScenario?: {
+    spotChangePct: number;
+    ivChangePctPoints: number;
+    daysElapsed: number;
+    slippagePct?: number;
+  };
+}) {
+  const base = getQuantApiBase();
+  const res = await fetch(`${base}/api/quant/stress-simulator`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Stress simulator HTTP ${res.status}`);
+  }
+  return (await res.json()) as {
+    ok: boolean;
+    report?: import("./scenario-simulator").StrategyScenarioReport;
+    error?: string;
+  };
 }
 
 export function openQuantLiveSocket(

@@ -1,7 +1,7 @@
 import {
   calculateGreeks,
-  calculateImpliedVolatility,
   calculateTimeToExpiryYears,
+  evaluateLegIvWithReliability,
   fitQuadraticIvSmile,
   summarizeChainGreeksInputs,
   validateGreeksMarketInputs,
@@ -10,6 +10,8 @@ import {
   type IvSmoothingMode,
   type OptionPriceSource,
 } from "./greeks-service.ts";
+import { buildDeterministicQuantBrief } from "./quant-ai-analyzer.ts";
+import { fetchUpstoxNearestFuturesQuote, getCachedUpstoxLotSize } from "./upstox.server.ts";
 import { UPSTOX_UNDERLYINGS } from "./upstox-chain-adapter.server.ts";
 import {
   ensureUpstoxCredentialsLoaded,
@@ -127,35 +129,45 @@ interface LegEvalParams {
   futuresPrice?: number;
 }
 
-function resolveLegMark(leg: NormalizedOptionLeg, priceSource: OptionPriceSource): number {
-  if (priceSource === "LTP_ONLY") return leg.ltp;
-  return leg.bid && leg.ask && leg.bid > 0 && leg.ask >= leg.bid
-    ? (leg.bid + leg.ask) / 2
-    : leg.ltp;
-}
-
 function solveLegRawIv(
   leg: NormalizedOptionLeg,
   p: LegEvalParams,
-): { mark: number; iv: number | null } {
-  const mark = resolveLegMark(leg, p.priceSource);
-  if (p.spot <= 0 || mark <= 0 || p.timeToExpiryYears <= 0) {
-    return { mark, iv: null };
-  }
-  const solved = calculateImpliedVolatility(
-    mark,
-    p.spot,
-    leg.strikePrice,
-    p.timeToExpiryYears,
-    leg.type,
-    p.riskFreeRate,
-    p.dividendYield,
-    { pricingModel: p.pricingModel, futuresPrice: p.futuresPrice, dteBasis: p.dteBasis },
-  );
-  return { mark, iv: solved > 0 ? solved : null };
+): {
+  mark: number;
+  iv: number | null;
+  ivReliable: boolean;
+  spreadPct: number | null;
+  qualityFlags: string[];
+} {
+  const evalIv = evaluateLegIvWithReliability({
+    spot: p.spot,
+    futuresPrice: p.futuresPrice,
+    strike: leg.strikePrice,
+    timeToExpiryYears: p.timeToExpiryYears,
+    type: leg.type,
+    ltp: leg.ltp,
+    bid: leg.bid,
+    ask: leg.ask,
+    volume: leg.volume,
+    oi: leg.openInterest,
+    pricingModel: p.pricingModel,
+    riskFreeRate: p.riskFreeRate,
+    dividendYield: p.dividendYield,
+    dteBasis: p.dteBasis,
+    priceSource: p.priceSource,
+  });
+  return {
+    mark: evalIv.markPrice ?? leg.ltp,
+    iv: evalIv.ivPct,
+    ivReliable: evalIv.ivReliable,
+    spreadPct: evalIv.spreadPct,
+    qualityFlags: evalIv.qualityFlags,
+  };
 }
 
 function resolveLotSize(code: string, wsName: string): number {
+  const dynamicLot = getCachedUpstoxLotSize(code);
+  if (dynamicLot && dynamicLot > 0) return dynamicLot;
   const fromUpstox = UPSTOX_UNDERLYINGS.find(
     (u) => u.label === code || u.name.toUpperCase() === wsName,
   );
@@ -302,8 +314,20 @@ export async function getWorkerGeekView(params: {
       ? params.dividendYield
       : (DIVIDEND_YIELDS[code] ?? 0.01);
   const tYears = calculateTimeToExpiryYears(expiryDate, now, dteBasis);
-  const forwardPrice = +(spot * Math.exp((r - q) * tYears)).toFixed(2);
+  const carryForward = +(spot * Math.exp((r - q) * tYears)).toFixed(2);
   const lotSize = resolveLotSize(code, wsName);
+
+  // Discover live nearest futures quote (only when supported by Upstox search & market-quote plan)
+  const futQuote = await fetchUpstoxNearestFuturesQuote(code, spot).catch(() => ({
+    available: false as const,
+    reason: "Upstox futures discovery unavailable.",
+  }));
+  const liveFuturesPrice =
+    futQuote.available && futQuote.futuresLtp && futQuote.futuresLtp > 0
+      ? futQuote.futuresLtp
+      : undefined;
+  const forwardPrice =
+    model === "BLACK_76_FUTURES" && liveFuturesPrice ? liveFuturesPrice : carryForward;
 
   const evalParams: LegEvalParams = {
     spot,
@@ -313,11 +337,27 @@ export async function getWorkerGeekView(params: {
     pricingModel: model,
     dteBasis,
     priceSource,
+    futuresPrice: liveFuturesPrice,
   };
+
+  // Multi-expiry lookahead (next 2 expiries, bounded parallel fetch with graceful error tolerance)
+  const secondaryExpiries = (chain.availableExpiries ?? [])
+    .filter((e) => e !== expiryDate)
+    .slice(0, 2);
+  const secondaryChainsPromise = secondaryExpiries.length
+    ? Promise.allSettled(secondaryExpiries.map((exp) => getNormalizedOptionChain(code, exp)))
+    : Promise.resolve([]);
 
   // Daily historical (for HV-20) and 5m intraday candles (for F&O + Geeks combined trade setup)
   let hv20: number | null = null;
-  let intradayBars: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> = [];
+  let intradayBars: Array<{
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }> = [];
   try {
     const [dailyRes, intraRes] = await Promise.all([
       getInstrumentBars({
@@ -333,7 +373,9 @@ export async function getWorkerGeekView(params: {
         isGlobal: false,
       }),
     ]);
-    hv20 = dailyRes?.bars?.length ? computeHistoricalVol20(dailyRes.bars.map((b) => b.close)) : null;
+    hv20 = dailyRes?.bars?.length
+      ? computeHistoricalVol20(dailyRes.bars.map((b) => b.close))
+      : null;
     intradayBars = intraRes?.bars ?? [];
   } catch {
     hv20 = null;
@@ -356,7 +398,12 @@ export async function getWorkerGeekView(params: {
   const validationEntries: NonNullable<GeekViewPayload["greeks_validation"]>["entries"] = [];
   const buildupSummary: Record<string, number> = {};
 
-  const inputValidationChecks: Array<{ valid: boolean; crossed?: boolean; errors?: string[]; solvedIv?: number | null }> = [];
+  const inputValidationChecks: Array<{
+    valid: boolean;
+    crossed?: boolean;
+    errors?: string[];
+    solvedIv?: number | null;
+  }> = [];
   const prelim = visibleRows.map((row) => {
     const ceCheck = validateGreeksMarketInputs({
       spot,
@@ -404,9 +451,18 @@ export async function getWorkerGeekView(params: {
       peMark: peSolved.mark,
       rawCeIv,
       rawPeIv,
+      ceIvReliable: ceSolved.ivReliable,
+      peIvReliable: peSolved.ivReliable,
+      ceSpreadPct: ceSolved.spreadPct,
+      peSpreadPct: peSolved.spreadPct,
+      ceQualityFlags: ceSolved.qualityFlags,
+      peQualityFlags: peSolved.qualityFlags,
     };
   });
-  const inputValidationSummary = summarizeChainGreeksInputs({ spot, results: inputValidationChecks });
+  const inputValidationSummary = summarizeChainGreeksInputs({
+    spot,
+    results: inputValidationChecks,
+  });
 
   const smoothCeMap =
     ivMode === "QUADRATIC_SMILE"
@@ -444,8 +500,36 @@ export async function getWorkerGeekView(params: {
   let peakPeOi = { strike: 0, oi: -1 };
   let peakGex = { strike: 0, absVal: -1 };
   let netGexTotal = 0;
+  let grossGexTotal = 0;
+  let totalNetDex = 0;
+  let totalGrossDex = 0;
+  let totalOiDailyThetaBurn = 0;
+  const dexStrikes: NonNullable<
+    NonNullable<GeekViewPayload["geek_view"]>["delta_exposure"]
+  >["strikes"] = [];
+  const strikeWisePcr: NonNullable<
+    NonNullable<GeekViewPayload["geek_view"]>["pcr_breakdown"]
+  >["strike_wise_pcr"] = [];
+  const thetaBurnCandidates: Array<{
+    strike: number;
+    daily_theta_burn: number;
+    dominant_side: "CE" | "PE";
+  }> = [];
+  const ivSurface: NonNullable<NonNullable<GeekViewPayload["geek_view"]>["iv_surface"]> = [];
 
-  for (const { row, ceMark, peMark, rawCeIv, rawPeIv } of prelim) {
+  for (const {
+    row,
+    ceMark,
+    peMark,
+    rawCeIv,
+    rawPeIv,
+    ceIvReliable,
+    peIvReliable,
+    ceSpreadPct,
+    peSpreadPct,
+    ceQualityFlags,
+    peQualityFlags,
+  } of prelim) {
     const activeCeIv =
       (ivMode === "QUADRATIC_SMILE" ? smoothCeMap?.get(row.strike) : undefined) ?? rawCeIv;
     const activePeIv =
@@ -499,16 +583,51 @@ export async function getWorkerGeekView(params: {
 
     const callGex = row.ce.openInterest * lotSize * (ceGamma ?? 0) * gexScale;
     const putGex = -(row.pe.openInterest * lotSize * (peGamma ?? 0) * gexScale);
+    const grossGexOi =
+      (row.ce.openInterest * Math.abs(ceGamma ?? 0) +
+        row.pe.openInterest * Math.abs(peGamma ?? 0)) *
+      lotSize *
+      gexScale;
     const netGex = callGex + putGex;
     netGexTotal += netGex;
+    grossGexTotal += grossGexOi;
     if (Math.abs(netGex) > peakGex.absVal)
       peakGex = { strike: row.strike, absVal: Math.abs(netGex) };
+
+    // Delta Exposure (DEX) = OI * LotSize * Delta * Spot
+    const ceDex = row.ce.openInterest * lotSize * (ceDelta ?? 0) * spot;
+    const peDex = row.pe.openInterest * lotSize * (peDelta ?? 0) * spot;
+    const netDex = ceDex + peDex;
+    const grossDex = Math.abs(ceDex) + Math.abs(peDex);
+    totalNetDex += netDex;
+    totalGrossDex += grossDex;
+
+    // Daily OI Theta burn across active strike contracts
+    const ceThetaBurn = Math.abs(ceTheta ?? 0) * row.ce.openInterest * lotSize;
+    const peThetaBurn = Math.abs(peTheta ?? 0) * row.pe.openInterest * lotSize;
+    const strikeThetaBurn = ceThetaBurn + peThetaBurn;
+    totalOiDailyThetaBurn += strikeThetaBurn;
+    if (strikeThetaBurn > 0) {
+      thetaBurnCandidates.push({
+        strike: row.strike,
+        daily_theta_burn: +strikeThetaBurn.toFixed(0),
+        dominant_side: ceThetaBurn >= peThetaBurn ? "CE" : "PE",
+      });
+    }
+
+    const sOiPcr =
+      row.ce.openInterest > 0 ? +(row.pe.openInterest / row.ce.openInterest).toFixed(2) : null;
+    const sVolPcr =
+      (row.ce.volume ?? 0) > 0 ? +((row.pe.volume ?? 0) / (row.ce.volume ?? 0)).toFixed(2) : null;
+    strikeWisePcr.push({ strike: row.strike, oi_pcr: sOiPcr, volume_pcr: sVolPcr });
 
     if (row.ce.greeksSource === "PROVIDER_SUPPLIED") {
       const ivDiff = ceIv !== null ? +Math.abs(ceIv - row.ce.impliedVolatility).toFixed(3) : null;
       const dDiff = +Math.abs(ceDelta - row.ce.delta).toFixed(4);
       const rDiff =
-        ceRho !== null && Number.isFinite(row.ce.rho) ? +Math.abs(ceRho - row.ce.rho).toFixed(4) : null;
+        ceRho !== null && Number.isFinite(row.ce.rho)
+          ? +Math.abs(ceRho - row.ce.rho).toFixed(4)
+          : null;
       const pDiff =
         ceCalc?.price !== undefined && ceMark > 0
           ? +Math.abs(ceCalc.price - ceMark).toFixed(2)
@@ -538,7 +657,9 @@ export async function getWorkerGeekView(params: {
       const ivDiff = peIv !== null ? +Math.abs(peIv - row.pe.impliedVolatility).toFixed(3) : null;
       const dDiff = +Math.abs(peDelta - row.pe.delta).toFixed(4);
       const rDiff =
-        peRho !== null && Number.isFinite(row.pe.rho) ? +Math.abs(peRho - row.pe.rho).toFixed(4) : null;
+        peRho !== null && Number.isFinite(row.pe.rho)
+          ? +Math.abs(peRho - row.pe.rho).toFixed(4)
+          : null;
       const pDiff =
         peCalc?.price !== undefined && peMark > 0
           ? +Math.abs(peCalc.price - peMark).toFixed(2)
@@ -599,6 +720,37 @@ export async function getWorkerGeekView(params: {
       ce_buildup: ceBuildup,
       pe_buildup: peBuildup,
       net_gex_proxy: +netGex.toFixed(2),
+      gross_gex_oi: +grossGexOi.toFixed(2),
+      ce_dex: +ceDex.toFixed(2),
+      pe_dex: +peDex.toFixed(2),
+      net_dex: +netDex.toFixed(2),
+      ce_iv_reliable: ceIvReliable,
+      pe_iv_reliable: peIvReliable,
+      ce_spread_pct: ceSpreadPct,
+      pe_spread_pct: peSpreadPct,
+      ce_quality_flags: ceQualityFlags,
+      pe_quality_flags: peQualityFlags,
+    });
+
+    dexStrikes.push({
+      strike: row.strike,
+      ce_dex: +ceDex.toFixed(2),
+      pe_dex: +peDex.toFixed(2),
+      net_dex: +netDex.toFixed(2),
+      gross_dex: +grossDex.toFixed(2),
+    });
+
+    ivSurface.push({
+      strike: row.strike,
+      expiry: expiryDate,
+      dte_days: +(tYears * dteBasis).toFixed(2),
+      call_iv: maskCe ? null : ceIv,
+      put_iv: maskPe ? null : peIv,
+      atm_iv:
+        ceIv !== null && peIv !== null ? +((ceIv + peIv) / 2).toFixed(2) : (ceIv ?? peIv ?? null),
+      call_iv_reliable: ceIvReliable,
+      put_iv_reliable: peIvReliable,
+      is_estimated: false,
     });
 
     smile.push({
@@ -612,6 +764,7 @@ export async function getWorkerGeekView(params: {
       strike: row.strike,
       call_gex_proxy: +callGex.toFixed(2),
       put_gex_proxy: +putGex.toFixed(2),
+      gross_gex_oi: +grossGexOi.toFixed(2),
       net_gex_proxy: +netGex.toFixed(2),
       net_gex_change: null,
     });
@@ -681,6 +834,142 @@ export async function getWorkerGeekView(params: {
   const modelVersionStr =
     model === "BLACK_76_FUTURES" ? "INVESTIQ_BLACK76_v2.0" : "INVESTIQ_BSM_DIV_v2.0";
 
+  const volumePcr = totalCeVol > 0 ? +(totalPeVol / totalCeVol).toFixed(2) : null;
+  const expiryWiseGreeks: NonNullable<
+    NonNullable<GeekViewPayload["geek_view"]>["expiry_wise_greeks"]
+  > = [
+    {
+      expiry: expiryDate,
+      dte_days: dteDays,
+      atm_strike: chain.atmStrike,
+      atm_iv: atmIv,
+      ce_delta: atmRow?.ce_delta ?? null,
+      pe_delta: atmRow?.pe_delta ?? null,
+      ce_gamma: atmRow?.ce_gamma ?? null,
+      ce_theta: atmRow?.ce_theta ?? null,
+      pe_theta: atmRow?.pe_theta ?? null,
+      ce_vega: atmRow?.ce_vega ?? null,
+      ce_rho: atmRow?.ce_rho ?? null,
+      pe_rho: atmRow?.pe_rho ?? null,
+    },
+  ];
+  const ivTermStructure: NonNullable<GeekViewPayload["geek_view"]>["iv_term_structure"] =
+    atmIv !== null ? [{ expiry: expiryDate, atm_iv: atmIv, dte_days: dteDays }] : [];
+  const expiryWisePcr: NonNullable<
+    NonNullable<GeekViewPayload["geek_view"]>["pcr_breakdown"]
+  >["expiry_wise_pcr"] = [
+    {
+      expiry: expiryDate,
+      dte_days: dteDays,
+      oi_pcr: chain.pcr,
+      volume_pcr: volumePcr,
+    },
+  ];
+
+  // Aggregate multi-expiry IV surface, term structure, Greeks, and PCR cleanly
+  const secSettled = await secondaryChainsPromise;
+  for (const res of secSettled) {
+    if (res.status !== "fulfilled" || res.value.unavailable || !res.value.rows.length) continue;
+    const secChain = res.value;
+    const secT = calculateTimeToExpiryYears(secChain.expiryDate, now, dteBasis);
+    const secDte = Math.max(0.05, +(secT * dteBasis).toFixed(2));
+    const secParams: LegEvalParams = {
+      ...evalParams,
+      timeToExpiryYears: secT,
+    };
+    const secAtmIdx = secChain.rows.reduce(
+      (b, rRow, idx, arr) =>
+        Math.abs(rRow.strike - spot) < Math.abs(arr[b].strike - spot) ? idx : b,
+      0,
+    );
+    const secWindow = secChain.rows.slice(
+      Math.max(0, secAtmIdx - Math.min(strikeWindow, 6)),
+      Math.min(secChain.rows.length, secAtmIdx + Math.min(strikeWindow, 6) + 1),
+    );
+    let secAtmCeG: ReturnType<typeof evalProprietaryLeg> = null;
+    let secAtmPeG: ReturnType<typeof evalProprietaryLeg> = null;
+    let secAtmCeIv: number | null = null;
+    let secAtmPeIv: number | null = null;
+
+    for (const sRow of secWindow) {
+      const sCe = solveLegRawIv(sRow.ce, secParams);
+      const sPe = solveLegRawIv(sRow.pe, secParams);
+      const cIv = sCe.iv ?? (sRow.ce.impliedVolatility > 0 ? sRow.ce.impliedVolatility : null);
+      const pIv = sPe.iv ?? (sRow.pe.impliedVolatility > 0 ? sRow.pe.impliedVolatility : null);
+      const cAtm = sRow.strike === secChain.rows[secAtmIdx]?.strike;
+      if (cAtm) {
+        secAtmCeIv = cIv;
+        secAtmPeIv = pIv;
+        secAtmCeG = evalProprietaryLeg(sRow.ce, cIv, secParams);
+        secAtmPeG = evalProprietaryLeg(sRow.pe, pIv, secParams);
+      }
+      ivSurface.push({
+        strike: sRow.strike,
+        expiry: secChain.expiryDate,
+        dte_days: secDte,
+        call_iv: cIv,
+        put_iv: pIv,
+        atm_iv: cIv !== null && pIv !== null ? +((cIv + pIv) / 2).toFixed(2) : (cIv ?? pIv ?? null),
+        call_iv_reliable: sCe.ivReliable,
+        put_iv_reliable: sPe.ivReliable,
+        is_estimated: false,
+      });
+    }
+
+    const secAtmIv =
+      secAtmCeIv !== null && secAtmPeIv !== null
+        ? +((secAtmCeIv + secAtmPeIv) / 2).toFixed(2)
+        : (secAtmCeIv ?? secAtmPeIv ?? null);
+    if (secAtmIv !== null) {
+      ivTermStructure.push({ expiry: secChain.expiryDate, atm_iv: secAtmIv, dte_days: secDte });
+    }
+    expiryWiseGreeks.push({
+      expiry: secChain.expiryDate,
+      dte_days: secDte,
+      atm_strike: secChain.atmStrike,
+      atm_iv: secAtmIv,
+      ce_delta: secAtmCeG?.delta ?? null,
+      pe_delta: secAtmPeG?.delta ?? null,
+      ce_gamma: secAtmCeG?.gamma ?? null,
+      ce_theta: secAtmCeG?.theta ?? null,
+      pe_theta: secAtmPeG?.theta ?? null,
+      ce_vega: secAtmCeG?.vega ?? null,
+      ce_rho: secAtmCeG?.rho ?? null,
+      pe_rho: secAtmPeG?.rho ?? null,
+    });
+    const secCeVol = secChain.rows.reduce((acc, rRow) => acc + (rRow.ce.volume ?? 0), 0);
+    const secPeVol = secChain.rows.reduce((acc, rRow) => acc + (rRow.pe.volume ?? 0), 0);
+    expiryWisePcr.push({
+      expiry: secChain.expiryDate,
+      dte_days: secDte,
+      oi_pcr: secChain.pcr,
+      volume_pcr: secCeVol > 0 ? +(secPeVol / secCeVol).toFixed(2) : null,
+    });
+  }
+
+  const atmStraddleDailyDecay =
+    atmRow?.ce_theta != null && atmRow?.pe_theta != null
+      ? +(Math.abs(atmRow.ce_theta) + Math.abs(atmRow.pe_theta)).toFixed(2)
+      : null;
+  const peakDecayStrikes = [...thetaBurnCandidates]
+    .sort((a, b) => b.daily_theta_burn - a.daily_theta_burn)
+    .slice(0, 3);
+
+  const aiQuantBrief = buildDeterministicQuantBrief({
+    spotPrice: spot,
+    atmIv,
+    hv20,
+    ivSkew,
+    pcrOi: chain.pcr,
+    pcrVolume: volumePcr,
+    netGexProxy: +netGexTotal.toFixed(2),
+    grossOiGex: +grossGexTotal.toFixed(2),
+    gammaFlip,
+    totalNetDex: +totalNetDex.toFixed(2),
+    atmDailyTheta: atmRow?.ce_theta ?? null,
+    futuresBasisPct: futQuote.available ? (futQuote.basisPct ?? null) : null,
+  });
+
   // F&O Live + Geeks View unified best trade synthesis
   const techSnap = computeTechnicalSnapshot(intradayBars, spot);
   const wsMeta = WORKSTATION_INSTRUMENTS[wsName] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
@@ -691,8 +980,10 @@ export async function getWorkerGeekView(params: {
     for (const exp of visibleRows) {
       let loss = 0;
       for (const rRow of visibleRows) {
-        if (exp.strike > rRow.strike) loss += (exp.strike - rRow.strike) * (rRow.ce.openInterest || 0);
-        if (exp.strike < rRow.strike) loss += (rRow.strike - exp.strike) * (rRow.pe.openInterest || 0);
+        if (exp.strike > rRow.strike)
+          loss += (exp.strike - rRow.strike) * (rRow.ce.openInterest || 0);
+        if (exp.strike < rRow.strike)
+          loss += (rRow.strike - exp.strike) * (rRow.pe.openInterest || 0);
       }
       if (loss < minLoss) {
         minLoss = loss;
@@ -745,7 +1036,11 @@ export async function getWorkerGeekView(params: {
     ema21: techSnap.ema21 ?? 0,
     vwap: techSnap.vwap ?? 0,
     supertrendDir:
-      techSnap.supertrendBullish === true ? "UP" : techSnap.supertrendBullish === false ? "DOWN" : "FLAT",
+      techSnap.supertrendBullish === true
+        ? "UP"
+        : techSnap.supertrendBullish === false
+          ? "DOWN"
+          : "FLAT",
     rsi14: techSnap.rsi14,
     volume: intradayBars.length > 0 ? intradayBars[intradayBars.length - 1].volume : 0,
     pcr: chain.pcr,
@@ -833,16 +1128,46 @@ export async function getWorkerGeekView(params: {
         proxy_label:
           ivMode === "QUADRATIC_SMILE" ? "SKEW_ADJUSTED_OI_GEX_PROXY" : "OI_BASED_GEX_PROXY",
         assumptions:
-          "OI-based GEX proxy uses Signed_OI * LotSize * ModelGamma * Spot^2 * 0.01 (+CE OI, -PE OI). Proprietary model only.",
+          "Distinguishes Gross OI GEX = (CE_OI*Gamma + PE_OI*Gamma)*Lot*Spot^2*0.01 from Assumed Signed Proxy (+CE OI, -PE OI). Public OI cannot verify actual dealer side.",
+        gross_oi_gex: +grossGexTotal.toFixed(2),
         net_gex_proxy: +netGexTotal.toFixed(2),
         peak_gamma_concentration_strike: peakGex.absVal > 0 ? peakGex.strike : null,
         estimated_gamma_flip: gammaFlip,
         strikes: gexStrikes,
       },
+      delta_exposure: {
+        total_net_dex: +totalNetDex.toFixed(2),
+        total_gross_dex: +totalGrossDex.toFixed(2),
+        methodology:
+          "Aggregate strike Delta Exposure = OI * LotSize * ModelDelta * Spot (distinguishes contract-level Delta from notional aggregate exposure).",
+        strikes: dexStrikes,
+      },
+      iv_surface: ivSurface,
+      theta_decay_monitor: {
+        atm_ce_theta: atmRow?.ce_theta ?? null,
+        atm_pe_theta: atmRow?.pe_theta ?? null,
+        atm_straddle_daily_decay: atmStraddleDailyDecay,
+        total_oi_daily_theta_burn: +totalOiDailyThetaBurn.toFixed(0),
+        peak_decay_strikes: peakDecayStrikes,
+      },
+      pcr_breakdown: {
+        oi_pcr: chain.pcr,
+        volume_pcr: volumePcr,
+        strike_wise_pcr: strikeWisePcr,
+        expiry_wise_pcr: expiryWisePcr,
+      },
+      max_pain_analysis: {
+        max_pain_strike: maxPain,
+        distance_from_spot_pct: spot > 0 ? +(((maxPain - spot) / spot) * 100).toFixed(2) : null,
+        methodology:
+          "Strike minimizing aggregate option-writer intrinsic payout sum(max(S-K,0)*CE_OI + max(K-S,0)*PE_OI) across visible chain.",
+        disclaimer:
+          "Max Pain is a static OI payout metric and NOT a guaranteed future expiry settlement price.",
+      },
+      ai_quant_brief: aiQuantBrief,
       oi_heatmap: oiHeatmap,
       pcr_history: pcrHistory,
-      iv_term_structure:
-        atmIv !== null ? [{ expiry: expiryDate, atm_iv: atmIv, dte_days: dteDays }] : [],
+      iv_term_structure: ivTermStructure,
       skew_curve: smile.map((pt) => ({
         strike: pt.strike,
         moneyness_pct: spot > 0 ? +(((pt.strike - spot) / spot) * 100).toFixed(2) : 0,
@@ -851,27 +1176,30 @@ export async function getWorkerGeekView(params: {
         call_put_skew:
           pt.pe_iv != null && pt.ce_iv != null ? +(pt.pe_iv - pt.ce_iv).toFixed(2) : null,
       })),
-      expiry_wise_greeks: [
-        {
-          expiry: expiryDate,
-          dte_days: dteDays,
-          atm_strike: chain.atmStrike,
-          atm_iv: atmIv,
-          ce_delta: atmRow?.ce_delta ?? null,
-          pe_delta: atmRow?.pe_delta ?? null,
-          ce_gamma: atmRow?.ce_gamma ?? null,
-          ce_theta: atmRow?.ce_theta ?? null,
-          pe_theta: atmRow?.pe_theta ?? null,
-          ce_vega: atmRow?.ce_vega ?? null,
-          ce_rho: atmRow?.ce_rho ?? null,
-          pe_rho: atmRow?.pe_rho ?? null,
-        },
-      ],
-      futures_vs_spot: {
-        available: false,
-        reason:
-          "Futures scrip feed requires Python FastAPI Quant Engine or direct futures quote subscription.",
-      },
+      expiry_wise_greeks: expiryWiseGreeks,
+      futures_vs_spot: futQuote.available
+        ? {
+            available: true,
+            futures_ltp: futQuote.futuresLtp,
+            spot_ltp: spot,
+            basis: futQuote.basis,
+            basis_pct: futQuote.basisPct,
+            cost_of_carry_state:
+              (futQuote.basis ?? 0) > 0
+                ? "PREMIUM"
+                : (futQuote.basis ?? 0) < 0
+                  ? "DISCOUNT"
+                  : "PARITY",
+            oi: futQuote.oi,
+            volume: futQuote.volume,
+            buildup_type: futQuote.buildup,
+          }
+        : {
+            available: false,
+            reason:
+              futQuote.reason ||
+              `Upstox futures contract quote unavailable for ${code}; using theoretical carry forward ₹${carryForward} for Black-76 proxy when selected.`,
+          },
     },
     greeks_validation: {
       timestamp: tsIso,

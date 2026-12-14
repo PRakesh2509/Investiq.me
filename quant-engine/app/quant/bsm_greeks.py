@@ -157,9 +157,13 @@ def solve_implied_volatility(
     max_iter: int = 50,
     min_vol: float = 1e-4,
     max_vol: float = 5.0,
+    pricing_model: str = "BSM_DIVIDEND",
+    futures_price: Optional[float] = None,
+    dte_basis: int = 365,
 ) -> tuple[Optional[float], bool, str, list[str]]:
     """
     Hybrid Newton-Raphson with guaranteed bracketed bisection fallback.
+    Supports both BSM_DIVIDEND and BLACK_76_FUTURES conventions.
     Returns: (sigma_decimal, converged, solver_method, warnings)
     """
     flags: list[str] = []
@@ -171,13 +175,18 @@ def solve_implied_volatility(
         flags.append("NEAR_EXPIRY_INSTABILITY")
         return None, False, "SKIPPED_NEAR_EXPIRY", flags
 
-    exp_qt = math.exp(-q * T)
+    eff_x = (
+        futures_price
+        if (pricing_model == "BLACK_76_FUTURES" and futures_price and futures_price > 0)
+        else (S * math.exp((r - q) * T) if pricing_model == "BLACK_76_FUTURES" else S)
+    )
+    exp_d1 = math.exp(-r * T) if pricing_model == "BLACK_76_FUTURES" else math.exp(-q * T)
     exp_rt = math.exp(-r * T)
     if option_type == OptionType.CE:
-        lower_bound = max(0.0, S * exp_qt - K * exp_rt)
-        upper_bound = S * exp_qt
+        lower_bound = max(0.0, eff_x * exp_d1 - K * exp_rt)
+        upper_bound = eff_x * exp_d1
     else:
-        lower_bound = max(0.0, K * exp_rt - S * exp_qt)
+        lower_bound = max(0.0, K * exp_rt - eff_x * exp_d1)
         upper_bound = K * exp_rt
 
     if market_price < lower_bound - 1e-4:
@@ -190,7 +199,10 @@ def solve_implied_volatility(
     method = "NEWTON_RAPHSON"
 
     for _ in range(max_iter):
-        res = bsm_price_and_greeks(S, K, T, r, q, sigma, option_type)
+        res = bsm_price_and_greeks(
+            S, K, T, r, q, sigma, option_type,
+            pricing_model=pricing_model, futures_price=futures_price, dte_basis=dte_basis,
+        )
         diff = res["price"] - market_price
         if abs(diff) < tol:
             return sigma, True, method, flags
@@ -210,7 +222,13 @@ def solve_implied_volatility(
         method = "BISECTION_FALLBACK"
         sigma = 0.5 * (low + high)
         if (high - low) < tol:
-            final_diff = abs(bsm_price_and_greeks(S, K, T, r, q, sigma, option_type)["price"] - market_price)
+            final_diff = abs(
+                bsm_price_and_greeks(
+                    S, K, T, r, q, sigma, option_type,
+                    pricing_model=pricing_model, futures_price=futures_price, dte_basis=dte_basis,
+                )["price"]
+                - market_price
+            )
             if final_diff <= max(tol * 25.0, 0.05):
                 return sigma, True, method, flags
             return None, False, "NON_CONVERGENCE", ["PRICE_OUTSIDE_VOL_BRACKET"]
@@ -220,7 +238,7 @@ def solve_implied_volatility(
 
 class IndependentGreeksEngine:
     """
-    Evaluates option contracts using BSM with full liquidity and market-quality validation.
+    Evaluates option contracts using Generalized BSM / Black-76 with full liquidity and market-quality validation.
     """
 
     def evaluate_contract(
@@ -230,6 +248,9 @@ class IndependentGreeksEngine:
         r: float = 0.068,
         q: float = 0.012,
         now: Optional[datetime] = None,
+        pricing_model: str = "BSM_DIVIDEND",
+        futures_price: Optional[float] = None,
+        dte_basis: int = 365,
     ) -> BsmGreeksResult:
         T = compute_time_to_expiry_years(contract.expiry_date, now)
         flags: list[str] = []
@@ -318,6 +339,9 @@ class IndependentGreeksEngine:
             r=r,
             q=q,
             option_type=contract.option_type,
+            pricing_model=pricing_model,
+            futures_price=futures_price,
+            dte_basis=dte_basis,
         )
         flags.extend(iv_flags)
 
@@ -339,7 +363,18 @@ class IndependentGreeksEngine:
                 model_version=MODEL_VERSION,
             )
 
-        greeks = bsm_price_and_greeks(spot_price, contract.strike_price, T, r, q, sigma, contract.option_type)
+        greeks = bsm_price_and_greeks(
+            spot_price,
+            contract.strike_price,
+            T,
+            r,
+            q,
+            sigma,
+            contract.option_type,
+            pricing_model=pricing_model,
+            futures_price=futures_price,
+            dte_basis=dte_basis,
+        )
         pricing_err = abs(greeks["price"] - mark_price)
 
         return BsmGreeksResult(
@@ -374,8 +409,23 @@ class IndependentGreeksEngine:
         r: float = 0.068,
         q: float = 0.012,
         now: Optional[datetime] = None,
+        pricing_model: str = "BSM_DIVIDEND",
+        futures_price: Optional[float] = None,
+        dte_basis: int = 365,
     ) -> list[BsmGreeksResult]:
-        return [self.evaluate_contract(c, spot_price, r=r, q=q, now=now) for c in contracts]
+        return [
+            self.evaluate_contract(
+                c,
+                spot_price,
+                r=r,
+                q=q,
+                now=now,
+                pricing_model=pricing_model,
+                futures_price=futures_price,
+                dte_basis=dte_basis,
+            )
+            for c in contracts
+        ]
 
 
 def summarize_greeks_input_validation(

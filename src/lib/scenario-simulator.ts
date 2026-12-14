@@ -10,7 +10,7 @@
  * Supports single-leg options and multi-leg spreads with exact position Greeks aggregation.
  */
 
-import { calculateGreeks } from "./greeks-service.ts";
+import { calculateGreeks, type DteConvention, type GreeksPricingModel } from "./greeks-service.ts";
 
 export interface OptionLeg {
   id: string;
@@ -92,6 +92,8 @@ export interface StrategyScenarioReport {
   riskFreeRate: number;
   dividendYield: number;
   lotSize: number;
+  pricingModelUsed?: GreeksPricingModel;
+  theoreticalSimulationDisclaimer?: string;
   legs: OptionLeg[];
   aggregateGreeks: {
     netDelta: number;
@@ -213,8 +215,48 @@ export const DEFAULT_STRESS_SCENARIOS: ScenarioDefinition[] = [
   },
 ];
 
+/** Canonical 4 Black-76 Stress Scenarios from Quantitative Risk Specification */
+export const MASTER_STRESS_SCENARIOS: ScenarioDefinition[] = [
+  {
+    id: "scen_1_up_1pct_flat_iv",
+    name: "Scenario 1: Underlying +1%, IV 0",
+    description: "Underlying +1.0%, Implied Volatility unchanged, same day",
+    spotChangePct: 1.0,
+    ivChangePctPoints: 0.0,
+    daysElapsed: 0,
+    slippagePct: 0.2,
+  },
+  {
+    id: "scen_2_down_2pct_iv_plus5",
+    name: "Scenario 2: Underlying -2%, IV +5pp",
+    description: "Underlying -2.0%, IV spike +5.0 percentage points, same day",
+    spotChangePct: -2.0,
+    ivChangePctPoints: 5.0,
+    daysElapsed: 0,
+    slippagePct: 0.35,
+  },
+  {
+    id: "scen_3_flat_iv_minus3",
+    name: "Scenario 3: Underlying 0%, IV -3pp",
+    description: "Underlying unchanged, post-event IV contraction -3.0pp, 1 day decay",
+    spotChangePct: 0.0,
+    ivChangePctPoints: -3.0,
+    daysElapsed: 1,
+    slippagePct: 0.2,
+  },
+  {
+    id: "scen_4_crash_minus5_iv_plus10",
+    name: "Scenario 4: Underlying -5%, IV +10pp",
+    description: "Severe tail crash: Underlying -5.0%, IV panic +10.0pp, wide slippage",
+    spotChangePct: -5.0,
+    ivChangePctPoints: 10.0,
+    daysElapsed: 0,
+    slippagePct: 0.6,
+  },
+];
+
 /**
- * Execute Full Greeks-Aware Strategy Evaluation (Phase 6)
+ * Execute Full Greeks-Aware Strategy Evaluation (Phase 6 & 7 Black-76 / BSM Full Repricing)
  */
 export function simulateStrategyScenarios(
   strategyName: string,
@@ -225,10 +267,19 @@ export function simulateStrategyScenarios(
   customScenarios: ScenarioDefinition[] = DEFAULT_STRESS_SCENARIOS,
   riskFreeRate = 0.068,
   dividendYield = 0.012,
+  modelConfig?: {
+    pricingModel?: GreeksPricingModel;
+    futuresPrice?: number;
+    dteBasis?: DteConvention;
+  },
 ): StrategyScenarioReport {
+  const pricingModel: GreeksPricingModel = modelConfig?.pricingModel ?? "BSM_DIVIDEND";
+  const dteBasis: DteConvention = modelConfig?.dteBasis === 252 ? 252 : 365;
+  const baseFutures = modelConfig?.futuresPrice;
+
   // 1. Calculate baseline Greeks for each leg
   const baseLegGreeks = legs.map((leg) => {
-    const timeYears = Math.max(0.0001, daysToExpiry / 365);
+    const timeYears = Math.max(0.0001, daysToExpiry / dteBasis);
     const vol = Math.max(0.01, leg.iv / 100);
     const greeks = calculateGreeks({
       spot: underlyingSpot,
@@ -237,6 +288,9 @@ export function simulateStrategyScenarios(
       volatility: vol,
       riskFreeRate,
       dividendYield,
+      pricingModel,
+      futuresPrice: baseFutures,
+      dteBasis,
       type: leg.type,
     });
     return {
@@ -262,8 +316,12 @@ export function simulateStrategyScenarios(
   // 2. Evaluate Scenarios
   const scenarioResults: ScenarioSimulationResult[] = customScenarios.map((scen) => {
     const newSpot = +(underlyingSpot * (1 + scen.spotChangePct / 100)).toFixed(2);
+    const shockedFutures =
+      baseFutures && baseFutures > 0
+        ? +(baseFutures * (1 + scen.spotChangePct / 100)).toFixed(2)
+        : undefined;
     const remainingDays = Math.max(0.0001, daysToExpiry - scen.daysElapsed);
-    const remainingTimeYears = remainingDays / 365;
+    const remainingTimeYears = remainingDays / dteBasis;
 
     let scenarioGrossPnl = 0;
     let buyExitTurnover = 0;
@@ -285,6 +343,9 @@ export function simulateStrategyScenarios(
         volatility: newVol,
         riskFreeRate,
         dividendYield,
+        pricingModel,
+        futuresPrice: shockedFutures,
+        dteBasis,
         type: leg.type,
       });
 
@@ -421,6 +482,9 @@ export function simulateStrategyScenarios(
     riskFreeRate,
     dividendYield,
     lotSize,
+    pricingModelUsed: pricingModel,
+    theoreticalSimulationDisclaimer:
+      "Simulated theoretical repricing across Spot/Futures, IV, and Time Decay — NOT actual executable market P&L.",
     legs,
     aggregateGreeks: {
       netDelta: +netDelta.toFixed(3),

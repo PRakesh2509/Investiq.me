@@ -24,7 +24,7 @@ import {
 import {
   aggregateBars,
   parseUpstoxChain,
-  parseUpstoxExpiries,
+  parseUpstoxContractMeta,
   parseUpstoxFeedUri,
   parseUpstoxSearch,
   upstoxErrorDetail,
@@ -71,15 +71,9 @@ export class UpstoxAuthError extends Error {
 export function readUpstoxCredentials(requireSecret = true): UpstoxCredentials {
   const rec = getUpstoxCredentialsInternal();
   const clientId =
-    rec?.apiKey ||
-    process.env["UPSTOX_API_KEY"] ||
-    process.env["UPSTOX_CLIENT_ID"] ||
-    "";
+    rec?.apiKey || process.env["UPSTOX_API_KEY"] || process.env["UPSTOX_CLIENT_ID"] || "";
   const clientSecret =
-    rec?.apiSecret ||
-    process.env["UPSTOX_API_SECRET"] ||
-    process.env["UPSTOX_CLIENT_SECRET"] ||
-    "";
+    rec?.apiSecret || process.env["UPSTOX_API_SECRET"] || process.env["UPSTOX_CLIENT_SECRET"] || "";
 
   const missing: string[] = [];
   if (!clientId) missing.push("UPSTOX_API_KEY");
@@ -142,8 +136,13 @@ async function upstoxGet(path: string, accessToken: string): Promise<unknown> {
       accessToken,
     ]);
     if (res.status === 401 || res.status === 403) {
-      const msg = res.status === 401 ? `${TOKEN_EXPIRED_MESSAGE} (${detail})` : `Upstox API 403: ${detail}`;
-      const confirmedInvalid = await confirmAndHandleUpstoxAuthFailure(res.status, msg, accessToken);
+      const msg =
+        res.status === 401 ? `${TOKEN_EXPIRED_MESSAGE} (${detail})` : `Upstox API 403: ${detail}`;
+      const confirmedInvalid = await confirmAndHandleUpstoxAuthFailure(
+        res.status,
+        msg,
+        accessToken,
+      );
       if (confirmedInvalid) {
         throw new UpstoxAuthError(msg, res.status);
       }
@@ -168,7 +167,12 @@ export const INDEX_UNDERLYINGS: Underlying[] = [
   { key: "NSE_INDEX|Nifty 50", label: "NIFTY", segment: "INDEX", name: "Nifty 50" },
   { key: "NSE_INDEX|Nifty Bank", label: "BANKNIFTY", segment: "INDEX", name: "Bank Nifty" },
   { key: "NSE_INDEX|Nifty Fin Service", label: "FINNIFTY", segment: "INDEX", name: "Fin Nifty" },
-  { key: "NSE_INDEX|NIFTY MID SELECT", label: "MIDCPNIFTY", segment: "INDEX", name: "Midcap Nifty" },
+  {
+    key: "NSE_INDEX|NIFTY MID SELECT",
+    label: "MIDCPNIFTY",
+    segment: "INDEX",
+    name: "Midcap Nifty",
+  },
   { key: "BSE_INDEX|SENSEX", label: "SENSEX", segment: "INDEX", name: "Sensex" },
   { key: "BSE_INDEX|BANKEX", label: "BANKEX", segment: "INDEX", name: "Bankex" },
 ];
@@ -232,6 +236,9 @@ export function assertExpiry(value: string): string {
 }
 
 const expiryCache = new TtlCache<string[]>(40);
+const lotSizeCache = new TtlCache<number>(60);
+const futuresKeyCache = new TtlCache<{ key: string; symbol: string; expiry: string }>(60);
+const futuresQuoteCache = new TtlCache<Record<string, unknown>>(60);
 const chainCache = new TtlCache<OptionChain>(40);
 const searchCache = new TtlCache<Underlying[]>(200);
 const resolvedKeyCache = new TtlCache<string>(400);
@@ -240,6 +247,15 @@ const CHAIN_TTL_MS = 10_000;
 const SEARCH_TTL_MS = 10 * 60_000;
 const KEY_CACHE_TTL_MS = 12 * 3600_000;
 const CHAIN_STALE_MS = 2 * 60_000;
+
+export function getCachedUpstoxLotSize(instrumentKeyOrSymbol: string): number | null {
+  const key = instrumentKeyOrSymbol.trim();
+  const byKey = lotSizeCache.get(key, KEY_CACHE_TTL_MS);
+  if (byKey && byKey > 0) return byKey;
+  const clean = toCleanUpstoxSymbol(key.includes("|") ? key.split("|")[1] || key : key);
+  const bySym = lotSizeCache.get(clean, KEY_CACHE_TTL_MS);
+  return bySym && bySym > 0 ? bySym : null;
+}
 
 /* --------------------------------- Expiries -------------------------------- */
 
@@ -253,13 +269,141 @@ export async function fetchExpiries(instrumentKey: string, accessToken?: string)
       `/v2/option/contract?instrument_key=${encodeURIComponent(instrumentKey)}`,
       tok,
     );
-    const expiries = parseUpstoxExpiries(json);
-    expiryCache.set(instrumentKey, expiries);
-    return expiries;
+    const meta = parseUpstoxContractMeta(json);
+    if (meta.lotSize && meta.lotSize > 0) {
+      lotSizeCache.set(instrumentKey, meta.lotSize);
+      const clean = toCleanUpstoxSymbol(
+        instrumentKey.includes("|") ? instrumentKey.split("|")[1] || instrumentKey : instrumentKey,
+      );
+      if (clean) lotSizeCache.set(clean, meta.lotSize);
+    }
+    expiryCache.set(instrumentKey, meta.expiries);
+    return meta.expiries;
   } catch (e) {
     const stale = expiryCache.getStale(instrumentKey);
     if (stale && !(e instanceof UpstoxAuthError)) return stale.value;
     throw e;
+  }
+}
+
+export interface UpstoxFuturesQuoteResult {
+  available: boolean;
+  reason?: string;
+  futuresKey?: string;
+  contractSymbol?: string;
+  expiry?: string;
+  futuresLtp?: number;
+  prevClose?: number;
+  oi?: number;
+  volume?: number;
+  basis?: number;
+  basisPct?: number;
+  buildup?: string;
+  source?: string;
+}
+
+/**
+ * Discovers the active near-month NSE/BSE Futures contract via Upstox instrument search
+ * (`/v2/search/instruments`) and retrieves its real quote (`/v2/market-quote/quotes`).
+ * Returns `available: false` cleanly if unavailable or unsupported by plan.
+ */
+export async function fetchUpstoxNearestFuturesQuote(
+  underlyingSymbol: string,
+  spotPrice: number,
+  accessToken?: string,
+): Promise<UpstoxFuturesQuoteResult> {
+  const clean = toCleanUpstoxSymbol(underlyingSymbol);
+  const cacheKey = `FUT:${clean}`;
+  const cachedQuote = futuresQuoteCache.get(cacheKey, CHAIN_TTL_MS) as
+    | UpstoxFuturesQuoteResult
+    | undefined;
+  if (cachedQuote) return cachedQuote;
+
+  let tok = "";
+  try {
+    tok = await resolveUpstoxAccessToken(accessToken);
+  } catch {
+    return { available: false, reason: "Upstox token unavailable for futures discovery." };
+  }
+
+  try {
+    let meta = futuresKeyCache.get(clean, 6 * 3600_000);
+    if (!meta) {
+      const exchange = clean === "SENSEX" || clean === "BANKEX" ? "BSE" : "NSE";
+      const searchJson = await upstoxGet(
+        `/v2/search/instruments?query=${encodeURIComponent(clean)}&exchanges=${exchange}&segments=FO`,
+        tok,
+      );
+      const rows = parseUpstoxSearch(searchJson).filter((r) => {
+        const instType = String(r.instrument_type ?? "").toUpperCase();
+        const tsym = String(r.trading_symbol ?? r.name ?? "").toUpperCase();
+        return (
+          (instType === "FUT" ||
+            instType === "FUTIDX" ||
+            instType === "FUTSTK" ||
+            tsym.includes(" FUT")) &&
+          tsym.startsWith(clean) &&
+          r.instrument_key
+        );
+      });
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const sorted = rows
+        .map((r) => {
+          const expRaw = String((r as Record<string, unknown>).expiry ?? "").slice(0, 10);
+          return {
+            key: String(r.instrument_key),
+            symbol: String(r.trading_symbol ?? clean),
+            expiry: expRaw && expRaw.length >= 10 ? expRaw : "9999-12-31",
+          };
+        })
+        .filter((r) => r.expiry >= todayIso)
+        .sort((a, b) => a.expiry.localeCompare(b.expiry));
+
+      if (!sorted.length) {
+        return {
+          available: false,
+          reason: `No active near-month futures contract returned by Upstox /v2/search/instruments for ${clean}.`,
+        };
+      }
+      meta = sorted[0];
+      futuresKeyCache.set(clean, meta);
+    }
+
+    const q = await fetchUpstoxQuote(meta.key, tok);
+    if (!q || !(q.price > 0)) {
+      return {
+        available: false,
+        reason: `Upstox returned empty quote for ${meta.symbol} (${meta.key}).`,
+      };
+    }
+    const basis = spotPrice > 0 ? +(q.price - spotPrice).toFixed(2) : undefined;
+    const basisPct =
+      spotPrice > 0 && basis !== undefined ? +((basis / spotPrice) * 100).toFixed(3) : undefined;
+    const pxChg = q.change;
+    const buildup = pxChg > 0 ? "POSITIVE_DRIFT" : pxChg < 0 ? "NEGATIVE_DRIFT" : "FLAT";
+
+    const out: UpstoxFuturesQuoteResult = {
+      available: true,
+      futuresKey: meta.key,
+      contractSymbol: meta.symbol,
+      expiry: meta.expiry === "9999-12-31" ? undefined : meta.expiry,
+      futuresLtp: +q.price.toFixed(2),
+      prevClose: q.prevClose,
+      oi: q.oi,
+      volume: q.volume,
+      basis,
+      basisPct,
+      buildup,
+      source: "upstox_futures_v2",
+    };
+    futuresQuoteCache.set(cacheKey, out as unknown as Record<string, unknown>);
+    return out;
+  } catch (e) {
+    return {
+      available: false,
+      reason:
+        e instanceof Error ? e.message : "Upstox futures lookup unavailable on current API plan.",
+    };
   }
 }
 
@@ -432,14 +576,21 @@ export async function fetchMarketFeedUri(accessToken?: string): Promise<string> 
 
 /* --------------------------------- Search --------------------------------- */
 
-export async function searchUnderlyings(query: string, accessToken?: string): Promise<Underlying[]> {
+export async function searchUnderlyings(
+  query: string,
+  accessToken?: string,
+): Promise<Underlying[]> {
   const q = query
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9 &._-]/g, "")
     .slice(0, 40);
   const indices = INDEX_UNDERLYINGS.filter(
-    (u) => !q || u.label.includes(q) || u.key.toUpperCase().includes(q) || (u.name?.toUpperCase().includes(q) ?? false),
+    (u) =>
+      !q ||
+      u.label.includes(q) ||
+      u.key.toUpperCase().includes(q) ||
+      (u.name?.toUpperCase().includes(q) ?? false),
   );
   if (!q) return indices;
 
@@ -551,7 +702,10 @@ function normalizeUpstoxQuoteItem(
   if (high > 0 && low > 0 && high < low) return null;
 
   const rawClose = num(ohlc.close);
-  const netChange = typeof item.net_change === "number" && Number.isFinite(item.net_change) ? item.net_change : undefined;
+  const netChange =
+    typeof item.net_change === "number" && Number.isFinite(item.net_change)
+      ? item.net_change
+      : undefined;
   const prevClose =
     netChange !== undefined && netChange !== 0
       ? +(price - netChange).toFixed(2)
@@ -563,7 +717,8 @@ function normalizeUpstoxQuoteItem(
 
   const depth = item.depth && typeof item.depth === "object" ? item.depth : {};
   const bid = Array.isArray(depth.buy) && depth.buy[0]?.price ? num(depth.buy[0].price) : undefined;
-  const ask = Array.isArray(depth.sell) && depth.sell[0]?.price ? num(depth.sell[0].price) : undefined;
+  const ask =
+    Array.isArray(depth.sell) && depth.sell[0]?.price ? num(depth.sell[0].price) : undefined;
   if (bid && ask && bid > ask) return null;
 
   const tsRaw = item.timestamp ? Date.parse(String(item.timestamp)) : NaN;

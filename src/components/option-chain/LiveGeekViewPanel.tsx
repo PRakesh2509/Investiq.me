@@ -33,6 +33,7 @@ import {
   type GeekViewPayload,
 } from "@/lib/quant-client";
 import { CombinedTradeBriefBox } from "@/components/terminal/CombinedTradeBriefBox";
+import { AdvancedQuantAnalyticsSection } from "./AdvancedQuantAnalyticsSection";
 
 interface LiveGeekViewPanelProps {
   underlyingLabel: string;
@@ -272,6 +273,10 @@ export function LiveGeekViewPanel({
               "TCS",
               "HDFCBANK",
               "INFY",
+              "ICICIBANK",
+              "SBIN",
+              "BHARTIARTL",
+              "AXISBANK",
             ].map((sym) => (
               <option key={sym} value={sym}>
                 {sym}
@@ -1233,6 +1238,8 @@ export function LiveGeekViewPanel({
                   </div>
                 </div>
               </div>
+
+              <AdvancedQuantAnalyticsSection payload={payload} gv={gv} rows={rows} algo={algo} />
             </div>
           )}
         </>

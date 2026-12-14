@@ -108,11 +108,7 @@ export function parseUpstoxCandles(json: unknown): UpstoxCandlePoint[] {
     if (!Array.isArray(row) || row.length < 5) continue;
     const rawTs = row[0];
     const tMs =
-      typeof rawTs === "number"
-        ? rawTs > 1e11
-          ? rawTs
-          : rawTs * 1000
-        : Date.parse(String(rawTs));
+      typeof rawTs === "number" ? (rawTs > 1e11 ? rawTs : rawTs * 1000) : Date.parse(String(rawTs));
     const o = Number(row[1]);
     const h = Number(row[2]);
     const l = Number(row[3]);
@@ -335,20 +331,36 @@ const UpstoxContractEnvelope = z.object({
   data: z
     .array(
       z
-        .object({ expiry: z.union([z.string(), z.number()]).optional().catch(undefined) })
+        .object({
+          expiry: z.union([z.string(), z.number()]).optional().catch(undefined),
+          lot_size: optNum,
+          strike_price: optNum,
+        })
         .passthrough(),
     )
     .optional()
     .catch(undefined),
 });
 
-export function parseUpstoxExpiries(json: unknown): string[] {
+export function parseUpstoxContractMeta(json: unknown): {
+  expiries: string[];
+  lotSize: number | null;
+} {
   const env = UpstoxContractEnvelope.safeParse(json);
-  if (!env.success) return [];
+  if (!env.success) return { expiries: [], lotSize: null };
   const set = new Set<string>();
-  for (const r of env.data.data ?? [])
+  let lotSize: number | null = null;
+  for (const r of env.data.data ?? []) {
     if (r.expiry !== undefined && r.expiry !== "") set.add(String(r.expiry));
-  return [...set].sort();
+    if (lotSize === null && typeof r.lot_size === "number" && r.lot_size > 0) {
+      lotSize = Math.round(r.lot_size);
+    }
+  }
+  return { expiries: [...set].sort(), lotSize };
+}
+
+export function parseUpstoxExpiries(json: unknown): string[] {
+  return parseUpstoxContractMeta(json).expiries;
 }
 
 const UpstoxSideSchema = z

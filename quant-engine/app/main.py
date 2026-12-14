@@ -14,8 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
-from app.models.schemas import MarketSessionPhase
+from app.models.schemas import MarketSessionPhase, OptionType
 from app.quant.backtester import BacktestConfig, run_walk_forward_backtest
+from app.quant.bsm_greeks import bsm_price_and_greeks
 from app.quant.technical import compute_indicators_for_df
 from app.routers import intelligence_router
 from app.workers import QuantOrchestrator
@@ -54,6 +55,30 @@ class UpstoxConnectRequest(BaseModel):
     redirect_uri: Optional[str] = None
     analytics_token: Optional[str] = None
     access_token: Optional[str] = None
+
+
+class StressSimLeg(BaseModel):
+    id: str = "leg_1"
+    strike: float = Field(..., gt=0)
+    type: Literal["CE", "PE"]
+    action: Literal["BUY", "SELL"] = "BUY"
+    quantity: int = Field(default=75, ge=1)
+    entryPrice: float = Field(..., ge=0)
+    iv: float = Field(..., gt=0)
+
+
+class StressSimRequest(BaseModel):
+    underlyingSpot: float = Field(..., gt=0)
+    futuresPrice: Optional[float] = Field(default=None, gt=0)
+    daysToExpiry: float = Field(..., gt=0)
+    riskFreeRate: float = 0.068
+    dividendYield: float = 0.012
+    pricingModel: Literal["BLACK_76_FUTURES", "BSM_DIVIDEND"] = "BLACK_76_FUTURES"
+    dteBasis: int = 365
+    legs: list[StressSimLeg] = Field(..., min_length=1)
+    spotChangePct: float = -2.0
+    ivChangePctPoints: float = 5.0
+    daysElapsed: float = 0.0
 
 
 def _parse_ohlcv_csv_text(csv_text: str) -> list[dict[str, Any]]:
@@ -480,6 +505,85 @@ def create_app(
             "source": "HISTORICAL_CSV_IMPORT",
             "bars_imported": len(df),
             **result,
+        }
+
+    @app.post("/api/quant/stress-simulator")
+    async def run_stress_simulator_endpoint(req: StressSimRequest) -> dict[str, Any]:
+        """Full non-linear Black-76 / BSM repricing across Spot/Futures, IV, and Time Decay shocks."""
+        canonical = [
+            {"id": "scen_1", "name": "Scenario 1: Underlying +1%, IV 0", "spot_pct": 1.0, "iv_pp": 0.0, "days": 0.0},
+            {"id": "scen_2", "name": "Scenario 2: Underlying -2%, IV +5pp", "spot_pct": -2.0, "iv_pp": 5.0, "days": 0.0},
+            {"id": "scen_3", "name": "Scenario 3: Underlying 0%, IV -3pp (T+1d)", "spot_pct": 0.0, "iv_pp": -3.0, "days": 1.0},
+            {"id": "scen_4", "name": "Scenario 4: Underlying -5%, IV +10pp", "spot_pct": -5.0, "iv_pp": 10.0, "days": 0.0},
+            {
+                "id": "custom",
+                "name": f"Custom ({req.spotChangePct:+.1f}% Spot, {req.ivChangePctPoints:+.1f}pp IV, T+{req.daysElapsed}d)",
+                "spot_pct": req.spotChangePct,
+                "iv_pp": req.ivChangePctPoints,
+                "days": req.daysElapsed,
+            },
+        ]
+        basis = 252 if req.dteBasis == 252 else 365
+        scenarios_out: list[dict[str, Any]] = []
+        for sc in canonical:
+            shocked_spot = round(req.underlyingSpot * (1.0 + sc["spot_pct"] / 100.0), 2)
+            shocked_fut = (
+                round(req.futuresPrice * (1.0 + sc["spot_pct"] / 100.0), 2)
+                if req.futuresPrice
+                else None
+            )
+            rem_days = max(0.01, req.daysToExpiry - sc["days"])
+            t_new = rem_days / float(basis)
+            gross_pnl = 0.0
+            leg_rows: list[dict[str, Any]] = []
+            for leg in req.legs:
+                opt_t = OptionType.CE if leg.type == "CE" else OptionType.PE
+                new_vol = max(0.01, (leg.iv + sc["iv_pp"]) / 100.0)
+                repriced = bsm_price_and_greeks(
+                    S=shocked_spot,
+                    K=leg.strike,
+                    T=t_new,
+                    r=req.riskFreeRate,
+                    q=req.dividendYield,
+                    sigma=new_vol,
+                    option_type=opt_t,
+                    pricing_model=req.pricingModel,
+                    futures_price=shocked_fut,
+                    dte_basis=basis,
+                )
+                sign = 1.0 if leg.action == "BUY" else -1.0
+                diff = repriced["price"] - leg.entryPrice
+                pnl = round(sign * diff * leg.quantity, 2)
+                gross_pnl += pnl
+                leg_rows.append(
+                    {
+                        "legId": leg.id,
+                        "strike": leg.strike,
+                        "type": leg.type,
+                        "originalPrice": leg.entryPrice,
+                        "newPrice": round(repriced["price"], 2),
+                        "grossPnl": pnl,
+                        "delta": round(repriced["delta"], 5),
+                        "gamma": round(repriced["gamma"], 6),
+                        "theta": round(repriced["theta"], 4),
+                        "vega": round(repriced["vega"], 4),
+                    }
+                )
+            scenarios_out.append(
+                {
+                    "id": sc["id"],
+                    "name": sc["name"],
+                    "simulatedSpot": shocked_spot,
+                    "simulatedDaysToExpiry": round(rem_days, 2),
+                    "grossPnl": round(gross_pnl, 2),
+                    "legs": leg_rows,
+                }
+            )
+        return {
+            "ok": True,
+            "pricingModelUsed": req.pricingModel,
+            "theoreticalSimulationDisclaimer": "Theoretical Black-76/BSM repricing simulation — NOT executable market P&L.",
+            "scenarios": scenarios_out,
         }
 
     @app.post("/api/quant/reload-credentials")

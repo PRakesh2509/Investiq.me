@@ -575,7 +575,12 @@ export function validateGreeksMarketInputs(params: {
 
 export function summarizeChainGreeksInputs(params: {
   spot: number;
-  results: ReadonlyArray<{ valid: boolean; crossed?: boolean; errors?: string[]; solvedIv?: number | null }>;
+  results: ReadonlyArray<{
+    valid: boolean;
+    crossed?: boolean;
+    errors?: string[];
+    solvedIv?: number | null;
+  }>;
 }): GreeksChainValidationSummary {
   if (!Number.isFinite(params.spot) || params.spot <= 0) {
     return {
@@ -607,7 +612,8 @@ export function summarizeChainGreeksInputs(params: {
   }
   const hasUsable = validContracts > 0 && crossedMarkets === 0;
   if (crossedMarkets > 0) errSet.add(`${crossedMarkets} crossed-market leg(s) detected.`);
-  if (validContracts === 0) errSet.add("No contracts had valid premiums/inputs for IV convergence.");
+  if (validContracts === 0)
+    errSet.add("No contracts had valid premiums/inputs for IV convergence.");
 
   return {
     status: hasUsable ? "VALID" : "INVALID INPUTS",
@@ -615,5 +621,241 @@ export function summarizeChainGreeksInputs(params: {
     invalidContracts,
     crossedMarkets,
     errors: [...errSet].slice(0, 6),
+  };
+}
+
+/**
+ * Simplified Black-76 daily Theta convention with futures price held constant
+ * and discount-rate drift ignored (`r * C = 0` term omitted):
+ *   Theta_annual = -D * F * phi(d1) * sigma / (2 * sqrt(T))
+ * Returns daily Theta per unit using `dteBasis` (365 calendar or 252 trading).
+ */
+export function calculateBlack76SimplifiedTheta(params: {
+  futuresPrice: number;
+  strike: number;
+  timeToExpiryYears: number;
+  volatility: number;
+  riskFreeRate?: number;
+  dteBasis?: DteConvention;
+}): number {
+  const {
+    futuresPrice: F,
+    strike: K,
+    timeToExpiryYears: T,
+    volatility: sigma,
+    riskFreeRate = 0.068,
+    dteBasis = 365,
+  } = params;
+  if (F <= 0 || K <= 0 || T <= 1e-6 || sigma <= 0) return 0;
+  const sqrtT = Math.sqrt(T);
+  const d1 = (Math.log(F / K) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
+  const D = Math.exp(-riskFreeRate * T);
+  const annual = -(D * F * normalPdf(d1) * sigma) / (2 * sqrtT);
+  return +(annual / dteBasis).toFixed(4);
+}
+
+export interface LegIvReliabilityEvaluation {
+  markPrice: number | null;
+  priceSourceUsed: "MIDPOINT" | "LTP" | "NONE";
+  spreadPct: number | null;
+  ivPct: number | null;
+  ivReliable: boolean;
+  solverMethod:
+    | "NEWTON_RAPHSON_OR_BISECTION"
+    | "SKIPPED_INVALID"
+    | "SKIPPED_NEAR_EXPIRY"
+    | "ARBITRAGE_BOUND_VIOLATION"
+    | "NON_CONVERGENT";
+  qualityFlags: string[];
+}
+
+/**
+ * Validates bid/ask depth, crossed markets, spread width, zero/stale LTPs, and solves IV
+ * with strict reliability grading rather than treating illiquid quotes as accurate.
+ */
+export function evaluateLegIvWithReliability(params: {
+  spot: number;
+  futuresPrice?: number;
+  strike: number;
+  timeToExpiryYears: number;
+  type: "CE" | "PE";
+  ltp: number;
+  bid?: number | null;
+  ask?: number | null;
+  volume?: number;
+  oi?: number;
+  pricingModel?: GreeksPricingModel;
+  riskFreeRate?: number;
+  dividendYield?: number;
+  dteBasis?: DteConvention;
+  priceSource?: OptionPriceSource;
+}): LegIvReliabilityEvaluation {
+  const {
+    spot,
+    futuresPrice,
+    strike,
+    timeToExpiryYears,
+    type,
+    ltp,
+    bid,
+    ask,
+    volume = 0,
+    oi = 0,
+    pricingModel = "BSM_DIVIDEND",
+    riskFreeRate = 0.068,
+    dividendYield = 0.012,
+    dteBasis = 365,
+    priceSource = "MID_OR_LTP",
+  } = params;
+
+  const flags: string[] = [];
+  if (!Number.isFinite(spot) || spot <= 0 || !Number.isFinite(strike) || strike <= 0) {
+    return {
+      markPrice: null,
+      priceSourceUsed: "NONE",
+      spreadPct: null,
+      ivPct: null,
+      ivReliable: false,
+      solverMethod: "SKIPPED_INVALID",
+      qualityFlags: ["INVALID_SPOT_OR_STRIKE"],
+    };
+  }
+
+  const hasValidBid = typeof bid === "number" && Number.isFinite(bid) && bid > 0;
+  const hasValidAsk = typeof ask === "number" && Number.isFinite(ask) && ask > 0;
+  if (hasValidBid && hasValidAsk && (bid as number) > (ask as number)) {
+    return {
+      markPrice: null,
+      priceSourceUsed: "NONE",
+      spreadPct: null,
+      ivPct: null,
+      ivReliable: false,
+      solverMethod: "SKIPPED_INVALID",
+      qualityFlags: ["CROSSED_BID_ASK"],
+    };
+  }
+
+  let spreadPct: number | null = null;
+  let markPrice: number | null = null;
+  let priceSourceUsed: "MIDPOINT" | "LTP" | "NONE" = "NONE";
+
+  if (hasValidBid && hasValidAsk) {
+    const mid = ((bid as number) + (ask as number)) / 2;
+    spreadPct = mid > 0 ? +((((ask as number) - (bid as number)) / mid) * 100).toFixed(2) : null;
+    if (priceSource !== "LTP_ONLY" && mid > 0) {
+      markPrice = +mid.toFixed(2);
+      priceSourceUsed = "MIDPOINT";
+    }
+  }
+  if (markPrice === null && Number.isFinite(ltp) && ltp > 0) {
+    markPrice = ltp;
+    priceSourceUsed = "LTP";
+  }
+
+  if (markPrice === null || markPrice <= 0) {
+    return {
+      markPrice: null,
+      priceSourceUsed: "NONE",
+      spreadPct,
+      ivPct: null,
+      ivReliable: false,
+      solverMethod: "SKIPPED_INVALID",
+      qualityFlags: ["ZERO_OR_MISSING_PRICE"],
+    };
+  }
+
+  if (timeToExpiryYears <= 0.0001) {
+    return {
+      markPrice,
+      priceSourceUsed,
+      spreadPct,
+      ivPct: null,
+      ivReliable: false,
+      solverMethod: "SKIPPED_NEAR_EXPIRY",
+      qualityFlags: ["NEAR_EXPIRY_ZERO_T"],
+    };
+  }
+
+  if (spreadPct !== null && spreadPct > 20) flags.push("ILLIQUID_WIDE_SPREAD");
+  if (!hasValidBid && !hasValidAsk && volume <= 0 && oi <= 0) flags.push("NO_DEPTH_ZERO_VOLUME_OI");
+  if (volume <= 0) flags.push("ZERO_INTRADAY_VOLUME");
+
+  const r = riskFreeRate;
+  const q = dividendYield;
+  const effSpot =
+    pricingModel === "BLACK_76_FUTURES"
+      ? futuresPrice && futuresPrice > 0
+        ? futuresPrice
+        : spot * Math.exp((r - q) * timeToExpiryYears)
+      : spot;
+  const expD1 =
+    pricingModel === "BLACK_76_FUTURES"
+      ? Math.exp(-r * timeToExpiryYears)
+      : Math.exp(-q * timeToExpiryYears);
+  const expD2 = Math.exp(-r * timeToExpiryYears);
+  const lowerBound =
+    type === "CE"
+      ? Math.max(0, effSpot * expD1 - strike * expD2)
+      : Math.max(0, strike * expD2 - effSpot * expD1);
+  if (markPrice <= lowerBound + 1e-4) {
+    return {
+      markPrice,
+      priceSourceUsed,
+      spreadPct,
+      ivPct: null,
+      ivReliable: false,
+      solverMethod: "ARBITRAGE_BOUND_VIOLATION",
+      qualityFlags: [...flags, "BELOW_INTRINSIC_ARB_BOUND"],
+    };
+  }
+
+  const ivPct = calculateImpliedVolatility(markPrice, spot, strike, timeToExpiryYears, type, r, q, {
+    pricingModel,
+    futuresPrice,
+    dteBasis,
+  });
+
+  if (!ivPct || ivPct <= 0 || ivPct > 450) {
+    return {
+      markPrice,
+      priceSourceUsed,
+      spreadPct,
+      ivPct: null,
+      ivReliable: false,
+      solverMethod: "NON_CONVERGENT",
+      qualityFlags: [...flags, "NON_CONVERGENT"],
+    };
+  }
+
+  // Verify solved price reproduces market price tightly (divergence catches flat-vega tails)
+  const check = calculateGreeks({
+    spot,
+    futuresPrice,
+    strike,
+    timeToExpiryYears,
+    volatility: ivPct / 100,
+    riskFreeRate: r,
+    dividendYield: q,
+    pricingModel,
+    dteBasis,
+    type,
+  });
+  const repricingDiff = Math.abs(check.price - markPrice);
+  const convergedTight = repricingDiff <= Math.max(1.5, markPrice * 0.03);
+  if (!convergedTight) flags.push("SOLVER_APPROXIMATE_TAIL");
+
+  const isLiquidEnough =
+    !flags.includes("ILLIQUID_WIDE_SPREAD") &&
+    !flags.includes("NO_DEPTH_ZERO_VOLUME_OI") &&
+    convergedTight;
+
+  return {
+    markPrice,
+    priceSourceUsed,
+    spreadPct,
+    ivPct,
+    ivReliable: isLiquidEnough,
+    solverMethod: convergedTight ? "NEWTON_RAPHSON_OR_BISECTION" : "NON_CONVERGENT",
+    qualityFlags: flags,
   };
 }
