@@ -79,7 +79,9 @@ export default function IPOTracker() {
   // Group IPOs by tab status
   const grouped = useMemo(() => {
     const open = rawIpos.filter((i) => i.status === "open");
-    const closed = rawIpos.filter((i) => i.status === "closed" || i.status === "allotted" || i.status === "listed");
+    const closed = rawIpos.filter(
+      (i) => i.status === "closed" || i.status === "allotted" || i.status === "listed",
+    );
     const upcoming = rawIpos.filter((i) => i.status === "upcoming");
     return { open, closed, upcoming };
   }, [rawIpos]);
@@ -196,21 +198,23 @@ export default function IPOTracker() {
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-md bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary border border-primary/20">
-              Institutional IPO Engine
+              Upstox Live IPO Feed
             </span>
             <span className="rounded-md bg-surface/80 px-2 py-0.5 text-xs text-muted-foreground border border-border">
-              NSE / BSE Official Feeds
+              {data?.fetchedAt
+                ? `Synced ${new Date(data.fetchedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} IST`
+                : "Upstox + NSE / SEBI Prospectus"}
             </span>
           </div>
           <h1 className="mt-2 font-display text-3xl font-bold tracking-tight">
             Indian IPO Research Desk
           </h1>
           <p className="mt-1 text-sm text-muted-foreground max-w-3xl">
-            Live discovery, 5-factor AI scorecard (Demand 30%, Financials 25%, Valuation 20%, GMP
-            15%, Structure 10%), listing gain scenarios, and personal application tracker for NSE
-            &amp; BSE Mainboard and SME IPOs.
+            Real-time Upstox IPO catalogue (Open, Pre-Apply, Upcoming, Closed &amp; Listed) with
+            category subscription ticks, DRHP/RHP prospectus links, and lot investment tracker for
+            NSE &amp; BSE Mainboard &amp; SME issues.
           </p>
         </div>
 
@@ -223,7 +227,7 @@ export default function IPOTracker() {
           ) : (
             <RefreshCw className="h-4 w-4" />
           )}
-          Refresh Exchange Ticks
+          Sync Live IPOs
         </button>
       </div>
 
@@ -373,7 +377,7 @@ export default function IPOTracker() {
       ) : isLoading ? (
         <div className="flex items-center justify-center gap-3 rounded-2xl border border-border bg-surface/40 p-12 text-sm text-muted-foreground">
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
-          <span>Synchronizing live Indian IPO issues from NSE / BSE feeds…</span>
+          <span>Synchronizing real-time IPO issues from Upstox &amp; NSE feeds…</span>
         </div>
       ) : activeIpos.length === 0 ? (
         <div className="rounded-2xl border border-border bg-surface/40 p-12 text-center text-sm text-muted-foreground space-y-2">
@@ -417,10 +421,9 @@ export default function IPOTracker() {
           Master Accuracy &amp; Verifiable Data Standards
         </p>
         <p>
-          • <strong>Data Sources:</strong> Prospectus filings (DRHP/RHP) with SEBI, official NSE/BSE
-          exchange subscription feeds, and audited 3-year financials. Note: Upstox API provides no
-          IPO endpoints — all IPO data is sourced independently from exchange monitors with zero
-          fabricated subscription or financial figures.
+          • <strong>Data Sources:</strong> Synchronized in real time with the Upstox IPO catalogue,
+          official NSE/BSE category subscription ticks, registrar allotment portals, and SEBI
+          DRHP/RHP filings. Unverified Grey Market Premiums are never fabricated.
         </p>
         <p>
           • <strong>5-Factor AI Model:</strong> Subscription Demand (30%), Financial Quality (25%),

@@ -1,4 +1,16 @@
 import type { CombinedFnoGreekSummary } from "./fno-greeks-fusion";
+import type { GeekMarketRegime, GeekScorePayload } from "./geek-score-engine";
+
+export type { GeekMarketRegime, GeekScorePayload };
+
+export interface GeekScoreHistoryPoint {
+  ts: string;
+  spot: number;
+  ce_score: number | null;
+  pe_score: number | null;
+  market_regime: GeekMarketRegime;
+  eligibility_status: string;
+}
 
 export type GeekPricingModel = "BSM_DIVIDEND" | "BLACK_76_FUTURES";
 export type GeekDteBasis = 365 | 252;
@@ -309,6 +321,8 @@ export interface GeekViewPayload {
       price_abs_diff?: number | null;
     }>;
   };
+  geek_score?: GeekScorePayload;
+  geek_score_history?: GeekScoreHistoryPoint[];
   best_combined_trade?: CombinedFnoGreekSummary;
 }
 
@@ -381,6 +395,8 @@ export interface QuantTerminalPayload {
     factors: QuantFactorDetail[];
     note: string;
   };
+  geek_score?: GeekScorePayload;
+  geek_score_history?: GeekScoreHistoryPoint[];
   candidates?: QuantTradeCandidate[];
   top_candidate?: QuantTradeCandidate | null;
   execution_separated?: boolean;
@@ -476,6 +492,35 @@ export async function fetchQuantTerminal(params: {
   return fetchQuantJsonWithRetry<QuantTerminalPayload>(
     `${base}/api/quant/terminal?${qs.toString()}`,
     "Quant Terminal",
+  );
+}
+
+export async function fetchQuantGeekScore(params: {
+  underlying: string;
+  expiry?: string;
+  refresh?: boolean;
+}): Promise<{
+  available: boolean;
+  underlying: string;
+  expiry_date?: string;
+  spot_price?: number;
+  updated_at?: string;
+  source?: string;
+  status?: string;
+  reason?: string;
+  geek_score?: GeekScorePayload;
+  geek_score_history?: GeekScoreHistoryPoint[];
+}> {
+  const base = getQuantApiBase();
+  const qs = new URLSearchParams({
+    underlying: normalizeQuantUnderlying(params.underlying),
+  });
+  if (params.expiry) qs.set("expiry", params.expiry);
+  if (params.refresh) qs.set("refresh", "true");
+
+  return fetchQuantJsonWithRetry(
+    `${base}/api/quant/geek-score?${qs.toString()}`,
+    "Quant Geek Score",
   );
 }
 

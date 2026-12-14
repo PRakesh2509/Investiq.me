@@ -167,27 +167,73 @@ const FALLBACK_RECENT_LISTED: Array<{
 ];
 
 let listedCache: { time: number; data: ListedIpo[] } | null = null;
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes for live listed performance
 
 export const getListedIpos = createServerFn({ method: "GET" }).handler(
-  async (): Promise<{ ok: boolean; listed: ListedIpo[]; error?: string }> => {
+  async (): Promise<{
+    ok: boolean;
+    listed: ListedIpo[];
+    source?: string;
+    fetchedAt?: string;
+    error?: string;
+  }> => {
     if (listedCache && Date.now() - listedCache.time < CACHE_TTL_MS) {
-      return { ok: true, listed: listedCache.data };
+      return { ok: true, listed: listedCache.data, source: "upstox-ipo-live" };
     }
 
     try {
-      const rows = await nsePastIssues().catch(() => []);
-      const cleaned = (Array.isArray(rows) ? rows : [])
+      const { fetchLiveUpstoxIpoList } = await import("../upstox-ipo-feed.server");
+      const [upstoxResult, nseRows] = await Promise.all([
+        fetchLiveUpstoxIpoList().catch(() => null),
+        nsePastIssues().catch(() => []),
+      ]);
+
+      const combined: Array<{
+        symbol: string;
+        company: string;
+        issuePrice: number;
+        listingDate: string;
+        listingPriceHint?: number | null;
+        listingGainPctHint?: number | null;
+      }> = [];
+      const seenSyms = new Set<string>();
+
+      if (upstoxResult) {
+        for (const r of upstoxResult.records) {
+          if (String(r.status || "").toLowerCase() !== "listed") continue;
+          const sym = String(r.symbol || r.slug || "")
+            .toUpperCase()
+            .trim();
+          const issuePrice = Number(r.cutOffPrice ?? r.maximumPrice ?? r.minimumPrice ?? 0);
+          const listingDate = String(r.timeline?.listingDate ?? r.biddingEndDate ?? "").slice(
+            0,
+            10,
+          );
+          if (!sym || !Number.isFinite(issuePrice) || issuePrice <= 0) continue;
+          seenSyms.add(sym);
+          combined.push({
+            symbol: sym,
+            company: String(r.name || sym),
+            issuePrice,
+            listingDate: listingDate || new Date().toISOString().slice(0, 10),
+            listingPriceHint:
+              typeof r.listingPrice === "number" && r.listingPrice > 0 ? r.listingPrice : null,
+            listingGainPctHint: typeof r.listingGain === "number" ? r.listingGain : null,
+          });
+        }
+      }
+
+      const nseCleaned = (Array.isArray(nseRows) ? nseRows : [])
         .map((r: any) => {
           const issuePrice = Number(String(r?.issuePrice ?? "").replace(/[^\d.]/g, ""));
           const listingDate = parseNseDate(String(r?.listingDate ?? ""));
           if (!r?.symbol || !listingDate || !Number.isFinite(issuePrice) || issuePrice <= 0)
             return null;
           const sym = String(r.symbol).toUpperCase();
-          if (/\d/.test(sym) || issuePrice >= 10000) return null;
-
+          if (/\d/.test(sym) || issuePrice >= 10000 || seenSyms.has(sym)) return null;
+          seenSyms.add(sym);
           return {
-            symbol: String(r.symbol).toUpperCase(),
+            symbol: sym,
             company: String(r.company ?? r.symbol),
             issuePrice,
             listingDate,
@@ -200,24 +246,52 @@ export const getListedIpos = createServerFn({ method: "GET" }).handler(
         listingDate: string;
       }>;
 
-      cleaned.sort((a, b) => b.listingDate.localeCompare(a.listingDate));
-      const targetList = cleaned.length >= 5 ? cleaned.slice(0, 30) : FALLBACK_RECENT_LISTED;
+      combined.push(...nseCleaned);
+      combined.sort((a, b) => b.listingDate.localeCompare(a.listingDate));
+      const targetList = combined.length > 0 ? combined.slice(0, 30) : FALLBACK_RECENT_LISTED;
 
       const withPrices = await Promise.all(
         targetList.map(async (r) => {
-          const { price, dayChangePct } = await liveIpoPrice(r.symbol);
+          const { price: livePrice, dayChangePct } = await liveIpoPrice(r.symbol);
+          const price =
+            livePrice ??
+            ("listingPriceHint" in r && typeof r.listingPriceHint === "number"
+              ? r.listingPriceHint
+              : null);
 
           const changeAbs = price != null ? +(price - r.issuePrice).toFixed(2) : null;
           const changePct =
-            price != null ? +(((price - r.issuePrice) / r.issuePrice) * 100).toFixed(2) : null;
-          return { ...r, price, changeAbs, changePct, dayChangePct } satisfies ListedIpo;
+            price != null
+              ? +(((price - r.issuePrice) / r.issuePrice) * 100).toFixed(2)
+              : "listingGainPctHint" in r && typeof r.listingGainPctHint === "number"
+                ? +r.listingGainPctHint.toFixed(2)
+                : null;
+          return {
+            symbol: r.symbol,
+            company: r.company,
+            issuePrice: r.issuePrice,
+            listingDate: r.listingDate,
+            price,
+            changeAbs,
+            changePct,
+            dayChangePct,
+          } satisfies ListedIpo;
         }),
       );
 
       listedCache = { time: Date.now(), data: withPrices };
-      return { ok: true, listed: withPrices };
+      return {
+        ok: true,
+        listed: withPrices,
+        source: upstoxResult
+          ? "upstox-ipo-live"
+          : nseCleaned.length > 0
+            ? "nse-past-issues"
+            : "curated-fallback",
+        fetchedAt: upstoxResult?.fetchedAt ?? new Date().toISOString(),
+      };
     } catch (e) {
-      if (listedCache) return { ok: true, listed: listedCache.data };
+      if (listedCache) return { ok: true, listed: listedCache.data, source: "upstox-ipo-cache" };
       return { ok: false, listed: [], error: (e as Error).message };
     }
   },

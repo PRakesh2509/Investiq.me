@@ -188,6 +188,8 @@ def _filter_geek_view(
             "gamma_exposure": gex_copy,
             "oi_heatmap": oi_heatmap,
         },
+        "geek_score": snapshot.get("geek_score"),
+        "geek_score_history": snapshot.get("geek_score_history", []),
         "greeks_validation": snapshot["greeks_validation"],
     }
 
@@ -354,6 +356,27 @@ def create_app(
                 return snap
         return _filter_geek_view(snap, option_type=option_type, strike_window=strike_window)
 
+    @app.get("/api/quant/geek-score")
+    async def get_geek_score(
+        underlying: str = Query(default="NIFTY"),
+        expiry: Optional[date] = Query(default=None),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        snap = await orch.get_latest_snapshot(underlying, force_refresh=refresh, expiry_date=expiry)
+        if not snap.get("available"):
+            return snap
+        return {
+            "available": True,
+            "status": snap["status"],
+            "underlying": snap["underlying"],
+            "expiry_date": snap["expiry_date"],
+            "spot_price": snap["spot_price"],
+            "updated_at": snap["updated_at"],
+            "source": snap["source"],
+            "geek_score": snap.get("geek_score"),
+            "geek_score_history": snap.get("geek_score_history", []),
+        }
+
     @app.get("/api/quant/terminal")
     async def get_trade_terminal(
         underlying: str = Query(default="NIFTY"),
@@ -382,6 +405,8 @@ def create_app(
             "session": snap["session"],
             "health": snap["health"],
             "score": snap["score"],
+            "geek_score": snap.get("geek_score"),
+            "geek_score_history": snap.get("geek_score_history", []),
             "candidates": candidates,
             "top_candidate": candidates[0] if candidates else None,
             "technicals": snap["technicals"],

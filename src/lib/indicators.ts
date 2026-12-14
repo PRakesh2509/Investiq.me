@@ -178,3 +178,124 @@ export function supertrend(bars: Bar[], period = 10, multiplier = 3): Supertrend
 
   return { value: values, direction: directions };
 }
+
+export function macd(
+  values: number[],
+  fast = 12,
+  slow = 26,
+  signalPeriod = 9,
+): { line: (number | null)[]; signal: (number | null)[]; histogram: (number | null)[] } {
+  const fastEma = ema(values, fast);
+  const slowEma = ema(values, slow);
+  const line = values.map((_, i) =>
+    fastEma[i] !== null && slowEma[i] !== null ? fastEma[i]! - slowEma[i]! : null,
+  );
+  const validStart = line.findIndex((v) => v !== null);
+  if (validStart === -1) {
+    return {
+      line,
+      signal: values.map(() => null),
+      histogram: values.map(() => null),
+    };
+  }
+  const sigTail = ema(
+    line.slice(validStart).map((v) => v ?? 0),
+    signalPeriod,
+  );
+  const signal: (number | null)[] = new Array(validStart).fill(null).concat(sigTail);
+  const histogram = values.map((_, i) =>
+    line[i] !== null && signal[i] !== null ? line[i]! - signal[i]! : null,
+  );
+  return { line, signal, histogram };
+}
+
+export function atr(bars: Bar[], period = 14): (number | null)[] {
+  if (bars.length < period) return bars.map(() => null);
+  const tr: number[] = [bars[0].high - bars[0].low];
+  for (let i = 1; i < bars.length; i++) {
+    const prevC = bars[i - 1].close;
+    tr.push(
+      Math.max(
+        bars[i].high - bars[i].low,
+        Math.abs(bars[i].high - prevC),
+        Math.abs(bars[i].low - prevC),
+      ),
+    );
+  }
+  const out: (number | null)[] = [];
+  let sum = 0;
+  for (let i = 0; i < bars.length; i++) {
+    sum += tr[i];
+    if (i < period - 1) out.push(null);
+    else if (i === period - 1) out.push(sum / period);
+    else out.push((out[i - 1]! * (period - 1) + tr[i]) / period);
+  }
+  return out;
+}
+
+export function adx(bars: Bar[], period = 14): (number | null)[] {
+  if (bars.length < period * 2) return bars.map(() => null);
+  const tr: number[] = [bars[0].high - bars[0].low];
+  const plusDm: number[] = [0];
+  const minusDm: number[] = [0];
+  for (let i = 1; i < bars.length; i++) {
+    const up = bars[i].high - bars[i - 1].high;
+    const down = bars[i - 1].low - bars[i].low;
+    plusDm.push(up > down && up > 0 ? up : 0);
+    minusDm.push(down > up && down > 0 ? down : 0);
+    const prevC = bars[i - 1].close;
+    tr.push(
+      Math.max(
+        bars[i].high - bars[i].low,
+        Math.abs(bars[i].high - prevC),
+        Math.abs(bars[i].low - prevC),
+      ),
+    );
+  }
+
+  let smTr = 0;
+  let smPlus = 0;
+  let smMinus = 0;
+  const dxVals: (number | null)[] = [];
+  for (let i = 0; i < bars.length; i++) {
+    if (i < period) {
+      smTr += tr[i];
+      smPlus += plusDm[i];
+      smMinus += minusDm[i];
+      if (i < period - 1) {
+        dxVals.push(null);
+        continue;
+      }
+    } else {
+      smTr = smTr - smTr / period + tr[i];
+      smPlus = smPlus - smPlus / period + plusDm[i];
+      smMinus = smMinus - smMinus / period + minusDm[i];
+    }
+    const pDi = smTr > 0 ? (100 * smPlus) / smTr : 0;
+    const mDi = smTr > 0 ? (100 * smMinus) / smTr : 0;
+    const denom = pDi + mDi;
+    dxVals.push(denom > 0 ? (100 * Math.abs(pDi - mDi)) / denom : 0);
+  }
+
+  const out: (number | null)[] = [];
+  let dxSum = 0;
+  let count = 0;
+  for (let i = 0; i < dxVals.length; i++) {
+    const dx = dxVals[i];
+    if (dx === null) {
+      out.push(null);
+      continue;
+    }
+    count++;
+    if (count < period) {
+      dxSum += dx;
+      out.push(null);
+    } else if (count === period) {
+      dxSum += dx;
+      out.push(dxSum / period);
+    } else {
+      out.push((out[i - 1]! * (period - 1) + dx) / period);
+    }
+  }
+  return out;
+}

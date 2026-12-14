@@ -141,11 +141,18 @@ async def test_api_geek_view_terminal_execute_disabled_and_backtest_with_real_pi
         assert gv["geek_view"]["gamma_exposure"]["is_proxy"] is True
         assert gv["greeks_validation"]["compared_contracts"] == 6
 
-        # 2. Trade Terminal & Execution Disabled by Default
+        # 2. Trade Terminal, Geek Score & Execution Disabled by Default
         term = client.get("/api/quant/terminal?underlying=NIFTY").json()
         assert term["available"] is True
         assert term["execution_separated"] is True
         assert term["execution_enabled"] is False
+        assert term["geek_score"]["score_version"] == "GEEK_SCORE_v1.0"
+        assert term["geek_score"]["CE_score"] is not None
+        assert term["geek_score"]["PE_score"] is not None
+        gs_resp = client.get("/api/quant/geek-score?underlying=NIFTY").json()
+        assert gs_resp["available"] is True
+        assert gs_resp["geek_score"]["instrument"] == "NIFTY"
+        assert "component_scores" in gs_resp["geek_score"]
         top = term["top_candidate"]
         assert top is not None
         assert top["is_calibrated"] is False

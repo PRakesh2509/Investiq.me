@@ -95,4 +95,15 @@ export interface IPO {
   peers: IpoPeerComparison[];
   useOfProceeds: string[];
   postIssuePe: number | null;
+  logoUrl?: string;
+  upstoxSlug?: string;
+  upstoxUrl?: string;
+  minimumQuantity?: number;
+  preApplyStartDate?: string;
+  isPreApply?: boolean;
+  dailyWindow?: string;
+  listingPrice?: number | null;
+  listingGainPct?: number | null;
+  dataUpdatedAt?: string;
+  dataSourceLabel?: string;
 }

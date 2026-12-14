@@ -72,88 +72,120 @@ export const getLiveIpos = createServerFn({ method: "GET" }).handler(
     ok: boolean;
     ipos: IPO[];
     error?: string;
-    source?: "nse" | "curated";
+    source?: "upstox" | "nse" | "curated";
+    fetchedAt?: string;
     provider_ipo_endpoint_supported: boolean;
   }> => {
-    const baseIpos: IPO[] = VERIFIED_IPOS.map((m) => ({ ...m, status: resolveIpoStatus(m) }));
-
     try {
-      const [current, upcoming] = await Promise.all([
+      const { fetchLiveUpstoxIpoList, fetchUpstoxIpoDetail, mapUpstoxRecordToIpo } =
+        await import("../upstox-ipo-feed.server");
+      const { getUnifiedUpstoxStatus } = await import("../upstox-token-store.server");
+
+      const [upstoxFeed, nseCurrent] = await Promise.all([
+        fetchLiveUpstoxIpoList(false).catch(() => null),
         nseFetch("/api/ipo-current-issue").catch(() => []),
-        nseFetch("/api/all-upcoming-issues?category=ipo").catch(() => []),
       ]);
 
-      const curArr = Array.isArray(current)
-        ? current.filter((x: any) => !x.category || x.category === "Total")
-        : [];
-      const upArr = Array.isArray(upcoming) ? upcoming : [];
-
-      if (curArr.length === 0 && upArr.length === 0) {
-        return { ok: true, ipos: baseIpos, source: "curated", provider_ipo_endpoint_supported: false };
-      }
-
-      // Merge live subscription ticks from NSE onto base verified IPOs
-      const liveMap = new Map<string, any>();
-      for (const item of [...curArr, ...upArr]) {
-        if (item.symbol) {
-          liveMap.set(item.symbol.toUpperCase(), item);
+      // Optional NSE QIB/NII/Retail breakdown map (when reachable)
+      const nseCategoryMap = new Map<
+        string,
+        { qib?: number | null; nii?: number | null; retail?: number | null; total?: number | null }
+      >();
+      if (Array.isArray(nseCurrent)) {
+        for (const row of nseCurrent) {
+          const sym = String(row?.symbol ?? "")
+            .toUpperCase()
+            .trim();
+          if (!sym) continue;
+          const entry = nseCategoryMap.get(sym) ?? {};
+          const mult = Number(row?.noOfTime ?? 0);
+          const cat = String(row?.category ?? "").toLowerCase();
+          if (Number.isFinite(mult) && mult >= 0) {
+            if (cat.includes("qib")) entry.qib = +mult.toFixed(2);
+            else if (cat.includes("nii") || cat.includes("non institutional"))
+              entry.nii = +mult.toFixed(2);
+            else if (cat.includes("retail")) entry.retail = +mult.toFixed(2);
+            else if (!cat || cat === "total") entry.total = +mult.toFixed(2);
+          }
+          nseCategoryMap.set(sym, entry);
         }
       }
 
-      const merged = baseIpos.map((base) => {
-        const live = liveMap.get(base.symbol.toUpperCase());
-        if (!live) return base;
+      if (upstoxFeed && upstoxFeed.records.length > 0) {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        // Enrich active Open + recent Closed IPOs with category subscription, 3-yr financials, and strengths
+        const prioritySlugs = upstoxFeed.records
+          .filter((r) => {
+            const s = String(r.status || "").toLowerCase();
+            return (s === "open" || s === "closed") && Boolean(r.slug);
+          })
+          .slice(0, 10)
+          .map((r) => r.slug!);
 
-        // If NSE provides live subscription multiples
-        const subMultiple = Number(live.noOfTime ?? 0);
-        const sub: typeof base.subscription = { ...base.subscription };
-        if (subMultiple > 0) {
-          sub.total = +subMultiple.toFixed(2);
-          sub.updatedAt = "Live NSE Ticks Feed";
+        const detailEntries = await Promise.allSettled(
+          prioritySlugs.map(
+            async (slug) => [slug, await fetchUpstoxIpoDetail(slug, false)] as const,
+          ),
+        );
+        const detailMap = new Map<string, Awaited<ReturnType<typeof fetchUpstoxIpoDetail>>>();
+        for (const res of detailEntries) {
+          if (res.status === "fulfilled" && res.value[1]) {
+            detailMap.set(res.value[0], res.value[1]);
+          }
         }
 
-        const open = parseNseDate(live.issueStartDate) || base.openDate;
-        const close = parseNseDate(live.issueEndDate) || base.closeDate;
-        const resolvedStatus = resolveIpoStatus({
-          openDate: open,
-          closeDate: close,
-          allotmentDate: base.allotmentDate,
-          listingDate: base.listingDate,
-          status: base.status,
+        const mapped = upstoxFeed.records.map((rec) => {
+          const sym = String(rec.symbol ?? "")
+            .toUpperCase()
+            .trim();
+          return mapUpstoxRecordToIpo(rec, {
+            detail: rec.slug ? detailMap.get(rec.slug) : null,
+            todayIso,
+            fetchedAt: upstoxFeed.fetchedAt,
+            nseOverride: sym ? nseCategoryMap.get(sym) : undefined,
+          });
         });
 
-        const retrievedAt = new Date().toISOString();
-        const subTotal = Number(sub.total ?? 0) || null;
-        return {
-          ...base,
-          openDate: open,
-          closeDate: close,
-          status: resolvedStatus,
-          subscription: sub,
-          provider_ipo_endpoint_supported: false,
-          source_url: "https://www.nseindia.com/market-data/all-upcoming-issues-ipo",
-          retrieved_at: retrievedAt,
-          official_data: {
-            source: "NSE India Issue Monitor",
-            source_url: "https://www.nseindia.com/api/ipo-current-issue",
-            retrieved_at: retrievedAt,
-            open_date: open,
-            close_date: close,
-            total_subscription_x: subTotal,
-          },
-          market_estimates: {
-            source: "InvestIQ Quantitative Listing Factor",
-            retrieved_at: retrievedAt,
-            grey_market_premium_unofficial: base.gmp ?? null,
-            unofficial_disclaimer:
-              "Grey Market Premium (GMP) is strictly unofficial market chatter and excluded from official exchange subscription metrics.",
-          },
+        const statusOrder: Record<string, number> = {
+          open: 0,
+          upcoming: 1,
+          closed: 2,
+          allotted: 3,
+          listed: 4,
         };
-      });
+        mapped.sort((a, b) => {
+          const diff = (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9);
+          if (diff !== 0) return diff;
+          if (a.status === "upcoming") {
+            return (a.openDate === "TBA" ? "9999" : a.openDate).localeCompare(
+              b.openDate === "TBA" ? "9999" : b.openDate,
+            );
+          }
+          return (b.openDate === "TBA" ? "" : b.openDate).localeCompare(
+            a.openDate === "TBA" ? "" : a.openDate,
+          );
+        });
 
-      return { ok: true, ipos: merged, source: "nse", provider_ipo_endpoint_supported: false };
+        const upstoxConnected = getUnifiedUpstoxStatus().authStatus === "CONNECTED";
+        return {
+          ok: true,
+          ipos: mapped,
+          source: "upstox",
+          fetchedAt: upstoxFeed.fetchedAt,
+          provider_ipo_endpoint_supported: upstoxConnected,
+        };
+      }
     } catch {
-      return { ok: true, ipos: baseIpos, source: "curated", provider_ipo_endpoint_supported: false };
+      // Fall through cleanly to emergency fallback only when live Upstox feed is unreachable
     }
+
+    const fallbackIpos: IPO[] = VERIFIED_IPOS.map((m) => ({ ...m, status: resolveIpoStatus(m) }));
+    return {
+      ok: true,
+      ipos: fallbackIpos,
+      source: "curated",
+      fetchedAt: new Date().toISOString(),
+      provider_ipo_endpoint_supported: false,
+    };
   },
 );

@@ -516,7 +516,7 @@ export function LiveGeekViewPanel({
               <span className="inline-flex items-center gap-2">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                 {payload?.available
-                  ? `Geek View sync paused (${offlineError}) — showing last computed Greeks.`
+                  ? `Greeks View sync paused (${offlineError}) — showing last computed Greeks.`
                   : `Quant Engine sync delayed (${offlineError}). Retry to compute live InvestIQ BSM Greeks.`}
               </span>
               <button
@@ -572,7 +572,7 @@ export function LiveGeekViewPanel({
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-muted-foreground">
                     <span className="font-semibold text-primary uppercase">
-                      Combined F&amp;O Live + Geeks View Best Trade
+                      Combined F&amp;O Live + Greeks View Best Trade
                     </span>
                     {(highlightedStrike ?? payload.best_combined_trade.selectedStrike) && (
                       <span>

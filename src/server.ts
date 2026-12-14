@@ -39,6 +39,7 @@ import { Route as HookRsiAlertRoute } from "./routes/api/public/hooks/rsi-alert"
 import { Route as HookTelegramBotRoute } from "./routes/api/public/hooks/telegram-bot";
 import { Route as HookUsMarketAlertRoute } from "./routes/api/public/hooks/us-market-alert";
 import { Route as PublicOptionChainRoute } from "./routes/api/public/option-chain";
+import { Route as QuantGeekScoreRoute } from "./routes/api/quant/geek-score";
 import { Route as QuantGeekViewRoute } from "./routes/api/quant/geek-view";
 import { Route as QuantHealthRoute } from "./routes/api/quant/health";
 import { Route as QuantIntelligenceRoute } from "./routes/api/quant/intelligence";
@@ -88,6 +89,7 @@ const ALL_API_ROUTES: ApiRouteDefinition[] = [
   HookTelegramBotRoute,
   HookUsMarketAlertRoute,
   PublicOptionChainRoute,
+  QuantGeekScoreRoute,
   QuantGeekViewRoute,
   QuantHealthRoute,
   QuantIntelligenceRoute,

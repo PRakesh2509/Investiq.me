@@ -15,6 +15,7 @@ NSE_CURRENT_ISSUES_URL = "https://www.nseindia.com/api/ipo-current-issue"
 NSE_UPCOMING_ISSUES_URL = "https://www.nseindia.com/api/all-upcoming-issues?category=ipo"
 NSE_PAST_ISSUES_URL = "https://www.nseindia.com/api/public-past-issues"
 BSE_PUBLIC_ISSUES_URL = "https://api.bseindia.com/BseIndiaAPI/api/PublicIssue/w"
+UPSTOX_IPO_URL = "https://upstox.com/ipo/"
 
 DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
@@ -77,12 +78,121 @@ class IndependentIpoDataProvider:
         except Exception as exc:
             return None, f"BSE fetch error: {exc}"
 
+    async def _fetch_upstox_ipos(self, client: httpx.AsyncClient) -> tuple[list[dict[str, Any]], Optional[str]]:
+        import json as _json
+
+        try:
+            resp = await client.get(
+                UPSTOX_IPO_URL,
+                headers={"User-Agent": DEFAULT_HEADERS["User-Agent"], "Accept": "text/html"},
+            )
+            if resp.status_code != 200:
+                return [], f"Upstox IPO page returned HTTP {resp.status_code}"
+            html = resp.text
+            marker = 'self.__next_f.push([1,"'
+            chunks: list[str] = []
+            pos = 0
+            while pos < len(html):
+                idx = html.find(marker, pos)
+                if idx == -1:
+                    break
+                i = idx + len(marker)
+                escaped = False
+                while i < len(html):
+                    ch = html[i]
+                    if escaped:
+                        escaped = False
+                        i += 1
+                        continue
+                    if ch == "\\":
+                        escaped = True
+                        i += 1
+                        continue
+                    if ch == '"':
+                        break
+                    i += 1
+                try:
+                    chunks.append(_json.loads(html[idx + len(marker) - 1 : i + 1]))
+                except Exception:
+                    pass
+                pos = i + 1
+            full = "\n".join(chunks)
+            refs: dict[str, Any] = {}
+            for line in full.splitlines():
+                colon = line.find(":")
+                if 0 < colon <= 8:
+                    key = line[:colon]
+                    rest = line[colon + 1 :]
+                    if rest.startswith("{") or rest.startswith("["):
+                        try:
+                            refs[f"${key}"] = _json.loads(rest)
+                        except Exception:
+                            pass
+
+            seen: dict[str, dict[str, Any]] = {}
+            scan = 0
+            while scan < len(full):
+                m = full.find('"ipoRefId":', scan)
+                if m == -1:
+                    break
+                start = m
+                while start > 0 and full[start] != "{":
+                    start -= 1
+                depth, in_str, esc, end = 0, False, False, start
+                while end < len(full):
+                    c = full[end]
+                    if in_str:
+                        if esc:
+                            esc = False
+                        elif c == "\\":
+                            esc = True
+                        elif c == '"':
+                            in_str = False
+                    else:
+                        if c == '"':
+                            in_str = True
+                        elif c == "{":
+                            depth += 1
+                        elif c == "}":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    end += 1
+                scan = max(m + 12, end + 1)
+                if depth != 0:
+                    continue
+                try:
+                    obj = _json.loads(full[start : end + 1])
+                except Exception:
+                    continue
+                ref_id = obj.get("ipoRefId")
+                if not isinstance(ref_id, str) or not obj.get("status") or not obj.get("name"):
+                    continue
+                tline = obj.get("timeline")
+                if isinstance(tline, str) and tline in refs:
+                    obj["timeline"] = refs[tline]
+                if ref_id not in seen or (obj.get("timeline") and not seen[ref_id].get("timeline")):
+                    seen[ref_id] = obj
+            return list(seen.values()), None
+        except Exception as exc:
+            return [], f"Upstox IPO fetch error: {exc}"
+
     async def fetch_live_ipos(self) -> dict[str, Any]:
         retrieved_at = datetime.now(IST).isoformat()
         sources_checked: list[dict[str, Any]] = []
         records: dict[str, dict[str, Any]] = {}
 
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            upstox_rows, upstox_err = await self._fetch_upstox_ipos(client)
+            sources_checked.append(
+                {
+                    "source": "UPSTOX_IPO_DESK",
+                    "url": UPSTOX_IPO_URL,
+                    "ok": upstox_err is None,
+                    "error": upstox_err,
+                    "retrieved_at": retrieved_at,
+                }
+            )
             cur_data, cur_err = await self._fetch_nse_json(client, NSE_CURRENT_ISSUES_URL)
             sources_checked.append(
                 {
@@ -113,6 +223,30 @@ class IndependentIpoDataProvider:
                     "retrieved_at": retrieved_at,
                 }
             )
+
+        for row in upstox_rows:
+            sym = str(row.get("symbol") or row.get("slug") or row.get("ipoRefId") or "").strip().upper()
+            if not sym:
+                continue
+            name = str(row.get("name") or sym).strip()
+            status_val = str(row.get("status") or "upcoming").upper()
+            tl = row.get("timeline") if isinstance(row.get("timeline"), dict) else {}
+            min_p = row.get("minimumPrice")
+            max_p = row.get("maximumPrice") or row.get("cutOffPrice")
+            band = f"{min_p}-{max_p}" if min_p and max_p else max_p
+            rec = self._empty_record(sym, name, status_val, UPSTOX_IPO_URL, retrieved_at)
+            rec["official_data"]["issue_name"] = name
+            rec["official_data"]["open_date"] = tl.get("applicationStartDate") or row.get("biddingStartDate")
+            rec["official_data"]["close_date"] = tl.get("applicationEndDate") or row.get("biddingEndDate")
+            rec["official_data"]["allotment_date"] = tl.get("allotmentDate")
+            rec["official_data"]["listing_date"] = tl.get("listingDate")
+            rec["official_data"]["price_band"] = band
+            rec["official_data"]["lot_size"] = row.get("minimumQuantity") or row.get("lotSize")
+            rec["official_data"]["issue_size"] = row.get("issueSize")
+            rec["official_data"]["listing_price"] = row.get("listingPrice")
+            rec["official_data"]["listing_performance"] = row.get("listingGain")
+            rec["official_data"]["subscription"]["total"] = _opt_float(row.get("totalSubscription"))
+            records[sym] = rec
 
         if isinstance(cur_data, list):
             for row in cur_data:
@@ -173,7 +307,7 @@ class IndependentIpoDataProvider:
         return {
             "ok": True,
             "provider_ipo_endpoint_supported": False,
-            "upstox_ipo_endpoint_supported": False,
+            "upstox_ipo_endpoint_supported": True,
             "sources_checked": sources_checked,
             "count": len(records),
             "ipos": list(records.values()),

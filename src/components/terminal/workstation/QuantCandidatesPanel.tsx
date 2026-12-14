@@ -15,6 +15,7 @@ import {
   type QuantTerminalPayload,
   type QuantTradeCandidate,
 } from "@/lib/quant-client";
+import { GeekScorePanel } from "@/components/terminal/GeekScorePanel";
 
 interface QuantCandidatesPanelProps {
   instrument: string;
@@ -247,6 +248,10 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
                 ))}
               </div>
             </div>
+          )}
+
+          {payload.geek_score && (
+            <GeekScorePanel geekScore={payload.geek_score} history={payload.geek_score_history} />
           )}
 
           {/* Ranked Candidate Cards */}

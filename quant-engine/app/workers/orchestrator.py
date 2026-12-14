@@ -22,6 +22,7 @@ from app.quant.discovery import discover_trade_candidates
 from app.quant.flow_macro import evaluate_institutional_flow_and_macro
 from app.quant.futures import analyze_futures
 from app.quant.gamma_exposure import compute_gamma_exposure
+from app.quant.geek_score import compute_geek_score_analysis
 from app.quant.greeks_validation import build_greeks_validation_report
 from app.quant.positioning import analyze_options_positioning
 from app.quant.risk_engine import InstitutionalRiskEngine
@@ -632,6 +633,48 @@ class QuantOrchestrator:
             market_open=(phase in (MarketSessionPhase.REGULAR_SESSION, MarketSessionPhase.SPECIAL_SESSION)),
             feed_disconnected=(self.upstox_auth.is_configured() and not self.ws_feed.is_connected and phase == MarketSessionPhase.REGULAR_SESSION),
         )
+        dte_days_val = max(0.0, (expiry_date - ts.date()).days) + (
+            max(0.0, (15.5 - (ts.hour + ts.minute / 60.0)) / 24.0) if expiry_date == ts.date() else 0.0
+        )
+        mom_pct = (
+            ((spot_price - spot_prev_close) / spot_prev_close) * 100.0
+            if spot_prev_close and spot_prev_close > 0
+            else None
+        )
+        geek_score = compute_geek_score_analysis(
+            instrument=underlying,
+            expiry=expiry_date.isoformat(),
+            spot_price=spot_price,
+            lot_size=lot_size,
+            days_to_expiry=dte_days_val,
+            contracts=contracts,
+            greeks=greeks,
+            positioning=positioning,
+            gex=gex,
+            vol=vol,
+            tech=tech,
+            fut=fut,
+            high_impact_events=len(flow["observed"]["verified_events"]),
+            is_stale=(freshness_label == "STALE"),
+            data_timestamp=ts_iso,
+            calculation_timestamp=ts_iso,
+            momentum_pct=mom_pct,
+        )
+        if geek_score["data_quality"]["status"] != "STALE" and geek_score["eligibility_status"] != "NOT_ASSESSED_INSUFFICIENT_DATA":
+            geek_score_history = await self.cache.append_history_json(
+                f"quant:history:geek_score:{underlying}",
+                {
+                    "ts": ts_iso,
+                    "spot": spot_price,
+                    "ce_score": geek_score["CE_score"],
+                    "pe_score": geek_score["PE_score"],
+                    "market_regime": geek_score["market_regime"],
+                    "eligibility_status": geek_score["eligibility_status"],
+                },
+            )
+        else:
+            geek_score_history = await self.cache.get_history_json(f"quant:history:geek_score:{underlying}")
+
         health_snap = {
             **self.ws_feed.get_status(),
             "upstox_auth": self.upstox_auth.get_status(),
@@ -694,6 +737,8 @@ class QuantOrchestrator:
             "flow_and_macro": flow,
             "data_quality": self.validator.get_quality_summary(),
             "score": score_res.model_dump(mode="json"),
+            "geek_score": geek_score,
+            "geek_score_history": geek_score_history,
             "candidates": [c.model_dump(mode="json") for c in candidates],
         }
 

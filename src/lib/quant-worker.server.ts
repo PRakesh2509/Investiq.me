@@ -37,8 +37,10 @@ import { tradingSessionService } from "./services/tradingSessionService.ts";
 import { WORKSTATION_INSTRUMENTS } from "./workstation-config.ts";
 import { appUrl } from "./app-url.ts";
 import { analyzeCombinedFnoAndGreeks, type FusionStrikeInput } from "./fno-greeks-fusion.ts";
+import { computeGeekScoreAnalysis } from "./geek-score-engine.ts";
 import { computeTechnicalSnapshot } from "./services/fnoSignalAnalysisService.ts";
 import type {
+  GeekScoreHistoryPoint,
   GeekViewPayload,
   QuantFactorDetail,
   QuantTerminalPayload,
@@ -66,6 +68,7 @@ type PcrTimePoint = NonNullable<GeekViewPayload["geek_view"]>["pcr_history"][num
 
 const greeksHistoryCache = new Map<string, GreeksTimePoint[]>();
 const pcrHistoryCache = new Map<string, PcrTimePoint[]>();
+const geekScoreHistoryCache = new Map<string, GeekScoreHistoryPoint[]>();
 const MAX_HISTORY_POINTS = 60;
 
 export function normalizeUnderlyingCode(raw: string | null | undefined): string {
@@ -1057,6 +1060,86 @@ export async function getWorkerGeekView(params: {
     technicalsAvailable: techSnap.available,
   });
 
+  const futPct =
+    futQuote.available && futQuote.futuresLtp && futQuote.futuresLtp > 0 && spot > 0
+      ? +(((futQuote.futuresLtp - spot) / spot) * 100).toFixed(2)
+      : null;
+  const geekScore = computeGeekScoreAnalysis({
+    instrument: code,
+    expiry: expiryDate,
+    spotPrice: spot,
+    futuresPrice: futQuote.available ? (futQuote.futuresLtp ?? null) : null,
+    futuresChangePct: futPct,
+    lotSize,
+    daysToExpiry: dteDays,
+    bars: intradayBars,
+    latestBarCompleted: !session.isMarketOpen || intradayBars.length > 25,
+    strikes: visibleRows.map((vRow, idx) => {
+      const gRow = greeksByStrike[idx];
+      return {
+        strike: vRow.strike,
+        isAtm: gRow?.is_atm ?? vRow.strike === chain.atmStrike,
+        ceLtp: vRow.ce.ltp,
+        peLtp: vRow.pe.ltp,
+        ceBid: vRow.ce.bid,
+        ceAsk: vRow.ce.ask,
+        peBid: vRow.pe.bid,
+        peAsk: vRow.pe.ask,
+        ceOi: vRow.ce.openInterest,
+        peOi: vRow.pe.openInterest,
+        ceOiChange: gRow?.ce_oi_change ?? 0,
+        peOiChange: gRow?.pe_oi_change ?? 0,
+        ceVolume: vRow.ce.volume,
+        peVolume: vRow.pe.volume,
+        ceBuildup: gRow?.ce_buildup,
+        peBuildup: gRow?.pe_buildup,
+        ceIv: gRow?.ce_iv ?? null,
+        peIv: gRow?.pe_iv ?? null,
+        ceIvReliable: gRow?.ce_iv_reliable,
+        peIvReliable: gRow?.pe_iv_reliable,
+        ceDelta: gRow?.ce_delta ?? null,
+        peDelta: gRow?.pe_delta ?? null,
+        ceGamma: gRow?.ce_gamma ?? null,
+        peGamma: gRow?.pe_gamma ?? null,
+        ceTheta: gRow?.ce_theta ?? null,
+        peTheta: gRow?.pe_theta ?? null,
+        ceVega: gRow?.ce_vega ?? null,
+        peVega: gRow?.pe_vega ?? null,
+        netGexProxy: gRow?.net_gex_proxy ?? null,
+        netDex: gRow?.net_dex ?? null,
+        ceSpreadPct: gRow?.ce_spread_pct ?? null,
+        peSpreadPct: gRow?.pe_spread_pct ?? null,
+      };
+    }),
+    pcrOi: chain.pcr,
+    pcrVolume: volumePcr,
+    maxPainStrike: maxPain,
+    supportWallStrike: peakPeOi.oi > 0 ? peakPeOi.strike : null,
+    resistanceWallStrike: peakCeOi.oi > 0 ? peakCeOi.strike : null,
+    atmIv,
+    hv20,
+    ivSkew,
+    netGexProxy: +netGexTotal.toFixed(2),
+    grossOiGex: +grossGexTotal.toFixed(2),
+    totalNetDex: +totalNetDex.toFixed(2),
+    isStale: chain.freshnessStatus === "STALE",
+    dataTimestamp: tsIso,
+    calculationTimestamp: tsIso,
+  });
+
+  const geekScoreHistory =
+    geekScore.data_quality.status !== "STALE" &&
+    geekScore.eligibility_status !== "NOT_ASSESSED_INSUFFICIENT_DATA"
+      ? appendRolling(geekScoreHistoryCache, code, {
+          ts: tsIso,
+          spot,
+          ce_score: geekScore.CE_score,
+          pe_score: geekScore.PE_score,
+          market_regime: geekScore.market_regime,
+          eligibility_status: geekScore.eligibility_status,
+        })
+      : (geekScoreHistoryCache.get(code) ?? []);
+
   return {
     available: true,
     status: chain.freshnessStatus,
@@ -1219,7 +1302,36 @@ export async function getWorkerGeekView(params: {
         : null,
       entries: validationEntries,
     },
+    geek_score: geekScore,
+    geek_score_history: geekScoreHistory,
     best_combined_trade: combinedTrade.summary,
+  };
+}
+
+export async function getWorkerGeekScore(params: { underlying?: string; expiry?: string }) {
+  const gv = await getWorkerGeekView({
+    underlying: params.underlying,
+    expiry: params.expiry,
+    strikeWindow: 15,
+  });
+  if (!gv.available) {
+    return {
+      available: false,
+      status: gv.status,
+      underlying: gv.underlying,
+      reason: gv.reason,
+    };
+  }
+  return {
+    available: true,
+    status: gv.status,
+    underlying: gv.underlying,
+    expiry_date: gv.expiry_date,
+    spot_price: gv.spot_price,
+    updated_at: gv.updated_at,
+    source: gv.source,
+    geek_score: gv.geek_score,
+    geek_score_history: gv.geek_score_history ?? [],
   };
 }
 
@@ -1431,13 +1543,71 @@ export async function getWorkerQuantTerminal(params: {
     }
 
     const now = new Date();
+    const dteTerm = Math.max(0.05, +greeksSnapshot.daysToExpiry.toFixed(2));
+    const lotTerm = resolveLotSize(code, wsName);
+    const termGeekScore = computeGeekScoreAnalysis({
+      instrument: code,
+      expiry: marketSnapshot.expiryDate,
+      spotPrice: marketSnapshot.underlyingPrice,
+      lotSize: lotTerm,
+      daysToExpiry: dteTerm,
+      bars: marketSnapshot.bars,
+      latestBarCompleted: !session.isMarketOpen || marketSnapshot.bars.length > 25,
+      strikes: marketSnapshot.rows.map((rRow) => ({
+        strike: rRow.strike,
+        isAtm: rRow.isAtm,
+        ceLtp: rRow.call.ltp,
+        peLtp: rRow.put.ltp,
+        ceBid: rRow.call.bid,
+        ceAsk: rRow.call.ask,
+        peBid: rRow.put.bid,
+        peAsk: rRow.put.ask,
+        ceOi: rRow.call.openInterest,
+        peOi: rRow.put.openInterest,
+        ceOiChange: rRow.call.oiChange,
+        peOiChange: rRow.put.oiChange,
+        ceVolume: rRow.call.volume,
+        peVolume: rRow.put.volume,
+        ceIv: rRow.call.impliedVolatility > 0 ? rRow.call.impliedVolatility : null,
+        peIv: rRow.put.impliedVolatility > 0 ? rRow.put.impliedVolatility : null,
+        ceDelta: rRow.call.delta,
+        peDelta: rRow.put.delta,
+        ceGamma: rRow.call.gamma,
+        peGamma: rRow.put.gamma,
+        ceTheta: rRow.call.theta,
+        peTheta: rRow.put.theta,
+        ceVega: rRow.call.vega,
+        peVega: rRow.put.vega,
+      })),
+      pcrOi: marketSnapshot.pcr,
+      maxPainStrike: marketSnapshot.maxPainStrike,
+      supportWallStrike: combined.positioning.highestPutOiStrike,
+      resistanceWallStrike: combined.positioning.highestCallOiStrike,
+      atmIv: greeksReport.summary.atmIv > 0 ? greeksReport.summary.atmIv : null,
+      isStale: greeksSnapshot.freshnessStatus === "STALE",
+      dataTimestamp: now.toISOString(),
+      calculationTimestamp: now.toISOString(),
+    });
+    const termGeekHist =
+      termGeekScore.data_quality.status !== "STALE" &&
+      termGeekScore.eligibility_status !== "NOT_ASSESSED_INSUFFICIENT_DATA"
+        ? appendRolling(geekScoreHistoryCache, code, {
+            ts: now.toISOString(),
+            spot: marketSnapshot.underlyingPrice,
+            ce_score: termGeekScore.CE_score,
+            pe_score: termGeekScore.PE_score,
+            market_regime: termGeekScore.market_regime,
+            eligibility_status: termGeekScore.eligibility_status,
+          })
+        : (geekScoreHistoryCache.get(code) ?? []);
+
     return {
       available: true,
       status: marketSnapshot.validation.freshnessStatus,
       underlying: code,
       expiry_date: marketSnapshot.expiryDate,
       spot_price: marketSnapshot.underlyingPrice,
-      lot_size: resolveLotSize(code, wsName),
+      lot_size: lotTerm,
       updated_at: now.toISOString(),
       source: `Source: ${getMarketDataProviderInfo().providerName} · updated ${formatIstClock(now)} IST`,
       session: { phase: session.phase, description: session.sessionText },
@@ -1455,6 +1625,8 @@ export async function getWorkerQuantTerminal(params: {
         factors: factorList,
         note: "Factor score measures observable indicator confluence; NOT a probability of profit.",
       },
+      geek_score: termGeekScore,
+      geek_score_history: termGeekHist,
       candidates,
       top_candidate: candidates[0] ?? null,
       execution_separated: true,

@@ -44,8 +44,10 @@ def compute_indicators_for_df(
     volume = work["volume"].astype(float).fillna(0.0)
 
     ema9 = close.ewm(span=9, adjust=False).mean()
+    ema20 = close.ewm(span=20, adjust=False).mean()
     ema21 = close.ewm(span=21, adjust=False).mean()
     ema50 = close.ewm(span=50, adjust=False).mean()
+    ema200 = close.ewm(span=200, adjust=False).mean() if len(work) >= 200 else None
 
     # MACD (12, 26, 9)
     ema12 = close.ewm(span=12, adjust=False).mean()
@@ -146,13 +148,26 @@ def compute_indicators_for_df(
     avg_vol_20 = float(volume.tail(20).mean()) if len(volume) >= 20 else float(volume.mean())
     vol_breakout = bool(avg_vol_20 > 0 and float(volume.iloc[-1]) > 1.8 * avg_vol_20)
 
-    # Pivot Support / Resistance from last 20 completed bars
+    # Pivot Support / Resistance from last 20 completed bars & swing HH/HL vs LH/LL structure
     support = round(float(low.tail(20).min()), 2)
     resistance = round(float(high.tail(20).max()), 2)
+    hh_hl_structure = False
+    lh_ll_structure = False
+    if len(work) >= 16:
+        rec_h = float(high.iloc[-6:].max())
+        rec_l = float(low.iloc[-6:].min())
+        pri_h = float(high.iloc[-12:-6].max())
+        pri_l = float(low.iloc[-12:-6].min())
+        hh_hl_structure = rec_h > pri_h and rec_l >= pri_l
+        lh_ll_structure = rec_l < pri_l and rec_h <= pri_h
+
+    prev_5_high = round(float(high.iloc[-6:-1].max()), 2) if len(work) >= 6 else None
+    prev_5_low = round(float(low.iloc[-6:-1].min()), 2) if len(work) >= 6 else None
 
     # Composite directional signal across completed bar state
     score = 0.0
-    e9, e21, e50 = float(ema9.iloc[-1]), float(ema21.iloc[-1]), float(ema50.iloc[-1])
+    e9, e20, e21, e50 = float(ema9.iloc[-1]), float(ema20.iloc[-1]), float(ema21.iloc[-1]), float(ema50.iloc[-1])
+    e200 = round(float(ema200.iloc[-1]), 2) if ema200 is not None else None
     rsi_v = float(rsi_series.iloc[-1])
     macd_h = float(macd_hist.iloc[-1])
     adx_v = float(adx14.iloc[-1])
@@ -197,8 +212,14 @@ def compute_indicators_for_df(
         "macd_hist": round(macd_h, 3),
         "vwap": round(vwap_val, 2) if vwap_val is not None else None,
         "ema_9": round(e9, 2),
+        "ema_20": round(e20, 2),
         "ema_21": round(e21, 2),
         "ema_50": round(e50, 2),
+        "ema_200": e200,
+        "hh_hl_structure": hh_hl_structure,
+        "lh_ll_structure": lh_ll_structure,
+        "prev_5_high": prev_5_high,
+        "prev_5_low": prev_5_low,
         "supertrend": round(float(st_vals[-1]), 2) if not np.isnan(st_vals[-1]) else None,
         "supertrend_dir": "UP" if st_bull else "DOWN",
         "atr_14": round(float(atr14.iloc[-1]), 2),
