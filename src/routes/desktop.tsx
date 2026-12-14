@@ -25,7 +25,7 @@ const nav = [
   { to: "/desktop", label: "Home", icon: LayoutDashboard, exact: true },
   { to: "/desktop/charts", label: "Stocks", icon: LineChart },
   { to: "/desktop/terminal", label: "F&O LIVE", icon: CandlestickChart },
-  { to: "/desktop/option-chain", label: "Geek View · OC", icon: BarChart3 },
+  { to: "/desktop/option-chain", label: "Geek View", icon: BarChart3 },
   { to: "/desktop/funds", label: "Mutual Funds", icon: Wallet },
   { to: "/desktop/ipos", label: "IPO Tracker", icon: CalendarClock },
 ];
