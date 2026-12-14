@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
   fetchQuantTerminal,
+  getQuantApiBase,
   normalizeQuantUnderlying,
   openQuantLiveSocket,
   type QuantTerminalPayload,
@@ -37,18 +38,29 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
   const [loading, setLoading] = useState<boolean>(false);
   const [offlineError, setOfflineError] = useState<string | null>(null);
   const [showFactors, setShowFactors] = useState<boolean>(false);
+  const consecutiveFailuresRef = useRef<number>(0);
+  const hasPayloadRef = useRef<boolean>(false);
 
   const underlying = useMemo(() => normalizeQuantUnderlying(instrument), [instrument]);
 
   const load = useCallback(
     async (refresh = false) => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden" && !refresh) {
+        return;
+      }
       setLoading(true);
-      setOfflineError(null);
       try {
         const res = await fetchQuantTerminal({ underlying, refresh });
         setPayload(res);
+        hasPayloadRef.current = true;
+        consecutiveFailuresRef.current = 0;
+        setOfflineError(null);
       } catch (err) {
-        setOfflineError(err instanceof Error ? err.message : "Quant backend unreachable");
+        consecutiveFailuresRef.current += 1;
+        // Preserve already-loaded candidates on single transient background hiccup; surface notice after 2+ failures or before initial load
+        if (!hasPayloadRef.current || consecutiveFailuresRef.current >= 2 || refresh) {
+          setOfflineError(err instanceof Error ? err.message : "Quant backend unreachable");
+        }
       } finally {
         setLoading(false);
       }
@@ -57,26 +69,44 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
   );
 
   useEffect(() => {
+    hasPayloadRef.current = false;
+    consecutiveFailuresRef.current = 0;
     void load(false);
   }, [load]);
 
   useEffect(() => {
+    const onVisibleOrOnline = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void load(false);
+      }
+    };
+    window.addEventListener("online", onVisibleOrOnline);
+    document.addEventListener("visibilitychange", onVisibleOrOnline);
+
     const ws = openQuantLiveSocket(underlying, (liveSnap) => {
       if (liveSnap.score && liveSnap.candidates) {
         setPayload(liveSnap as unknown as QuantTerminalPayload);
+        hasPayloadRef.current = true;
+        consecutiveFailuresRef.current = 0;
         setOfflineError(null);
       }
     });
     if (ws) {
       return () => {
         ws.close();
+        window.removeEventListener("online", onVisibleOrOnline);
+        document.removeEventListener("visibilitychange", onVisibleOrOnline);
       };
     }
     const timer = window.setInterval(() => {
-      void load(false);
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void load(false);
+      }
     }, 15_000);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener("online", onVisibleOrOnline);
+      document.removeEventListener("visibilitychange", onVisibleOrOnline);
     };
   }, [underlying, load]);
 
@@ -93,7 +123,8 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
               Quantitative Multi-Factor Intelligence &amp; Ranked Candidates ({underlying})
             </h3>
             <p className="text-[11px] text-muted-foreground">
-              {payload?.source ?? "Upstox Market Data API"} · Execution disabled (research-only engine)
+              {payload?.source ?? "Upstox Market Data API"} · Execution disabled (research-only
+              engine)
             </p>
           </div>
         </div>
@@ -120,25 +151,32 @@ export function QuantCandidatesPanel({ instrument }: QuantCandidatesPanelProps) 
         </div>
       </div>
 
-      {offlineError ? (
+      {offlineError && (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200">
           <span>
-            Python Quant Engine offline ({offlineError}). Start `quant-engine` on port 8000 to view
-            9-factor confluence candidates.
+            {payload?.available
+              ? `Live refresh interrupted (${offlineError}) — showing last synced signals.`
+              : getQuantApiBase().includes("localhost")
+                ? `Python Quant Engine offline (${offlineError}). Ensure \`quant-engine\` on port 8000 is running.`
+                : `Quant Engine sync delayed (${offlineError}). Retrying automatically or click Retry.`}
           </span>
           <button
             type="button"
             onClick={() => void load(true)}
-            className="rounded border border-amber-500/40 px-2 py-0.5 text-[11px] hover:bg-amber-500/10"
+            className="rounded border border-amber-500/40 px-2 py-0.5 text-[11px] hover:bg-amber-500/10 shrink-0"
           >
             Retry
           </button>
         </div>
-      ) : !payload?.available || !score ? (
-        <div className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>{payload?.reason ?? payload?.status ?? "Live quant feed unavailable."}</span>
-        </div>
+      )}
+
+      {!payload?.available || !score ? (
+        offlineError ? null : (
+          <div className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{payload?.reason ?? payload?.status ?? "Live quant feed unavailable."}</span>
+          </div>
+        )
       ) : (
         <div className="space-y-4">
           {/* Score Overview + Note */}

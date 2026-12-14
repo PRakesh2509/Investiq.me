@@ -320,6 +320,28 @@ export function getQuantApiBase(): string {
   return configured ? configured.trim().replace(/\/+$/, "") : "";
 }
 
+async function fetchQuantJsonWithRetry<T>(url: string, label: string, retries = 1): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        throw new Error(`${label} HTTP ${res.status}`);
+      }
+      return (await res.json()) as T;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`${label} unreachable`);
+}
+
 export function normalizeQuantUnderlying(labelOrSymbol: string): string {
   const clean = labelOrSymbol.trim().toUpperCase();
   if (clean.includes("BANKNIFTY") || clean.includes("BANK NIFTY") || clean.includes("NIFTY BANK")) {
@@ -361,13 +383,10 @@ export async function fetchQuantGeekView(params: {
     if (params.algorithm.ivMode) qs.set("iv_mode", params.algorithm.ivMode);
   }
 
-  const res = await fetch(`${base}/api/quant/geek-view?${qs.toString()}`, {
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) {
-    throw new Error(`Quant Geek View HTTP ${res.status}`);
-  }
-  return (await res.json()) as GeekViewPayload;
+  return fetchQuantJsonWithRetry<GeekViewPayload>(
+    `${base}/api/quant/geek-view?${qs.toString()}`,
+    "Quant Geek View",
+  );
 }
 
 export async function fetchQuantTerminal(params: {
@@ -382,13 +401,10 @@ export async function fetchQuantTerminal(params: {
   if (params.expiry) qs.set("expiry", params.expiry);
   if (params.refresh) qs.set("refresh", "true");
 
-  const res = await fetch(`${base}/api/quant/terminal?${qs.toString()}`, {
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) {
-    throw new Error(`Quant Terminal HTTP ${res.status}`);
-  }
-  return (await res.json()) as QuantTerminalPayload;
+  return fetchQuantJsonWithRetry<QuantTerminalPayload>(
+    `${base}/api/quant/terminal?${qs.toString()}`,
+    "Quant Terminal",
+  );
 }
 
 export function openQuantLiveSocket(
