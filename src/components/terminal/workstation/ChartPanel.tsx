@@ -1,48 +1,49 @@
+import { Clock, ExternalLink, RefreshCw } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
-import { RefreshCw } from "lucide-react";
+import { DataQualityBadges, type DataQualityFlags } from "@/components/DataQualityBadges";
+import TVWidget from "@/components/tradingview/TVWidget";
 import type { WorkstationBar } from "@/lib/terminal-workstation.functions";
-import type { DataQualityFlags } from "@/components/DataQualityBadges";
 import WorkstationTradingChart from "../WorkstationTradingChart";
-import { TF_SECONDS, TIMEFRAMES, type TF } from "./constants";
-import { useCandleCountdown } from "./hooks";
+import { TF_SECONDS, TIMEFRAMES, REFRESH_INTERVAL_MS, type TF } from "./constants";
+import { useCandleCountdown, useSecondsSince } from "./hooks";
 import type { ChartToggles, ChartType, InstrumentConfig, WorkstationData } from "./types";
-import type { UnifiedFnoSignalState } from "./unifiedSignal";
-import { TermTooltip } from "./TermTooltip";
-import { TerminalSkeleton } from "./TerminalSkeleton";
 
-export function ChartPanel({
-  data,
-  unified,
-  cfg,
-  instrument,
-  curSymbol,
-  tf,
-  setTf,
-  chartType,
-  setChartType,
-  toggles,
-  setToggles,
-  setupActive,
-  setSetupActive,
-  bars,
-  barsLoading,
-  barsError,
-  isRefreshing,
-  onRefresh,
-}: {
+const TV_INTERVAL_MAP: Record<TF, string> = {
+  "1M": "1",
+  "3M": "3",
+  "5M": "5",
+  "15M": "15",
+  "30M": "30",
+  "1H": "60",
+  "1D": "D",
+};
+
+function LiveCountdown({ updatedAt }: { updatedAt: number | null }) {
+  const age = useSecondsSince(updatedAt);
+  const periodSec = REFRESH_INTERVAL_MS / 1000;
+  return <>LIVE · {age == null ? "—" : `${periodSec - (age % periodSec)}s`}</>;
+}
+
+function CandleCountdown({ seconds }: { seconds: number }) {
+  return <>{useCandleCountdown(seconds)}</>;
+}
+
+const fx = (n: number | undefined) =>
+  typeof n === "number" && Number.isFinite(n) ? n.toFixed(2) : "—";
+
+export function ChartPanel(props: {
   data: WorkstationData;
-  unified?: UnifiedFnoSignalState | null;
   cfg: InstrumentConfig;
-  instrument: string;
   curSymbol: string;
+  tvSymbol: string;
   tf: TF;
-  setTf: (v: TF) => void;
+  setTf: (t: TF) => void;
   chartType: ChartType;
-  setChartType: (v: ChartType) => void;
+  setChartType: (t: ChartType) => void;
   toggles: ChartToggles;
   setToggles: Dispatch<SetStateAction<ChartToggles>>;
   setupActive: boolean;
-  setSetupActive: (v: boolean) => void;
+  setSetupActive: Dispatch<SetStateAction<boolean>>;
   bars: WorkstationBar[];
   barsFlags: DataQualityFlags | null;
   barsLoading: boolean;
@@ -54,238 +55,327 @@ export function ChartPanel({
   maxLoss: number;
   tp2Profit: number;
 }) {
-  const countdown = useCandleCountdown(TF_SECONDS[tf]);
+  const {
+    data,
+    cfg,
+    curSymbol,
+    tvSymbol,
+    tf,
+    setTf,
+    chartType,
+    setChartType,
+    toggles,
+    setToggles,
+    setupActive,
+    setSetupActive,
+    bars,
+    barsFlags,
+    barsLoading,
+    barsError,
+    isRefreshing,
+    onRefresh,
+    updatedAt,
+    stale,
+    maxLoss,
+    tp2Profit,
+  } = props;
+  const isLive = !data.isSimulated && !stale && data.isMarketOpen;
 
-  const spotPrice = unified?.spotPrice ?? data.spotPrice ?? 0;
-  const change = unified?.change ?? data.change ?? 0;
-  const changePct = unified?.changePct ?? data.changePct ?? 0;
-  const isUp = change >= 0;
-
-  const isBuySignal = unified ? unified.verdict !== "NO TRADE" : data.direction !== "NO TRADE";
-  const singleEntry = unified ? unified.spotPrice : data.spotEntry;
-  const singleTarget = unified ? unified.target : data.tp1;
-  const singleStopLoss = unified ? unified.stopLoss : data.stopLoss;
-
-  const toggleItems: Array<{
-    key: keyof ChartToggles;
-    label: string;
-    colorDot?: string;
-  }> = [
-    { key: "ema9", label: "EMA 9", colorDot: "#38bdf8" },
-    { key: "ema21", label: "EMA 21", colorDot: "#f59e0b" },
-    { key: "vwap", label: "VWAP", colorDot: "#eab308" },
-    { key: "supertrend", label: "Supertrend", colorDot: "#10b981" },
-    { key: "volume", label: "Volume" },
-  ];
+  const last = bars.length ? bars[bars.length - 1] : null;
+  const ohlc = {
+    o: fx(last ? last.open : data.open),
+    h: fx(last ? last.high : data.high),
+    l: fx(last ? last.low : data.low),
+    c: fx(last ? last.close : data.spotPrice),
+    vol: (last ? last.volume : data.volume)?.toLocaleString("en-IN") ?? "—",
+  };
 
   return (
-    <section
-      aria-label="Price Chart"
-      className="nb-card rounded-xl border-2 border-border bg-card p-4 space-y-3"
-    >
-      {/* Top Instrument Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-border pb-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="font-display text-base font-extrabold text-foreground">{instrument}</h2>
-          <span className="rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
-            {cfg.tag} · {tf} Candle ({countdown})
+    <div className="rounded-2xl border border-border bg-surface/60 p-4 shadow-lg backdrop-blur">
+      {/* Chart Toolbar Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="font-bold text-foreground">{cfg.name}</span>
+          <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground border border-border">
+            {cfg.tag}
+          </span>
+          {isLive ? (
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <LiveCountdown updatedAt={updatedAt} />
+            </span>
+          ) : (
+            <DataQualityBadges
+              flags={stale ? { ...data, freshnessStatus: "stale" } : data}
+              marketClosed={!data.isMarketOpen}
+            />
+          )}
+          <span className="text-muted-foreground text-[11px]">{tf} Candle</span>
+          <DataQualityBadges flags={barsFlags} />
+          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-muted-foreground">
+            <Clock className="h-3 w-3 text-muted-foreground" />
+            <CandleCountdown seconds={TF_SECONDS[tf]} />
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 font-mono text-sm">
-          <span className="font-extrabold text-foreground">
-            {spotPrice > 0 ? `${curSymbol}${spotPrice.toFixed(2)}` : "—"}
+        <div className="flex items-center gap-2">
+          <span className="font-mono font-bold text-foreground">
+            {curSymbol}
+            {data.spotPrice.toFixed(2)}
           </span>
-          {spotPrice > 0 && (
-            <span className={`text-xs font-bold ${isUp ? "text-success" : "text-destructive"}`}>
-              {isUp ? "+" : ""}
-              {change.toFixed(2)} ({isUp ? "+" : ""}
-              {changePct.toFixed(2)}%)
-            </span>
-          )}
+          <span
+            className={`font-mono text-[11px] ${
+              data.change >= 0 ? "text-success" : "text-destructive"
+            }`}
+          >
+            {data.change >= 0 ? "+" : ""}
+            {data.change.toFixed(2)} ({data.changePct >= 0 ? "+" : ""}
+            {data.changePct.toFixed(2)}%)
+          </span>
           <button
-            type="button"
             onClick={onRefresh}
-            disabled={isRefreshing}
-            aria-label="Refresh chart data"
-            className="nb-btn inline-flex items-center gap-1 rounded-lg border-2 border-border bg-background/80 px-2.5 py-1 text-xs font-bold text-foreground hover:border-primary disabled:opacity-50"
+            className="p-1 text-muted-foreground hover:text-foreground transition"
+            title="Refresh Quote"
+            aria-label="Refresh quote"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-primary" : ""}`}
             />
-            Refresh
           </button>
         </div>
       </div>
 
-      {/* Unified Toolbar: Timeframes + Chart Type + Indicator Toggles */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-border bg-background/70 p-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Timeframe">
-          {TIMEFRAMES.map((t) => {
-            const active = tf === t;
-            return (
-              <button
-                key={t}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setTf(t)}
-                className={`rounded-md border px-2.5 py-1 font-mono text-xs font-bold transition ${
-                  active
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-card text-muted-foreground hover:border-primary/60 hover:text-foreground"
-                }`}
-              >
-                {t}
-              </button>
-            );
-          })}
-
-          <span className="mx-1 h-4 w-px bg-border" />
-
-          {(["CANDLES", "LINE"] as const).map((ct) => {
-            const active = chartType === ct;
-            return (
-              <button
-                key={ct}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setChartType(ct)}
-                className={`rounded-md border px-2.5 py-1 font-mono text-xs font-bold transition ${
-                  active
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-card text-muted-foreground hover:border-primary/60 hover:text-foreground"
-                }`}
-              >
-                {ct}
-              </button>
-            );
-          })}
+      {/* Timeframes & Indicators Bar (Requirements 11, 12, 13) */}
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        {/* Timeframes */}
+        <div className="flex items-center gap-1">
+          {TIMEFRAMES.map((t) => (
+            <button
+              key={t}
+              onClick={() => setTf(t)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-mono font-medium transition ${
+                tf === t
+                  ? "bg-gradient-primary text-primary-foreground font-bold shadow-glow"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+          {/* Candlestick / Line Toggle (Requirement 12) */}
+          <div className="ml-2 flex rounded-lg border border-border bg-background/50 p-0.5">
+            <button
+              onClick={() => setChartType("CANDLES")}
+              className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase transition ${
+                chartType === "CANDLES"
+                  ? "bg-accent text-foreground shadow-sm"
+                  : "text-muted-foreground"
+              }`}
+            >
+              CANDLES
+            </button>
+            <button
+              onClick={() => setChartType("LINE")}
+              className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase transition ${
+                chartType === "LINE"
+                  ? "bg-accent text-foreground shadow-sm"
+                  : "text-muted-foreground"
+              }`}
+            >
+              LINE
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Indicators">
-          {toggleItems.map(({ key, label, colorDot }) => {
-            const active = toggles[key];
-            return (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setToggles((prev) => ({ ...prev, [key]: !prev[key] }))}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs font-bold transition ${
-                  active
-                    ? "border-primary bg-primary/15 text-foreground"
-                    : "border-border bg-card text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {colorDot && (
-                  <span
-                    className="h-2.5 w-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: colorDot }}
-                  />
-                )}
-                {label}
-              </button>
-            );
-          })}
-
+        {/* Technical Indicator Overlays (Requirement 13) */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="font-mono text-[10px] text-muted-foreground">INDICATORS:</span>
           <button
-            type="button"
-            aria-pressed={setupActive}
-            onClick={() => setSetupActive(!setupActive)}
-            className={`rounded-md border px-2.5 py-1 font-mono text-xs font-bold transition ${
-              setupActive
-                ? "border-primary bg-primary/15 text-primary"
-                : "border-border bg-card text-muted-foreground hover:text-foreground"
+            onClick={() => setToggles((p) => ({ ...p, ema9: !p.ema9 }))}
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+              toggles.ema9
+                ? "bg-cyan-500/15 text-cyan-400 border border-cyan-500/40"
+                : "text-muted-foreground border border-transparent"
             }`}
           >
-            {setupActive ? "Levels: On" : "Levels: Off"}
+            EMA 9
+          </button>
+          <button
+            onClick={() => setToggles((p) => ({ ...p, ema21: !p.ema21 }))}
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+              toggles.ema21
+                ? "bg-amber-500/15 text-amber-400 border border-amber-500/40"
+                : "text-muted-foreground border border-transparent"
+            }`}
+          >
+            EMA 21
+          </button>
+          <button
+            onClick={() => setToggles((p) => ({ ...p, vwap: !p.vwap }))}
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+              toggles.vwap
+                ? "bg-yellow-500/15 text-yellow-300 border border-yellow-500/40"
+                : "text-muted-foreground border border-transparent"
+            }`}
+          >
+            VWAP
+          </button>
+          <button
+            onClick={() => setToggles((p) => ({ ...p, supertrend: !p.supertrend }))}
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+              toggles.supertrend
+                ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/40"
+                : "text-muted-foreground border border-transparent"
+            }`}
+          >
+            SUPERTREND
+          </button>
+          <button
+            onClick={() => setToggles((p) => ({ ...p, volume: !p.volume }))}
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+              toggles.volume
+                ? "bg-purple-500/15 text-purple-400 border border-purple-500/40"
+                : "text-muted-foreground border border-transparent"
+            }`}
+          >
+            Volume
           </button>
         </div>
       </div>
 
-      {/* Explicit Indicator Color Legend + Term Tooltips */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[13px]">
-        <div className="flex flex-wrap items-center gap-4">
-          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-            <span className="h-2.5 w-5 rounded-sm bg-[#38bdf8]" />
-            EMA 9
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-            <span className="h-2.5 w-5 rounded-sm bg-[#f59e0b]" />
-            EMA 21
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-            <span className="h-2.5 w-5 rounded-sm bg-[#eab308]" />
-            <TermTooltip term="VWAP" label="VWAP" />
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-            <span className="h-2.5 w-5 rounded-sm bg-[#10b981]" />
-            <TermTooltip term="SUPERTREND" label="Supertrend" />
-          </span>
+      {/* Action Tools & OHLC Row (Requirements 14, 15, 16) */}
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px]">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setSetupActive((p) => !p)}
+            className={`rounded border px-2 py-0.5 font-mono font-bold text-[10px] transition ${
+              setupActive
+                ? "bg-teal-500/15 border-teal-500/40 text-teal-400"
+                : "bg-surface text-muted-foreground border-border"
+            }`}
+          >
+            {setupActive ? "SETUP TOOL ACTIVE" : "SETUP TOOL OFF"}
+          </button>
+          <a
+            href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(tvSymbol)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-background/50 px-2 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground transition"
+            title="Open live chart on TradingView in new tab"
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span>TRADINGVIEW ↗</span>
+          </a>
         </div>
 
-        <span className="font-mono text-xs font-semibold text-muted-foreground">
-          Time Axis: IST (Asia/Kolkata)
-        </span>
-      </div>
-
-      {/* Chart Container (internal horizontal scroll safe for 375px mobile) */}
-      <div className="w-full overflow-x-auto rounded-lg border-2 border-border bg-background/80">
-        <div className="relative min-w-[320px] h-[380px] sm:h-[420px]">
-          {barsLoading && !bars.length ? (
-            <div className="p-4">
-              <TerminalSkeleton variant="chart" />
-            </div>
-          ) : (
-            <>
-              {!bars.length && (
-                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 px-6 text-center text-[13px] font-mono text-muted-foreground">
-                  <span>{barsError ?? "No chart candles available right now."}</span>
-                </div>
-              )}
-              <WorkstationTradingChart
-                bars={bars}
-                toggles={toggles}
-                chartType={chartType}
-                entry={isBuySignal ? singleEntry : undefined}
-                tp1={isBuySignal && singleTarget > 0 ? singleTarget : undefined}
-                tp2={undefined}
-                stopLoss={isBuySignal && singleStopLoss > 0 ? singleStopLoss : undefined}
-                setupActive={setupActive && isBuySignal}
-              />
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Single Consistent Trade Levels Summary Under Chart */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 font-mono text-xs text-muted-foreground">
-        {isBuySignal ? (
+        {/* Volume & OHLC (Requirement 14) */}
+        <div className="flex items-center gap-3 font-mono text-[10px] text-muted-foreground">
           <span>
-            Active {unified?.verdict ?? data.direction} levels: Entry{" "}
-            <strong className="text-foreground">
-              {curSymbol}
-              {(unified?.entryPrice ?? data.recommendedPremium).toFixed(2)}
-            </strong>{" "}
-            · Target{" "}
-            <strong className="text-success">
-              {curSymbol}
-              {singleTarget.toFixed(2)}
-            </strong>{" "}
-            · Stop Loss{" "}
-            <strong className="text-destructive">
-              {curSymbol}
-              {singleStopLoss.toFixed(2)}
-            </strong>
+            O: <strong className="text-foreground">{ohlc.o}</strong>
           </span>
+          <span>
+            H: <strong className="text-foreground">{ohlc.h}</strong>
+          </span>
+          <span>
+            L: <strong className="text-foreground">{ohlc.l}</strong>
+          </span>
+          <span>
+            C: <strong className="text-foreground">{ohlc.c}</strong>
+          </span>
+          <span>
+            Vol: <strong className="text-foreground">{ohlc.vol}</strong>
+          </span>
+        </div>
+      </div>
+
+      {/* TradingView Live Embed (Global US) OR Upstox / Lightweight Charts (India NSE) */}
+      <div className="relative mt-2 h-[480px] w-full overflow-hidden rounded-xl border border-border bg-[#0B1015] shadow-inner">
+        {cfg.isGlobal ? (
+          <TVWidget
+            key={`global-tv-chart-${tvSymbol}-${tf}`}
+            script="embed-widget-advanced-chart.js"
+            height={480}
+            className="border-0 rounded-none"
+            config={{
+              autosize: true,
+              symbol: tvSymbol,
+              interval: TV_INTERVAL_MAP[tf],
+              timezone: "America/New_York",
+              theme: "dark",
+              style: chartType === "LINE" ? "2" : "1",
+              locale: "en",
+              allow_symbol_change: false,
+              hide_side_toolbar: false,
+              withdateranges: true,
+              support_host: "https://www.tradingview.com",
+            }}
+          />
         ) : (
-          <span>
-            Verdict is <strong className="text-amber-300">NO TRADE</strong> — price action chart is
-            displayed for research only.
-          </span>
+          <>
+            {barsLoading && !bars.length && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center text-xs font-mono text-muted-foreground">
+                Loading {tf} candles…
+              </div>
+            )}
+            {!barsLoading && !bars.length && (
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 px-6 text-center text-xs font-mono text-muted-foreground">
+                <span>{barsError ?? "No chart data available."}</span>
+              </div>
+            )}
+            <WorkstationTradingChart
+              bars={bars}
+              toggles={toggles}
+              chartType={chartType}
+              entry={data.spotEntry}
+              tp1={data.tp1}
+              tp2={data.tp2}
+              stopLoss={data.stopLoss}
+              setupActive={setupActive}
+            />
+          </>
         )}
-        <span>X-Axis: IST · Y-Axis: Index / Option Price ({curSymbol})</span>
+
+        {/* Interactive Setup Overlay (Requirements 15, 16, 26) */}
+        <div className="pointer-events-none absolute top-3 right-3 z-10 rounded-xl border border-border bg-background/90 p-3 text-[11px] font-mono shadow-elegant backdrop-blur">
+          <div className="flex items-center justify-between gap-4 border-b border-border pb-1.5">
+            <div className="flex items-center gap-1.5 text-primary font-bold">
+              <span className="h-2 w-2 rounded-full bg-primary" />
+              {data.direction.includes("CALL") ? "LONG SETUP" : "SHORT SETUP"} (1:1.50 R:R)
+            </div>
+            <div className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
+              ACTIVE · TP1: {curSymbol}
+              {data.tp1.toFixed(2)}
+            </div>
+          </div>
+
+          <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-muted-foreground">
+            <div>
+              Risk (-SL):{" "}
+              <strong className="text-rose-400">
+                -{curSymbol}
+                {maxLoss.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}
+              </strong>
+            </div>
+            <div>
+              Reward (+TP2):{" "}
+              <strong className="text-emerald-400">
+                +{curSymbol}
+                {tp2Profit.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}
+              </strong>
+            </div>
+            <div>
+              Entry Spot: <strong className="text-foreground">{data.spotEntry.toFixed(2)}</strong>
+            </div>
+            <div>
+              Stop Loss:{" "}
+              <strong className="text-rose-400">
+                {curSymbol}
+                {data.stopLoss.toFixed(2)}
+              </strong>
+            </div>
+          </div>
+        </div>
       </div>
-    </section>
+    </div>
   );
 }

@@ -1,25 +1,8 @@
-import { useState } from "react";
-import { Columns, RefreshCw, Target } from "lucide-react";
+import { RefreshCw, TrendingUp, TrendingDown, Target, Award } from "lucide-react";
 import type { InstrumentConfig, WorkstationData } from "./types";
-import { formatTimeIst, type UnifiedFnoSignalState } from "./unifiedSignal";
-import { TermTooltip } from "./TermTooltip";
 
-function fmtOi(val: number | undefined | null): string {
-  if (val == null || !Number.isFinite(val)) return "—";
-  if (val >= 1_00_00_000) return `${(val / 1_00_00_000).toFixed(2)}Cr`;
-  if (val >= 1_00_000) return `${(val / 1_00_000).toFixed(2)}L`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1)}K`;
-  return String(val);
-}
-
-/**
- * Compact, mobile-safe Option Chain view.
- * Shows PCR & Max Pain above the table, highlights ATM strike, and keeps
- * only Strike, LTP, OI, and Change in OI visible by default behind Extra Columns toggle.
- */
 export function OptionChainPanel({
   data,
-  unified,
   cfg,
   instrument,
   curSymbol,
@@ -29,7 +12,6 @@ export function OptionChainPanel({
   onSelectExpiry,
 }: {
   data: WorkstationData;
-  unified?: UnifiedFnoSignalState | null;
   cfg: InstrumentConfig;
   instrument: string;
   curSymbol: string;
@@ -38,46 +20,29 @@ export function OptionChainPanel({
   onSelectStrike: (strike: number, type: "CE" | "PE", ltp: number) => void;
   onSelectExpiry?: (exp: string) => void;
 }) {
-  const [showExtraCols, setShowExtraCols] = useState(false);
-
-  const spot = unified?.spotPrice ?? data.spotPrice ?? 0;
-  const rows = data.strikes ?? [];
-
-  // Identify exact ATM strike closest to spot price.
-  const atmStrike = rows.length
-    ? (rows.find((r) => r.isAtm)?.strike ??
-      rows.reduce(
-        (best, r) => (Math.abs(r.strike - spot) < Math.abs(best.strike - spot) ? r : best),
-        rows[0],
-      ).strike)
-    : null;
-
-  const updatedIst = unified?.lastUpdatedIst ?? formatTimeIst(data.timestampIst);
-
   return (
-    <section
-      aria-label="Option Chain"
-      className="nb-card rounded-xl border-2 border-border bg-card p-4 sm:p-5 space-y-4"
-    >
-      {/* Header & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-border pb-3">
-        <div>
-          <h2 className="font-display text-base font-extrabold text-foreground">
-            Option Chain ({instrument})
-          </h2>
-          <p className="text-[13px] font-mono text-muted-foreground">
-            Updated {updatedIst} · Step: {cfg.step} pts · Lot Size: {cfg.lotSize} Qty
-          </p>
+    <section className="rounded-2xl border border-border bg-surface/60 p-4 shadow-lg backdrop-blur">
+      {/* Option Chain Header & Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="text-sm">🔗</span>
+          <h3 className="font-mono text-sm font-bold uppercase tracking-wide text-foreground">
+            LIVE OPTION CHAIN ({instrument}) — STRIKES &amp; PREMIUMS
+          </h3>
+          <span className="rounded bg-primary/10 border border-primary/30 px-2 py-0.5 text-[10px] font-mono font-bold text-primary">
+            Source: Upstox Market Data · updated {data.timestampIst || "09:15:00 IST"}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Expiry Selector (Section 3.3) */}
           {(data.expiries ?? []).length > 0 && (
-            <label className="inline-flex items-center gap-1.5 font-mono text-[13px]">
+            <div className="flex items-center gap-1.5 font-mono text-[11px]">
               <span className="text-muted-foreground">Expiry:</span>
               <select
                 value={data.selectedExpiry}
                 onChange={(e) => onSelectExpiry?.(e.target.value)}
-                className="rounded-lg border-2 border-border bg-background px-2.5 py-1 text-[13px] font-bold text-foreground focus:border-primary focus:outline-none"
+                className="rounded-lg border border-border bg-background px-2 py-1 text-xs font-semibold text-foreground focus:border-primary focus:outline-none"
               >
                 {data.expiries.map((exp) => (
                   <option key={exp} value={exp}>
@@ -85,209 +50,232 @@ export function OptionChainPanel({
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
           )}
 
           <button
-            type="button"
-            onClick={() => setShowExtraCols((v) => !v)}
-            aria-pressed={showExtraCols}
-            className={`nb-btn inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-1 font-mono text-xs font-bold ${
-              showExtraCols
-                ? "border-primary bg-primary/15 text-primary"
-                : "border-border bg-background text-foreground hover:border-primary"
-            }`}
-          >
-            <Columns className="h-3.5 w-3.5" />
-            {showExtraCols ? "Hide Extra Columns" : "Extra Columns"}
-          </button>
-
-          <button
-            type="button"
             onClick={onRefresh}
-            disabled={isRefreshing}
-            className="nb-btn inline-flex items-center gap-1.5 rounded-lg border-2 border-border bg-background px-3 py-1 font-mono text-xs font-bold text-foreground hover:border-primary disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/60 px-2.5 py-1 text-[11px] font-mono font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition"
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-primary" : ""}`}
-            />
-            Refresh
+            <RefreshCw className={`h-3 w-3 ${isRefreshing ? "animate-spin text-primary" : ""}`} />
+            REFRESH QUOTES
           </button>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            Step: {cfg.step} pts · Lot Size: {cfg.lotSize} Qty
+          </span>
         </div>
       </div>
 
-      {/* PCR & Max Pain Directly Above Table */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 font-mono text-[13px]">
-        <div className="rounded-lg border-2 border-border bg-background/70 p-3">
-          <div className="text-xs uppercase text-muted-foreground flex items-center gap-1">
-            <TermTooltip term="PCR" label="Put-Call Ratio (PCR)" />
-          </div>
-          <div className="mt-1 flex items-center gap-2 text-base font-extrabold text-foreground">
-            <span>{data.pcr != null ? data.pcr.toFixed(2) : "—"}</span>
-            {data.pcr != null && (
-              <span
-                className={`text-xs font-bold ${
-                  data.pcr >= 1 ? "text-success" : "text-destructive"
-                }`}
-              >
-                {data.pcr >= 1.2 ? "(Put Heavy)" : data.pcr <= 0.8 ? "(Call Heavy)" : "(Balanced)"}
-              </span>
-            )}
-          </div>
+      {/* Derivative Buildup, PCR & Max Pain Summary Bar (Section 3.6) */}
+      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono text-xs">
+        <div className="rounded-xl border border-border bg-background/50 p-2.5">
+          <p className="text-[10px] uppercase text-muted-foreground">PUT-CALL RATIO (PCR):</p>
+          <p className="mt-0.5 font-bold text-foreground text-sm flex items-center gap-1">
+            {data.pcr?.toFixed(2) ?? "1.00"}
+            <span
+              className={`text-[10px] font-semibold ${
+                (data.pcr ?? 1) >= 1 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {(data.pcr ?? 1) >= 1.2
+                ? "(Bullish Buildup)"
+                : (data.pcr ?? 1) <= 0.8
+                  ? "(Bearish Buildup)"
+                  : "(Neutral)"}
+            </span>
+          </p>
         </div>
 
-        <div className="rounded-lg border-2 border-border bg-background/70 p-3">
-          <div className="text-xs uppercase text-muted-foreground">Max Pain Strike</div>
-          <div className="mt-1 flex items-center gap-1.5 text-base font-extrabold text-primary">
-            <Target className="h-4 w-4 shrink-0" />
-            <span>{data.maxPain ? `${curSymbol}${data.maxPain.toFixed(0)}` : "—"}</span>
-          </div>
+        <div className="rounded-xl border border-border bg-background/50 p-2.5">
+          <p className="text-[10px] uppercase text-muted-foreground">MAX PAIN STRIKE:</p>
+          <p className="mt-0.5 font-bold text-primary text-sm flex items-center gap-1">
+            <Target className="h-3.5 w-3.5" />
+            {data.maxPain ? data.maxPain.toFixed(0) : "—"}
+          </p>
         </div>
 
-        <div className="rounded-lg border-2 border-border bg-background/70 p-3">
-          <div className="text-xs uppercase text-muted-foreground flex items-center gap-1">
-            <TermTooltip term="ATM" label="ATM Strike" />
-          </div>
-          <div className="mt-1 text-base font-extrabold text-foreground">
-            {atmStrike ? `${curSymbol}${atmStrike}` : "—"}
-          </div>
+        <div className="rounded-xl border border-border bg-background/50 p-2.5">
+          <p className="text-[10px] uppercase text-muted-foreground">CALL WRITING / RESISTANCE:</p>
+          <p className="mt-0.5 font-bold text-rose-400 text-xs truncate">
+            {data.callBuildup ?? "Defending Upper Bound"}
+          </p>
         </div>
 
-        <div className="rounded-lg border-2 border-border bg-background/70 p-3">
-          <div className="text-xs uppercase text-muted-foreground flex items-center gap-1">
-            <TermTooltip term="OI" label="OI Summary" />
-          </div>
-          <div className="mt-1 text-xs font-bold text-foreground truncate">
-            {data.putBuildup || data.callBuildup || "Live Open Interest"}
-          </div>
+        <div className="rounded-xl border border-border bg-background/50 p-2.5">
+          <p className="text-[10px] uppercase text-muted-foreground">PUT WRITING / SUPPORT:</p>
+          <p className="mt-0.5 font-bold text-emerald-400 text-xs truncate">
+            {data.putBuildup ?? "Floor Support Holding"}
+          </p>
         </div>
       </div>
 
-      {/* Table (Internal horizontal scroll only, zero page overflow on 375px) */}
-      {rows.length === 0 ? (
-        <div className="rounded-lg border-2 border-dashed border-border bg-muted/20 p-6 text-center text-[14px] text-muted-foreground">
-          No live option chain strikes are available right now. Check the feed status or try
-          refreshing shortly.
-        </div>
-      ) : (
-        <div className="w-full overflow-x-auto rounded-lg border-2 border-border">
-          <table className="w-full min-w-[620px] border-collapse text-right font-mono text-[13px]">
-            <thead className="border-b-2 border-border bg-muted text-xs uppercase text-foreground">
+      {/* Full Option Chain Table (Section 3.1 & 3.2) */}
+      <div className="mt-3 overflow-x-auto max-h-[500px]">
+        <table className="w-full text-center font-mono text-xs">
+          <thead className="sticky top-0 z-10">
+            <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground bg-[#0B1015]">
+              <th className="py-2.5 px-2 text-left">CE OI</th>
+              <th className="py-2.5 px-2 text-left">CE CHG</th>
+              <th className="py-2.5 px-2 text-left">CE IV</th>
+              <th className="py-2.5 px-2 text-left">CALL LTP ({curSymbol})</th>
+              <th className="py-2.5 px-2">CALL TYPE</th>
+              <th className="py-2.5 px-3 font-bold text-foreground">STRIKE</th>
+              <th className="py-2.5 px-2">PUT TYPE</th>
+              <th className="py-2.5 px-2 text-right">PUT LTP ({curSymbol})</th>
+              <th className="py-2.5 px-2 text-right">PE IV</th>
+              <th className="py-2.5 px-2 text-right">PE CHG</th>
+              <th className="py-2.5 px-2 text-right">PE OI</th>
+              <th className="py-2.5 px-2 text-right">ACTION</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/60">
+            {(data.strikes ?? []).length === 0 ? (
               <tr>
-                <th className="px-3 py-2.5 text-left text-success">Call OI</th>
-                <th className="px-3 py-2.5 text-success">Call Chg OI</th>
-                {showExtraCols && (
-                  <>
-                    <th className="px-3 py-2.5 text-muted-foreground">Call IV</th>
-                    <th className="px-3 py-2.5 text-muted-foreground">Call Δ</th>
-                  </>
-                )}
-                <th className="px-3 py-2.5 text-success">Call LTP</th>
-                <th className="border-x-2 border-border bg-card px-4 py-2.5 text-center font-extrabold text-foreground">
-                  Strike
-                </th>
-                <th className="px-3 py-2.5 text-destructive">Put LTP</th>
-                {showExtraCols && (
-                  <>
-                    <th className="px-3 py-2.5 text-muted-foreground">Put Δ</th>
-                    <th className="px-3 py-2.5 text-muted-foreground">Put IV</th>
-                  </>
-                )}
-                <th className="px-3 py-2.5 text-destructive">Put Chg OI</th>
-                <th className="px-3 py-2.5 text-right text-destructive">Put OI</th>
+                <td colSpan={12} className="py-8 text-center text-xs text-muted-foreground">
+                  No live option chain strikes available — connect Upstox Market Data API in{" "}
+                  <span className="font-semibold text-foreground">Admin Panel → API Keys</span> to
+                  stream live strikes &amp; Greeks.
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-border bg-background/60">
-              {rows.map((row) => {
-                const isAtm = atmStrike === row.strike;
+            ) : (
+              (data.strikes ?? []).map((row) => {
+                const isBestStrike = data.combinedGreeksTrade?.selectedStrike === row.strike;
                 return (
-                  <tr
-                    key={row.strike}
-                    className={`transition ${
-                      isAtm ? "bg-primary/15 font-bold" : "hover:bg-muted/40"
-                    }`}
-                  >
-                    <td className="px-3 py-2 text-left text-foreground">{fmtOi(row.callOi)}</td>
-                    <td
-                      className={`px-3 py-2 ${
-                        (row.callOiChg ?? 0) >= 0 ? "text-success" : "text-destructive"
-                      }`}
-                    >
-                      {(row.callOiChg ?? 0) >= 0 ? "+" : ""}
-                      {fmtOi(row.callOiChg)}
-                    </td>
-                    {showExtraCols && (
-                      <>
-                        <td className="px-3 py-2 text-muted-foreground">
-                          {row.callIv != null ? `${row.callIv.toFixed(1)}%` : "—"}
-                        </td>
-                        <td className="px-3 py-2 text-muted-foreground">
-                          {row.callDelta != null ? row.callDelta.toFixed(2) : "—"}
-                        </td>
-                      </>
-                    )}
-                    <td className="px-3 py-2">
-                      <button
-                        type="button"
-                        onClick={() => onSelectStrike(row.strike, "CE", row.callLtp)}
-                        className="rounded border border-success/40 bg-success/10 px-2 py-0.5 font-bold text-success hover:bg-success/20"
-                        title={`Load ${row.strike} CE into Risk Calculator`}
-                      >
-                        {curSymbol}
-                        {row.callLtp.toFixed(2)}
-                      </button>
-                    </td>
-
-                    <td
-                      className={`border-x-2 border-border px-4 py-2 text-center font-extrabold ${
-                        isAtm ? "bg-primary/25 text-primary" : "bg-card/80 text-foreground"
-                      }`}
-                    >
-                      <span>{row.strike}</span>
-                      {isAtm && (
-                        <span className="ml-1.5 rounded bg-primary px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground">
-                          ATM
+                <tr
+                  key={row.strike}
+                  className={`hover:bg-accent/30 transition ${
+                    isBestStrike
+                      ? "bg-emerald-500/10 border-y border-emerald-500/40 font-bold"
+                      : row.isAtm
+                        ? "bg-primary/10 border-y border-primary/40 font-bold"
+                        : ""
+                  }`}
+                >
+                  {/* CE Data */}
+                  <td className="py-2 px-2 text-left text-muted-foreground">
+                    <div className="flex items-center gap-1">
+                      {(row.callOi ?? 0).toLocaleString("en-IN")}
+                      {row.isHighestCallOi && (
+                        <span className="rounded bg-rose-500/20 text-rose-400 border border-rose-500/40 px-1 py-0.2 text-[8px] font-bold">
+                          MAX OI
                         </span>
                       )}
-                    </td>
-
-                    <td className="px-3 py-2">
-                      <button
-                        type="button"
-                        onClick={() => onSelectStrike(row.strike, "PE", row.putLtp)}
-                        className="rounded border border-destructive/40 bg-destructive/10 px-2 py-0.5 font-bold text-destructive hover:bg-destructive/20"
-                        title={`Load ${row.strike} PE into Risk Calculator`}
-                      >
-                        {curSymbol}
-                        {row.putLtp.toFixed(2)}
-                      </button>
-                    </td>
-                    {showExtraCols && (
-                      <>
-                        <td className="px-3 py-2 text-muted-foreground">
-                          {row.putDelta != null ? row.putDelta.toFixed(2) : "—"}
-                        </td>
-                        <td className="px-3 py-2 text-muted-foreground">
-                          {row.putIv != null ? `${row.putIv.toFixed(1)}%` : "—"}
-                        </td>
-                      </>
+                    </div>
+                  </td>
+                  <td className="py-2 px-2 text-left text-[11px]">
+                    <span
+                      className={(row.callOiChg ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}
+                    >
+                      {(row.callOiChg ?? 0) >= 0 ? "+" : ""}
+                      {(row.callOiChg ?? 0).toLocaleString("en-IN")}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 text-left text-[10px] text-muted-foreground">
+                    <div>{row.callIv ? `${row.callIv.toFixed(1)}%` : "—"}</div>
+                    {typeof row.callDelta === "number" && (
+                      <div className="text-[9px] text-primary">Δ {row.callDelta.toFixed(2)}</div>
                     )}
-                    <td
-                      className={`px-3 py-2 ${
-                        (row.putOiChg ?? 0) >= 0 ? "text-success" : "text-destructive"
+                  </td>
+                  <td className="py-2 px-2 text-left font-bold text-emerald-400">
+                    {curSymbol}
+                    {row.callLtp.toFixed(2)}
+                  </td>
+                  <td className="py-2 px-2">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                        row.callType === "ITM"
+                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                          : row.callType === "ATM"
+                            ? "bg-primary text-primary-foreground shadow-glow"
+                            : "bg-surface text-muted-foreground border border-border"
                       }`}
                     >
+                      {row.callType}
+                    </span>
+                  </td>
+
+                  {/* Strike Center */}
+                  <td className="py-2 px-3 font-bold text-foreground text-sm">
+                    <div className="inline-flex items-center gap-1">
+                      <span>{row.strike}</span>
+                      {row.isAtm && <span className="text-[10px] text-primary">(ATM)</span>}
+                      {isBestStrike && (
+                        <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-1 py-0.5 text-[9px] font-bold text-emerald-300">
+                          BEST
+                        </span>
+                      )}
+                    </div>
+                  </td>
+
+                  {/* PE Data */}
+                  <td className="py-2 px-2">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                        row.putType === "ITM"
+                          ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
+                          : row.putType === "ATM"
+                            ? "bg-primary text-primary-foreground shadow-glow"
+                            : "bg-surface text-muted-foreground border border-border"
+                      }`}
+                    >
+                      {row.putType}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 text-right font-bold text-rose-400">
+                    {curSymbol}
+                    {row.putLtp.toFixed(2)}
+                  </td>
+                  <td className="py-2 px-2 text-right text-[10px] text-muted-foreground">
+                    <div>{row.putIv ? `${row.putIv.toFixed(1)}%` : "—"}</div>
+                    {typeof row.putDelta === "number" && (
+                      <div className="text-[9px] text-rose-300">Δ {row.putDelta.toFixed(2)}</div>
+                    )}
+                  </td>
+                  <td className="py-2 px-2 text-right text-[11px]">
+                    <span
+                      className={(row.putOiChg ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}
+                    >
                       {(row.putOiChg ?? 0) >= 0 ? "+" : ""}
-                      {fmtOi(row.putOiChg)}
-                    </td>
-                    <td className="px-3 py-2 text-right text-foreground">{fmtOi(row.putOi)}</td>
-                  </tr>
+                      {(row.putOiChg ?? 0).toLocaleString("en-IN")}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 text-right text-muted-foreground">
+                    <div className="flex items-center justify-end gap-1">
+                      {(row.putOi ?? 0).toLocaleString("en-IN")}
+                      {row.isHighestPutOi && (
+                        <span className="rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-1 py-0.2 text-[8px] font-bold">
+                          MAX OI
+                        </span>
+                      )}
+                    </div>
+                  </td>
+
+                  {/* Actions */}
+                  <td className="py-2 px-2 text-right">
+                    <div className="inline-flex gap-1">
+                      <button
+                        onClick={() => onSelectStrike(row.strike, "CE", row.callLtp)}
+                        className="rounded bg-emerald-500/10 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-400 hover:bg-emerald-500/20 transition"
+                        title="Select Call Strike"
+                      >
+                        CE
+                      </button>
+                      <button
+                        onClick={() => onSelectStrike(row.strike, "PE", row.putLtp)}
+                        className="rounded bg-rose-500/10 border border-rose-500/30 px-1.5 py-0.5 text-[10px] font-bold text-rose-400 hover:bg-rose-500/20 transition"
+                        title="Select Put Strike"
+                      >
+                        PE
+                      </button>
+                    </div>
+                  </td>
+                </tr>
                 );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

@@ -417,10 +417,7 @@ export function scoreStrikesForDirection(params: {
       ivWallScore -= 4;
     }
 
-    const total = Math.max(
-      0,
-      Math.min(100, +(deltaScore + thetaScore + liquidityScore + ivWallScore).toFixed(1)),
-    );
+    const total = Math.max(0, Math.min(100, +(deltaScore + thetaScore + liquidityScore + ivWallScore).toFixed(1)));
     const expirySuffix = expiry ? ` (${expiry})` : "";
 
     ranked.push({
@@ -490,7 +487,8 @@ export function analyzeCombinedFnoAndGreeks(input: AnalyzeCombinedInput): Combin
       ? ((input.spot - wallInfo.supportWall) / input.spot) * 100
       : 0;
 
-  const bullChartVotes = (isSupertrendUp ? 1 : 0) + (isEmaBullish ? 1 : 0) + (isAboveVwap ? 1 : 0);
+  const bullChartVotes =
+    (isSupertrendUp ? 1 : 0) + (isEmaBullish ? 1 : 0) + (isAboveVwap ? 1 : 0);
   const bearChartVotes =
     (isSupertrendDown ? 1 : 0) + (isEmaBearish ? 1 : 0) + (isBelowVwap ? 1 : 0);
 
@@ -549,33 +547,34 @@ export function analyzeCombinedFnoAndGreeks(input: AnalyzeCombinedInput): Combin
   const activeTiming = hasChain && technicalsOk && rsiOkay;
   const activeMacro = hasChain && greeksHealthy;
 
-  const vixElevated = wallInfo.atmIv > 28;
   const confluences: FusionConfluenceGates = {
     structure: bias !== "NONE" && activeStructure,
     momentum: bias !== "NONE" && activeMomentum,
     volume: hasChain && hasVolume,
     trend: bias !== "NONE" && activeTrend,
-    vix: hasChain && bias !== "NONE" && activePositioning && !vixElevated,
+    vix: hasChain && bias !== "NONE" && activePositioning,
     timing: activeTiming,
     macro: activeMacro,
     passedCount: 0,
     totalCount: 7,
   };
-  const failedGateMessages: string[] = [];
-  if (!confluences.structure) failedGateMessages.push("Structure gate failed.");
-  if (!confluences.momentum) failedGateMessages.push("Momentum gate failed.");
-  if (!confluences.volume) failedGateMessages.push("Volume gate failed.");
-  if (!confluences.trend) failedGateMessages.push("VWAP trend gate failed.");
-  if (!confluences.vix) failedGateMessages.push("VIX gate failed.");
-  if (!confluences.timing) failedGateMessages.push("Timing gate failed.");
-  if (!confluences.macro) failedGateMessages.push("Liquidity & Greeks gate failed.");
-  confluences.passedCount = 7 - failedGateMessages.length;
+  confluences.passedCount = [
+    confluences.structure,
+    confluences.momentum,
+    confluences.volume,
+    confluences.trend,
+    confluences.vix,
+    confluences.timing,
+    confluences.macro,
+  ].filter(Boolean).length;
 
   // Compute combined score (Chart 45% + Greeks 30% + OI/PCR Positioning 25%)
   const chartScore =
     bias === "NONE"
       ? 20
-      : (activeStructure ? 18 : 4) + (activeMomentum ? 15 : 3) + (activeTrend ? 12 : 4);
+      : (activeStructure ? 18 : 4) +
+        (activeMomentum ? 15 : 3) +
+        (activeTrend ? 12 : 4);
   const greekScore = bestStrike ? Math.round((bestStrike.score / 100) * 30) : 0;
   const oiScore =
     bias === "NONE"
@@ -599,9 +598,8 @@ export function analyzeCombinedFnoAndGreeks(input: AnalyzeCombinedInput): Combin
   let noTradeReason = "";
   let waitForTrigger = "";
   if (!hasChain) {
-    noTradeReason =
-      "Live market Spot & Option Chain data are required before generating any trade.";
-    waitForTrigger = "Reconnect market data feed in Settings.";
+    noTradeReason = "Live Upstox Spot & Option Chain data are required before generating any trade.";
+    waitForTrigger = "Connect Upstox Market Data API in Admin Panel -> API Keys.";
   } else if (!technicalsOk) {
     noTradeReason = "Waiting for enough live price candles to confirm EMA & Supertrend direction.";
     waitForTrigger = `Monitor ${input.symbolTag} until 5m/1m candles confirm clear trend.`;
@@ -614,18 +612,14 @@ export function analyzeCombinedFnoAndGreeks(input: AnalyzeCombinedInput): Combin
       bias === "CALL"
         ? `Buy Call only after ${input.symbolTag} closes cleanly above ${fmtStrike(wallInfo.resistanceWall)}.`
         : `Buy Put only after ${input.symbolTag} breaks cleanly below ${fmtStrike(wallInfo.supportWall)}.`;
-  } else if (failedGateMessages.length > 0 || bias === "NONE" || combinedScore < 62) {
-    noTradeReason =
-      failedGateMessages.length > 0
-        ? `${failedGateMessages.join(" ")} (Score ${combinedScore}/100, PCR ${input.pcr.toFixed(2)}).`
-        : `Market is sideways or mixed right now (Score ${combinedScore}/100, PCR ${input.pcr.toFixed(2)}). Indicators & Option Chain do not clearly agree.`;
-    waitForTrigger = `Wait for ${input.symbolTag} to clear blocked risk gates (${failedGateMessages.join(" ") || "direction confirmation"}).`;
+  } else if (bias === "NONE" || confluences.passedCount < 5 || combinedScore < 62) {
+    noTradeReason = `Market is sideways or mixed right now (Score ${combinedScore}/100, PCR ${input.pcr.toFixed(2)}). Indicators & Option Chain do not clearly agree.`;
+    waitForTrigger = `Wait for ${input.symbolTag} to break cleanly above ${fmtStrike(wallInfo.resistanceWall)} (for Call) or below ${fmtStrike(wallInfo.supportWall)} (for Put).`;
   } else if (!bestStrike || !greeksHealthy) {
     noTradeReason =
       strikeSelection.rejectedReasons[0] ||
       "Option Greeks check blocked trade: high time-decay risk or wide bid/ask spread on near strikes.";
-    waitForTrigger =
-      "Wait for tighter spreads or stronger directional momentum away from ATM theta.";
+    waitForTrigger = "Wait for tighter spreads or stronger directional momentum away from ATM theta.";
   } else if (!rsiOkay) {
     noTradeReason =
       bias === "CALL"
@@ -658,13 +652,12 @@ export function analyzeCombinedFnoAndGreeks(input: AnalyzeCombinedInput): Combin
   const profitT1PerLot = cmp > 0 ? Math.round((tp1 - cmp) * lotSize) : 0;
   const profitT2PerLot = cmp > 0 ? Math.round((tp2 - cmp) * lotSize) : 0;
 
-  // Never show A+ or any buy grade when ANY risk gate failed / NO TRADE
   const grade =
     finalDirection === "NO TRADE"
-      ? "HOLD / NO TRADE"
-      : combinedScore >= 84 && failedGateMessages.length === 0
+      ? "HOLD / WAIT"
+      : combinedScore >= 84 && confluences.passedCount >= 6
         ? "A+ HIGH CONVICTION"
-        : "VALID SETUP";
+        : "A SOLID SETUP";
 
   const chartReason =
     finalDirection === "BUY CALL"
@@ -692,7 +685,8 @@ export function analyzeCombinedFnoAndGreeks(input: AnalyzeCombinedInput): Combin
           `Exit immediately if option falls to Stop Loss (${cur}${stopLoss.toFixed(2)}) or Spot reverses across ${hasVwap ? `VWAP ${fmtStrike(input.vwap)}` : `EMA 21 ${fmtStrike(input.ema21)}`}.`,
         ];
 
-  const contractName = finalDirection !== "NO TRADE" && bestStrike ? bestStrike.contractLabel : "—";
+  const contractName =
+    finalDirection !== "NO TRADE" && bestStrike ? bestStrike.contractLabel : "—";
 
   const brief: PlainTradeBrief = {
     status: finalDirection,

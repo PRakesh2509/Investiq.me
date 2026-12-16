@@ -63,18 +63,14 @@ export default function OptionChain() {
             setTokenExpired(
               Boolean(
                 d.statusCode === "TOKEN_EXPIRED" ||
-                d.statusCode === "AUTH_REJECTED" ||
-                d.authStatus === "EXPIRED",
+                  d.statusCode === "AUTH_REJECTED" ||
+                  d.authStatus === "EXPIRED",
               ),
             );
             if (!d.configured) {
-              setUpstoxStatusMsg(
-                "Upstox Market Data API credential is not connected in Admin Panel -> API Keys.",
-              );
+              setUpstoxStatusMsg("Upstox Market Data API credential is not connected in Admin Panel -> API Keys.");
             } else if (d.statusCode === "TOKEN_EXPIRED" || d.authStatus === "EXPIRED") {
-              setUpstoxStatusMsg(
-                err || `Upstox token expired (${d.validUntil ?? "03:30 AM IST"}).`,
-              );
+              setUpstoxStatusMsg(err || `Upstox token expired (${d.validUntil ?? "03:30 AM IST"}).`);
             } else if (
               d.statusCode === "APPROVAL_REQUIRED" ||
               d.statusCode === "OAUTH_REQUIRED" ||
@@ -463,14 +459,12 @@ export default function OptionChain() {
               <PlugZap className="h-4 w-4 text-rose-400 shrink-0" />
               {upstoxStatusMsg}
             </span>
-            {isAdmin && (
-              <Link
-                to="/desktop/admin"
-                className="rounded-lg bg-rose-500 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-600"
-              >
-                Configure in Admin Panel
-              </Link>
-            )}
+            <Link
+              to="/desktop/admin"
+              className="rounded-lg bg-rose-500 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-600"
+            >
+              Configure in Admin Panel
+            </Link>
           </div>
         )}
         <LiveGeekViewPanel
@@ -615,9 +609,8 @@ export default function OptionChain() {
       )}
 
       <p className="text-[11px] text-muted-foreground">
-        Market data sourced via Upstox Market Data API v2/v3 (server-side, personal endpoints
-        excluded) or configured authorized feed. Educational research use only — not investment
-        advice.
+        Market data sourced via Upstox Market Data API v2/v3 (server-side, personal endpoints excluded)
+        or configured authorized feed. Educational research use only — not investment advice.
       </p>
     </div>
   );

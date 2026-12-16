@@ -277,12 +277,8 @@ export async function getTerminalSnapshot(
           strikes: [],
           pcr: 1.0,
           maxPain: Math.round(tvQuote.price / cfg.step) * cfg.step,
-          callBuildup: tvQuote.pivots.r1
-            ? `TV Pivot R1: $${tvQuote.pivots.r1}`
-            : "TradingView R1 pending",
-          putBuildup: tvQuote.pivots.s1
-            ? `TV Pivot S1: $${tvQuote.pivots.s1}`
-            : "TradingView S1 pending",
+          callBuildup: tvQuote.pivots.r1 ? `TV Pivot R1: $${tvQuote.pivots.r1}` : "TradingView R1 pending",
+          putBuildup: tvQuote.pivots.s1 ? `TV Pivot S1: $${tvQuote.pivots.s1}` : "TradingView S1 pending",
           recentSignals: [],
           winRatePct: null,
           winRateText: "TradingView Real-Time Analysis",
@@ -291,8 +287,7 @@ export async function getTerminalSnapshot(
           totalSignalsTracked: 0,
           isSimulated: false,
           dataSource: `TradingView · updated ${usSession.etTimeString}`,
-          freshnessStatus:
-            usSession.isRegularOpen || usSession.isPreMarket ? "LIVE" : "MARKET_CLOSED",
+          freshnessStatus: usSession.isRegularOpen || usSession.isPreMarket ? "LIVE" : "MARKET_CLOSED",
           asOf: tvQuote.fetchedAtMs,
           dataQualityNotes: [
             `Direct TradingView live scanner & widget feed (${tvQuote.tvTicker} / ${cfg.tvSymbol}).`,
@@ -327,8 +322,7 @@ export async function getTerminalSnapshot(
       actionText: "TRADINGVIEW CONNECTING",
       grade: "TV_UNAVAILABLE",
       confidenceScore: 0,
-      rationale:
-        "TradingView live scanner temporarily unreachable; interactive TradingView chart remains live below.",
+      rationale: "TradingView live scanner temporarily unreachable; interactive TradingView chart remains live below.",
       contractName: "—",
       expiryDate: "—",
       spotEntry: 0,
@@ -378,9 +372,8 @@ export async function getTerminalSnapshot(
 
   const cleanSym = cfg.tag;
   const upstoxMeta =
-    UPSTOX_UNDERLYINGS.find(
-      (u) => u.label === cleanSym || u.name.toUpperCase() === cfg.name.toUpperCase(),
-    ) ?? null;
+    UPSTOX_UNDERLYINGS.find((u) => u.label === cleanSym || u.name.toUpperCase() === cfg.name.toUpperCase()) ??
+    null;
   const lotSize = upstoxMeta?.lotSize ?? cfg.lotSize;
   const step = upstoxMeta?.step ?? cfg.step;
 
@@ -519,9 +512,7 @@ export async function getTerminalSnapshot(
         const putIv = s.pe?.iv && s.pe.iv > 0 ? s.pe.iv : 14.5;
 
         const cGreeks =
-          s.ce?.delta != null &&
-          s.ce?.theta != null &&
-          (Math.abs(s.ce.delta) > 0 || Math.abs(s.ce.theta) > 0)
+          s.ce?.delta != null && s.ce?.theta != null && (Math.abs(s.ce.delta) > 0 || Math.abs(s.ce.theta) > 0)
             ? {
                 delta: s.ce.delta,
                 gamma: s.ce.gamma ?? 0,
@@ -537,9 +528,7 @@ export async function getTerminalSnapshot(
               });
 
         const pGreeks =
-          s.pe?.delta != null &&
-          s.pe?.theta != null &&
-          (Math.abs(s.pe.delta) > 0 || Math.abs(s.pe.theta) > 0)
+          s.pe?.delta != null && s.pe?.theta != null && (Math.abs(s.pe.delta) > 0 || Math.abs(s.pe.theta) > 0)
             ? {
                 delta: s.pe.delta,
                 gamma: s.pe.gamma ?? 0,
@@ -622,12 +611,8 @@ export async function getTerminalSnapshot(
       netGexProxy = +gexAccum.toFixed(2);
       for (let i = 0; i < gexPts.length - 1; i++) {
         if (gexPts[i].net * gexPts[i + 1].net < 0) {
-          const frac =
-            Math.abs(gexPts[i].net) / (Math.abs(gexPts[i].net) + Math.abs(gexPts[i + 1].net));
-          gammaFlip = +(
-            gexPts[i].strike +
-            frac * (gexPts[i + 1].strike - gexPts[i].strike)
-          ).toFixed(2);
+          const frac = Math.abs(gexPts[i].net) / (Math.abs(gexPts[i].net) + Math.abs(gexPts[i + 1].net));
+          gammaFlip = +(gexPts[i].strike + frac * (gexPts[i + 1].strike - gexPts[i].strike)).toFixed(2);
           break;
         }
       }
@@ -746,39 +731,63 @@ export async function getTerminalSnapshot(
     rationale = `Live Upstox spot or option chain unavailable right now (Session: ${isMarketOpen ? "Open" : "Closed"}). Zero synthetic prices substituted.`;
   }
 
-  // Optimal contract only when an active validated setup is issued (never synthesize SL/TP on NO TRADE)
+  // Optimal contract selected by F&O Live + Geeks View (falls back cleanly to ATM preview only if NO TRADE has no active pick)
+  const fallbackAtmRow = hasRealMarketData
+    ? (strikes.find((s) => s.isAtm) ?? strikes[Math.floor(strikes.length / 2)])
+    : undefined;
   const contractName =
-    direction !== "NO TRADE" && fusion.contractName !== "—" ? fusion.contractName : "—";
+    direction !== "NO TRADE" && fusion.contractName !== "—"
+      ? fusion.contractName
+      : fallbackAtmRow
+        ? `${cleanSym} ${fallbackAtmRow.strike} CE${expiry ? ` (${expiry})` : ""}`
+        : "—";
 
   const recommendedPremium =
-    direction !== "NO TRADE" && fusion.recommendedPremium > 0 ? fusion.recommendedPremium : 0;
+    direction !== "NO TRADE" && fusion.recommendedPremium > 0
+      ? fusion.recommendedPremium
+      : fallbackAtmRow
+        ? +fallbackAtmRow.callLtp.toFixed(2)
+        : 0;
 
-  const stopLoss = direction !== "NO TRADE" && fusion.stopLoss > 0 ? fusion.stopLoss : 0;
-  const singleTarget = direction !== "NO TRADE" && fusion.tp1 > 0 ? fusion.tp1 : 0;
-  const tp1 = singleTarget;
-  const tp2 = singleTarget;
-  const tp3 = singleTarget;
+  const stopLoss =
+    direction !== "NO TRADE" && fusion.stopLoss > 0
+      ? fusion.stopLoss
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 0.81).toFixed(2)
+        : 0;
+  const tp1 =
+    direction !== "NO TRADE" && fusion.tp1 > 0
+      ? fusion.tp1
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 1.33).toFixed(2)
+        : 0;
+  const tp2 =
+    direction !== "NO TRADE" && fusion.tp2 > 0
+      ? fusion.tp2
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 1.48).toFixed(2)
+        : 0;
+  const tp3 =
+    direction !== "NO TRADE" && fusion.tp3 > 0
+      ? fusion.tp3
+      : recommendedPremium > 0
+        ? +(recommendedPremium * 1.67).toFixed(2)
+        : 0;
 
   const trailingSl = stopLoss;
   const peakWatermark = recommendedPremium;
   const trailingStatus =
     recommendedPremium > 0
-      ? "Research plan only (not an automated order)"
-      : "No active trade setup";
+      ? "PLAN (not a live order) · TP1 locks 50% qty & shifts SL to cost"
+      : "Waiting for live Upstox option premium feed";
 
-  // Recent signals & 30-signal minimum sample gate before reporting Win Rate / Profit Factor
-  const recentSignals = SIGNAL_HISTORY_DB[instrument] ?? [];
+  // Recent signals from database
+  const recentSignals = SIGNAL_HISTORY_DB[instrument] ?? SIGNAL_HISTORY_DB["NIFTY 50"];
   const closedSignals = recentSignals.filter((s) => s.status !== "ACTIVE");
-  const hasMinSample = closedSignals.length >= 30;
   const winCount = closedSignals.filter((s) => s.status === "TARGET HIT").length;
   const winRatePct =
-    hasMinSample && closedSignals.length > 0
-      ? +((winCount / closedSignals.length) * 100).toFixed(1)
-      : null;
-  const winRateText =
-    winRatePct !== null
-      ? `${winRatePct}% (n=${closedSignals.length})`
-      : `Hidden until 30 closed signals (n=${closedSignals.length})`;
+    closedSignals.length > 0 ? +((winCount / closedSignals.length) * 100).toFixed(1) : null;
+  const winRateText = winRatePct !== null ? `${winRatePct}%` : "No closed signals yet";
 
   const totalGains = closedSignals
     .filter((s) => s.pnlPoints > 0)
@@ -787,15 +796,8 @@ export async function getTerminalSnapshot(
     closedSignals.filter((s) => s.pnlPoints < 0).reduce((acc, s) => acc + s.pnlPoints, 0),
   );
   const profitFactor =
-    hasMinSample && totalLosses > 0
-      ? +(totalGains / totalLosses).toFixed(2)
-      : hasMinSample && totalGains > 0
-        ? 3.2
-        : null;
-  const profitFactorText =
-    profitFactor !== null
-      ? `${profitFactor} (n=${closedSignals.length})`
-      : `Hidden until 30 closed signals (n=${closedSignals.length})`;
+    totalLosses > 0 ? +(totalGains / totalLosses).toFixed(2) : totalGains > 0 ? 3.2 : null;
+  const profitFactorText = profitFactor !== null ? String(profitFactor) : "No closed signals yet";
 
   const upstoxAvailable =
     latestUpstox.connected &&
@@ -934,10 +936,11 @@ export const getTerminalBars = createServerFn({ method: "GET" })
         bars: [],
         isSimulated: false,
         dataSource: `TradingView Live Widget · ${usSession.etTimeString}`,
-        freshnessStatus:
-          usSession.isRegularOpen || usSession.isPreMarket ? "LIVE" : "MARKET_CLOSED",
+        freshnessStatus: usSession.isRegularOpen || usSession.isPreMarket ? "LIVE" : "MARKET_CLOSED",
         asOf: Date.now(),
-        dataQualityNotes: [`Direct TradingView real-time interactive chart (${cfg.tvSymbol}).`],
+        dataQualityNotes: [
+          `Direct TradingView real-time interactive chart (${cfg.tvSymbol}).`,
+        ],
       };
     }
     const cleanSym = cfg.tag;
@@ -1028,7 +1031,11 @@ export const getTerminalBars = createServerFn({ method: "GET" })
       bars: [],
       isSimulated: false,
       dataSource: `Upstox · updated ${istNow}`,
-      freshnessStatus: uSt.isExpired ? "STALE" : isIndianMarketOpenNow() ? "LIVE" : "MARKET_CLOSED",
+      freshnessStatus: uSt.isExpired
+        ? "STALE"
+        : isIndianMarketOpenNow()
+          ? "LIVE"
+          : "MARKET_CLOSED",
       asOf: Date.now(),
       dataQualityNotes: [
         uSt.isExpired

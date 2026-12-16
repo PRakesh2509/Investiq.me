@@ -1,248 +1,228 @@
 import { useState } from "react";
-import {
-  AlertCircle,
-  ArrowDown,
-  ArrowUp,
-  CheckCircle2,
-  ClipboardCheck,
-  Copy,
-  ShieldAlert,
-} from "lucide-react";
+import { Check, Copy, Eye, EyeOff, Layers, ShieldCheck } from "lucide-react";
+import { toast } from "sonner";
 import type { CombinedFnoGreekSummary } from "@/lib/fno-greeks-fusion";
-import { formatTimeIst } from "./workstation/unifiedSignal";
-import { TermTooltip } from "./workstation/TermTooltip";
 
 interface CombinedTradeBriefBoxProps {
   trade: CombinedFnoGreekSummary;
+  currency?: string;
+  compact?: boolean;
   onApplyStrike?: (strike: number, type: "CE" | "PE", ltp: number) => void;
-  timestampIst?: string | null;
 }
 
-function fmtRupee(val: number | undefined | null): string {
-  if (val == null || !Number.isFinite(val) || val <= 0) return "—";
-  return `₹${val.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function fmtInr(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return "—";
+  return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function CombinedTradeBriefBox({
   trade,
+  currency = "₹",
+  compact = false,
   onApplyStrike,
-  timestampIst,
 }: CombinedTradeBriefBoxProps) {
   const [copied, setCopied] = useState(false);
+  const [showMessagePreview, setShowMessagePreview] = useState(false);
 
-  const isCall = trade.status === "BUY CALL";
   const isNoTrade = trade.status === "NO TRADE";
+  const isCall = trade.status === "BUY CALL";
 
-  const copyMessage = () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard) return;
-    navigator.clipboard
-      .writeText(trade.plainTextMessage || `${trade.status} ${trade.contract}`)
-      .then(() => {
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 2000);
-      })
-      .catch(() => {});
+  const copyPlainMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(trade.plainTextMessage);
+      setCopied(true);
+      toast.success("Easy-to-read trade message copied!");
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error("Could not copy automatically — open preview to copy.");
+      setShowMessagePreview(true);
+    }
   };
 
-  const borderTone = isNoTrade
-    ? "border-amber-500/60"
-    : isCall
-      ? "border-success/60"
-      : "border-destructive/60";
-
-  const badgeTone = isNoTrade
-    ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-    : isCall
-      ? "border-success/60 bg-success/15 text-success"
-      : "border-destructive/60 bg-destructive/15 text-destructive";
-
-  const displayGrade = isNoTrade ? "WAIT / NO TRADE" : trade.grade;
-
   return (
-    <div className={`nb-card rounded-xl border-2 bg-card p-4 space-y-4 text-[13px] ${borderTone}`}>
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-border pb-3">
-        <div className="flex items-start gap-3">
-          <div
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-2 ${badgeTone}`}
+    <div
+      className={`rounded-xl border p-3.5 space-y-3 ${
+        isNoTrade
+          ? "border-amber-500/35 bg-amber-950/15"
+          : isCall
+            ? "border-emerald-500/35 bg-emerald-950/15"
+            : "border-rose-500/35 bg-rose-950/15"
+      }`}
+    >
+      {/* Top Action Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold ${
+              isNoTrade
+                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                : isCall
+                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                  : "border-rose-500/40 bg-rose-500/15 text-rose-300"
+            }`}
           >
-            {isNoTrade ? (
-              <AlertCircle className="h-5 w-5" />
-            ) : isCall ? (
-              <ArrowUp className="h-5 w-5" />
-            ) : (
-              <ArrowDown className="h-5 w-5" />
-            )}
-          </div>
-
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`font-mono text-base font-extrabold uppercase ${isNoTrade ? "text-amber-300" : isCall ? "text-success" : "text-destructive"}`}
-              >
-                {trade.status}
-              </span>
-              <span
-                className={`rounded border-2 px-2 py-0.5 font-mono text-xs font-bold ${badgeTone}`}
-              >
-                {displayGrade} · Score {Math.round(trade.combinedScore)}/100
-              </span>
-              {timestampIst && (
-                <span className="font-mono text-xs text-muted-foreground">
-                  {formatTimeIst(timestampIst)}
-                </span>
-              )}
-            </div>
-            <p className="text-[13px] font-semibold text-foreground">
-              Research only. Not a recommendation to trade.
-            </p>
-          </div>
+            {isNoTrade ? "⏸️ NO TRADE · STAY SAFE" : isCall ? "🟢 BUY CALL" : "🔴 BUY PUT"}
+          </span>
+          {!isNoTrade && (
+            <span className="font-mono text-sm font-bold text-foreground">{trade.contract}</span>
+          )}
+          <span className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] font-mono font-semibold text-primary">
+            F&amp;O + Geeks Score: {Math.round(trade.combinedScore)}/100
+          </span>
+          <span className="rounded-md border border-border bg-background/60 px-2 py-0.5 text-[10px] font-mono text-muted-foreground">
+            {trade.grade}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!isNoTrade && onApplyStrike && trade.selectedStrike && trade.optionType && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!isNoTrade && onApplyStrike && trade.selectedStrike && trade.optionType && trade.cmp > 0 && (
             <button
               type="button"
-              onClick={() =>
-                onApplyStrike(
-                  trade.selectedStrike as number,
-                  trade.optionType as "CE" | "PE",
-                  trade.cmp,
-                )
-              }
-              className="nb-btn rounded-lg border-2 border-primary bg-primary px-3 py-1 font-mono text-xs font-bold text-primary-foreground"
+              onClick={() => onApplyStrike(trade.selectedStrike!, trade.optionType!, trade.cmp)}
+              className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary/20 transition"
             >
-              Load {trade.selectedStrike} {trade.optionType}
+              <Layers className="h-3 w-3" /> Use in Calculator
             </button>
           )}
           <button
             type="button"
-            onClick={copyMessage}
-            className="nb-btn inline-flex items-center gap-1 rounded-lg border-2 border-border bg-background px-2.5 py-1 font-mono text-xs font-semibold text-foreground"
+            onClick={() => void copyPlainMessage()}
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-background/70 px-2.5 py-1 text-[11px] font-medium hover:bg-accent transition"
           >
-            {copied ? (
-              <ClipboardCheck className="h-3.5 w-3.5 text-success" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" />
-            )}
-            {copied ? "Copied" : "Copy Brief"}
+            {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            {copied ? "Copied" : "Copy Trade Message"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowMessagePreview((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-background/70 px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground transition"
+          >
+            {showMessagePreview ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+            {showMessagePreview ? "Hide Text" : "Readable Msg"}
           </button>
         </div>
       </div>
 
-      {isNoTrade ? (
-        <div className="rounded-lg border-2 border-amber-500/50 bg-amber-500/10 p-3 space-y-1.5">
-          <div className="font-mono text-xs font-bold uppercase text-amber-300 flex items-center gap-1.5">
-            <ShieldAlert className="h-4 w-4" />
-            Why No Trade Right Now
+      {/* Levels Grid (for active trade) */}
+      {!isNoTrade ? (
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+          <div className="rounded-lg border border-border/70 bg-background/60 p-2">
+            <div className="text-[10px] uppercase text-muted-foreground">Buy Zone (Option)</div>
+            <div className="mt-0.5 font-mono font-bold text-foreground">
+              {currency}
+              {fmtInr(trade.buyZone.min)} – {currency}
+              {fmtInr(trade.buyZone.max)}
+            </div>
+            <div className="text-[10px] text-muted-foreground">CMP {currency}{fmtInr(trade.cmp)}</div>
           </div>
-          <p className="text-[13px] text-foreground">{trade.noTradeReason || trade.chartReason}</p>
-          {trade.waitForTrigger && (
-            <p className="text-[13px] text-muted-foreground">
-              <strong className="text-foreground">What to wait for:</strong> {trade.waitForTrigger}
-            </p>
-          )}
+          <div className="rounded-lg border border-rose-500/30 bg-background/60 p-2">
+            <div className="text-[10px] uppercase text-muted-foreground">Stop Loss</div>
+            <div className="mt-0.5 font-mono font-bold text-rose-400">
+              {currency}
+              {fmtInr(trade.stopLoss)}
+            </div>
+            <div className="text-[10px] text-rose-300/80">
+              Risk {currency}
+              {trade.riskPerLot.toLocaleString("en-IN")} / lot
+            </div>
+          </div>
+          <div className="rounded-lg border border-emerald-500/30 bg-background/60 p-2">
+            <div className="text-[10px] uppercase text-muted-foreground">Target 1 (Book 50%)</div>
+            <div className="mt-0.5 font-mono font-bold text-emerald-400">
+              {currency}
+              {fmtInr(trade.target1)}
+            </div>
+            <div className="text-[10px] text-emerald-300/80">
+              +{currency}
+              {trade.profitT1PerLot.toLocaleString("en-IN")}/lot · Move SL to cost
+            </div>
+          </div>
+          <div className="rounded-lg border border-emerald-500/30 bg-background/60 p-2">
+            <div className="text-[10px] uppercase text-muted-foreground">Target 2 ({trade.riskReward})</div>
+            <div className="mt-0.5 font-mono font-bold text-emerald-400">
+              {currency}
+              {fmtInr(trade.target2)}
+            </div>
+            <div className="text-[10px] text-emerald-300/80">
+              +{currency}
+              {trade.profitT2PerLot.toLocaleString("en-IN")}/lot
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/70 bg-background/60 p-2">
+            <div className="text-[10px] uppercase text-muted-foreground">1 Lot Capital &amp; Greeks</div>
+            <div className="mt-0.5 font-mono font-bold text-foreground">
+              {currency}
+              {trade.lotCost.toLocaleString("en-IN")} ({trade.lotSize} qty)
+            </div>
+            <div className="text-[10px] text-primary">
+              {trade.delta !== null ? `Δ ${Math.abs(trade.delta).toFixed(2)}` : ""}{" "}
+              {trade.thetaPerDay !== null ? `· Θ -₹${Math.abs(trade.thetaPerDay).toFixed(1)}/d` : ""}{" "}
+              {trade.ivPct !== null ? `· IV ${trade.ivPct.toFixed(1)}%` : ""}
+            </div>
+          </div>
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 font-mono">
-          <div className="rounded-lg border-2 border-border bg-background/70 p-3">
-            <div className="text-xs text-muted-foreground">Contract</div>
-            <div className="mt-0.5 text-sm font-extrabold text-foreground">{trade.contract}</div>
-            <div className="text-xs text-muted-foreground">
-              Expiry {trade.expiry} · 1 Lot = {trade.lotSize}
-            </div>
+        <div className="rounded-lg border border-amber-500/30 bg-background/50 p-2.5 text-xs space-y-1">
+          <div className="font-semibold text-amber-200">
+            Why Stay Safe in Cash: {trade.noTradeReason}
           </div>
-          <div className="rounded-lg border-2 border-border bg-background/70 p-3">
-            <div className="text-xs text-muted-foreground">Buy Zone (Option)</div>
-            <div className="mt-0.5 text-sm font-extrabold text-foreground">
-              {fmtRupee(trade.buyZone.min)} – {fmtRupee(trade.buyZone.max)}
+          {trade.waitForTrigger && (
+            <div className="text-muted-foreground">
+              <strong>What to wait for:</strong> {trade.waitForTrigger}
             </div>
-            <div className="text-xs text-muted-foreground">Current: {fmtRupee(trade.cmp)}</div>
+          )}
+        </div>
+      )}
+
+      {/* Plain English 3-Part Explanation + Action Rules */}
+      {!compact && (
+        <div className="grid gap-3 md:grid-cols-2 text-xs">
+          <div className="rounded-lg border border-border/60 bg-background/50 p-2.5 space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-foreground text-[11px] uppercase tracking-wide">
+              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+              Why This Trade (Plain English)
+            </div>
+            <p className="text-muted-foreground">
+              <strong className="text-foreground">1. Chart (F&amp;O Live):</strong> {trade.chartReason}
+            </p>
+            <p className="text-muted-foreground">
+              <strong className="text-foreground">2. Greeks (Geeks View):</strong> {trade.greeksReason}
+            </p>
+            <p className="text-muted-foreground">
+              <strong className="text-foreground">3. Option Chain:</strong> {trade.oiReason}
+            </p>
           </div>
-          <div className="rounded-lg border-2 border-destructive/50 bg-destructive/10 p-3">
-            <div className="text-xs font-bold text-destructive">Single Stop Loss</div>
-            <div className="mt-0.5 text-sm font-extrabold text-destructive">
-              {fmtRupee(trade.stopLoss)}
+
+          <div className="rounded-lg border border-border/60 bg-background/50 p-2.5 space-y-1">
+            <div className="font-semibold text-foreground text-[11px] uppercase tracking-wide">
+              Simple Step-by-Step Rules
             </div>
-            <div className="text-xs text-muted-foreground">
-              Risk: ₹{Math.round(trade.riskPerLot).toLocaleString("en-IN")} / lot
-            </div>
-          </div>
-          <div className="rounded-lg border-2 border-success/50 bg-success/10 p-3">
-            <div className="text-xs font-bold text-success">Single Target</div>
-            <div className="mt-0.5 text-sm font-extrabold text-success">
-              {fmtRupee(trade.target1)}
-            </div>
-            <div className="text-xs text-muted-foreground">
-              R:R {trade.riskReward} · +₹{Math.round(trade.profitT1PerLot).toLocaleString("en-IN")}{" "}
-              / lot
-            </div>
+            <ul className="space-y-1 text-muted-foreground">
+              {trade.actionRules.map((rule, idx) => (
+                <li key={idx}>• {rule}</li>
+              ))}
+            </ul>
+            {trade.runnerUpStrikes.length > 1 && !isNoTrade && (
+              <div className="pt-1 text-[10px] font-mono text-muted-foreground border-t border-border/40">
+                Alternate Greek-checked strikes:{" "}
+                {trade.runnerUpStrikes
+                  .slice(1, 3)
+                  .map(
+                    (s) =>
+                      `${s.strike} ${s.optionType} (${currency}${s.ltp.toFixed(1)}, Δ${Math.abs(s.delta).toFixed(2)})`,
+                  )
+                  .join(" · ")}
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Quick Greeks & OI Context with Plain-Language Tooltips */}
-      <div className="flex flex-wrap items-center gap-4 rounded-lg border border-border bg-muted/30 px-3 py-2 font-mono text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
-          <TermTooltip term="DELTA" label="Delta:" />
-          <strong className="text-foreground">
-            {trade.delta != null ? trade.delta.toFixed(2) : "—"}
-          </strong>
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <TermTooltip term="THETA" label="Daily Decay:" />
-          <strong className="text-amber-300">
-            {trade.thetaPerDay != null ? `-₹${Math.abs(trade.thetaPerDay).toFixed(1)}/day` : "—"}
-          </strong>
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <TermTooltip term="IV" label="IV:" />
-          <strong className="text-foreground">
-            {trade.ivPct != null ? `${trade.ivPct.toFixed(1)}%` : "—"}
-          </strong>
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <TermTooltip term="PCR" label="PCR:" />
-          <strong className="text-foreground">{trade.pcr.toFixed(2)}</strong>
-        </span>
-        <span>
-          Max Pain:{" "}
-          <strong className="text-primary">
-            {trade.maxPain > 0 ? trade.maxPain.toFixed(0) : "—"}
-          </strong>
-        </span>
-      </div>
-
-      {/* Why This Trade & Simple Step-by-Step Rules — Visible by Default */}
-      <div className="grid gap-3 md:grid-cols-2">
-        <div className="rounded-lg border-2 border-border bg-background/70 p-3.5 space-y-2">
-          <h4 className="font-mono text-xs font-bold uppercase text-foreground">Why This Trade</h4>
-          <ul className="space-y-1.5 text-[13px] text-foreground/95">
-            <li>
-              <strong className="text-primary">Chart:</strong> {trade.chartReason}
-            </li>
-            <li>
-              <strong className="text-primary">Greeks View:</strong> {trade.greeksReason}
-            </li>
-            <li>
-              <strong className="text-primary">Option Chain OI:</strong> {trade.oiReason}
-            </li>
-          </ul>
-        </div>
-
-        <div className="rounded-lg border-2 border-border bg-background/70 p-3.5 space-y-2">
-          <h4 className="font-mono text-xs font-bold uppercase text-foreground flex items-center gap-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-            Step-by-Step Rules
-          </h4>
-          <ul className="space-y-1 text-[13px] text-foreground/95">
-            {trade.actionRules.map((rule, i) => (
-              <li key={i}>
-                {i + 1}. {rule}
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
+      {showMessagePreview && (
+        <pre className="rounded-lg border border-border bg-background/90 p-3 text-[11px] font-mono text-foreground whitespace-pre-wrap overflow-x-auto">
+          {trade.plainTextMessage}
+        </pre>
+      )}
     </div>
   );
 }

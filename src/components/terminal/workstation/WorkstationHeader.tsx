@@ -1,7 +1,7 @@
-import { Activity, BookOpen, Clock, Maximize2, Minimize2, PlugZap, Send } from "lucide-react";
+import { Activity, Maximize2, Minimize2, Send, PlugZap } from "lucide-react";
+import { DataQualityBadges } from "@/components/DataQualityBadges";
 import { useSecondsSince } from "./hooks";
 import type { WorkstationData } from "./types";
-import { formatTimeIst, type UnifiedFnoSignalState } from "./unifiedSignal";
 
 export interface WorkstationBrokerStatus {
   connected: boolean;
@@ -35,7 +35,6 @@ function DataAge({ updatedAt }: { updatedAt: number | null }) {
 
 export function WorkstationHeader({
   data,
-  unified,
   stale,
   updatedAt,
   sendingAlert,
@@ -45,11 +44,8 @@ export function WorkstationHeader({
   onToggleFullscreen,
   brokerStatus,
   onOpenConnectModal,
-  isAdmin = false,
-  onOpenGlossary,
 }: {
   data: WorkstationData | null;
-  unified?: UnifiedFnoSignalState | null;
   stale: boolean;
   updatedAt: number | null;
   sendingAlert: boolean;
@@ -59,8 +55,6 @@ export function WorkstationHeader({
   onToggleFullscreen: () => void;
   brokerStatus?: WorkstationBrokerStatus | null;
   onOpenConnectModal?: () => void;
-  isAdmin?: boolean;
-  onOpenGlossary?: () => void;
 }) {
   const tokenH =
     brokerStatus ??
@@ -78,117 +72,113 @@ export function WorkstationHeader({
           authError: data.tokenStatus.authError,
         }
       : null);
-
-  const feedOk = unified ? unified.feedAvailable : Boolean(tokenH?.connected);
-  const marketOpen = unified?.isMarketOpen ?? false;
-  const lastUpdatedIst =
-    unified?.lastUpdatedIst ?? (updatedAt ? formatTimeIst(updatedAt) : "Waiting…");
-
-  const statusPillClass = !feedOk
-    ? "border-destructive/60 bg-destructive/15 text-destructive"
-    : stale
-      ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-      : "border-success/60 bg-success/15 text-success";
-
   return (
-    <header className="nb-card rounded-xl border-2 border-border bg-card p-4 space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border-2 border-primary/50 bg-primary/15 text-primary shadow-[2px_2px_0px_0px_var(--nb-shadow)]">
-            <Activity className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-foreground">
-                F&amp;O LIVE
-              </h1>
-              <span
-                className={`rounded border-2 px-2 py-0.5 font-mono text-xs font-bold uppercase ${
-                  marketOpen
-                    ? "border-success/60 bg-success/15 text-success"
-                    : "border-amber-500/60 bg-amber-500/15 text-amber-300"
-                }`}
-              >
-                Market {unified?.marketStatusLabel ?? "Closed"} · Ends 3:30 PM IST
-              </span>
-            </div>
-            <p className="mt-1 text-[13px] text-muted-foreground">
-              {unified?.liveAlertsWindowLabel ?? "Live alerts run 9:15 AM – 3:30 PM IST"} · Research
-              only. Not a recommendation to trade.
-            </p>
-          </div>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface/60 p-4 shadow-sm backdrop-blur">
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-primary text-primary-foreground font-bold shadow-glow">
+          <Activity className="h-5 w-5" />
         </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="font-display text-xl font-bold tracking-tight">F&amp;O LIVE</h1>
+            <span className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+              Institutional Workstation
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Multi-pivot confluence, live TradingView charts, option calculator &amp; execution risk
+            management.
+          </p>
+        </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
-          {onOpenGlossary && (
-            <button
-              type="button"
-              onClick={onOpenGlossary}
-              className="nb-btn inline-flex items-center gap-1.5 rounded-lg border-2 border-border bg-background/80 px-3 py-1.5 font-mono text-[13px] font-semibold text-foreground hover:border-primary"
-            >
-              <BookOpen className="h-3.5 w-3.5 text-primary" />
-              Glossary
-            </button>
-          )}
-
-          {tokenH &&
-            (isAdmin && onOpenConnectModal ? (
-              <button
-                type="button"
-                onClick={onOpenConnectModal}
-                className={`nb-btn inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-1.5 font-mono text-xs font-bold ${statusPillClass}`}
-              >
-                <PlugZap className="h-3.5 w-3.5" />
-                {feedOk ? "Feed Active (Admin)" : "Feed Issue · Configure"}
-              </button>
-            ) : (
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-1.5 font-mono text-xs font-bold ${statusPillClass}`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    feedOk ? (stale ? "bg-amber-400" : "bg-success") : "bg-destructive"
-                  }`}
-                />
-                {feedOk ? (stale ? "Feed Delayed" : "Feed Live") : "Feed Unavailable"}
-              </span>
-            ))}
-
-          {isAdmin && canSendAlert && (
-            <button
-              type="button"
-              onClick={onSendAlert}
-              disabled={sendingAlert}
-              className="nb-btn inline-flex items-center gap-1.5 rounded-lg border-2 border-primary bg-primary px-3 py-1.5 font-mono text-xs font-bold text-primary-foreground disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {sendingAlert ? "Sending…" : "Send Alert"}
-            </button>
-          )}
-
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        {tokenH && (
           <button
             type="button"
-            onClick={onToggleFullscreen}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            className="nb-btn inline-flex items-center justify-center rounded-lg border-2 border-border bg-background/80 p-1.5 text-foreground hover:border-primary"
+            onClick={onOpenConnectModal}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-mono text-[11px] font-semibold transition ${
+              tokenH.connected && !tokenH.expiringSoon
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
+                : tokenH.expiringSoon
+                  ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                  : !tokenH.configured
+                    ? "border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+                    : "border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+            }`}
+            title={
+              tokenH.lastError ??
+              tokenH.authError ??
+              (tokenH.lastTickAt
+                ? `Last live tick: ${new Date(tokenH.lastTickAt).toLocaleTimeString()}`
+                : "Click to configure or renew Upstox Market Data API credentials in Admin Panel")
+            }
           >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            <PlugZap className="h-3.5 w-3.5" />
+            {tokenH.connected
+              ? tokenH.expiringSoon
+                ? `UPSTOX EXPIRING (${tokenH.minutesRemaining ?? 0}m left)`
+                : `UPSTOX API CONNECTED${tokenH.hoursRemaining ? ` (${tokenH.hoursRemaining}h)` : ""}`
+              : !tokenH.configured
+                ? "UPSTOX API: NOT CONNECTED"
+                : tokenH.statusCode === "APPROVAL_REQUIRED"
+                  ? "UPSTOX: OAUTH APPROVAL REQUIRED"
+                  : tokenH.statusCode === "SUBSCRIPTION_INACTIVE"
+                    ? "UPSTOX: PERMISSION REQUIRED"
+                    : tokenH.statusCode === "AUTH_REJECTED"
+                      ? "UPSTOX AUTH REJECTED"
+                      : "UPSTOX TOKEN EXPIRED"}
           </button>
-        </div>
-      </div>
+        )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 font-mono text-[13px] text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-foreground">
-            <Clock className="h-3.5 w-3.5 text-primary" />
-            Updated: <strong>{lastUpdatedIst}</strong>
-          </span>
-          <span>
-            Age: <DataAge updatedAt={updatedAt} />
-          </span>
-        </div>
-        <span>All timestamps shown in IST (Asia/Kolkata)</span>
+        {/* Market Session Status (Requirement 2) */}
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-mono text-[11px] font-semibold ${
+            data?.isMarketOpen
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+              : "border-amber-500/40 bg-amber-500/10 text-amber-400"
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              data?.isMarketOpen ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+            }`}
+          />
+          {data?.marketSessionText ?? "CONNECTING…"}
+          <DataQualityBadges flags={stale ? { ...data, freshnessStatus: "stale" } : data} />
+        </span>
+
+        {/* Live Tick Updates (Requirement 3) */}
+        <span className="inline-flex items-center gap-1 rounded-lg border border-border bg-background/50 px-3 py-1 font-mono text-[11px] text-muted-foreground">
+          DATA AGE: <DataAge updatedAt={updatedAt} />
+        </span>
+
+        {/* Telegram Alert Button (Requirement 52) */}
+        <button
+          onClick={onSendAlert}
+          disabled={sendingAlert || !canSendAlert}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1 font-medium text-primary hover:bg-primary/20 transition disabled:opacity-50"
+          title={canSendAlert ? "Send trade alert to Telegram" : "Admin login required"}
+        >
+          <Send className={`h-3.5 w-3.5 ${sendingAlert ? "animate-spin" : ""}`} />
+          <span>Telegram Alert</span>
+        </button>
+
+        {/* Fullscreen Expand (Requirement 17) */}
+        <button
+          onClick={onToggleFullscreen}
+          aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+          aria-pressed={isFullscreen}
+          className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface/60 px-2.5 py-1 text-muted-foreground hover:bg-accent hover:text-foreground transition"
+          title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+        >
+          {isFullscreen ? (
+            <Minimize2 className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" />
+          )}
+        </button>
       </div>
-    </header>
+    </div>
   );
 }

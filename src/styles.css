@@ -5,8 +5,8 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * InvestIQ design system v1
- * Direction: deep ink-blue surfaces, hairline structure, one champagne accent.
+ * InvestIQ — Classic Dark Obsidian + Warm Amber-Gold design system.
+ * Palette: #0B1015 bg, #0A0F14 sidebar, #11171D surface, #202830 border, #E7A92A gold.
  * Gains/losses carry a shape cue as well as a colour (never colour alone).
  *
  * Two surfaces share these tokens:
@@ -18,34 +18,31 @@
 :root {
   color-scheme: dark;
 
-  /* Titanium palette */
-  --iq-page: #070b12;
-  --iq-surface: #0d131d;
-  --iq-raised: #141d2b;
-  --iq-inset: #192434;
-  --iq-line: rgba(203, 213, 225, 0.24);
-  --iq-line-strong: rgba(226, 232, 240, 0.45);
-  --nb-border: rgba(203, 213, 225, 0.36);
-  --nb-shadow: #010306;
-  --nb-grid: rgba(203, 213, 225, 0.055);
+  /* surfaces — classic obsidian charcoal */
+  --iq-page: #0b1015;
+  --iq-surface: #11171d;
+  --iq-raised: #161d25;
+  --iq-inset: #1d252e;
+  --iq-line: #202830;
+  --iq-line-strong: rgba(231, 169, 42, 0.35);
 
-  /* text (WCAG AA compliant) */
-  --iq-text: #f1f5f9;
-  --iq-text-2: #b6c2d4;
-  --iq-text-3: #94a3b8;
+  /* text */
+  --iq-text: #f3f6fa;
+  --iq-text-2: #a8b3c2;
+  --iq-text-3: #7d8999;
 
-  /* Platinum accent */
-  --iq-gold: #e2e8f0;
-  --iq-gold-hi: #f8fafc;
-  --iq-gold-ink: #070b12;
-  --iq-gold-wash: rgba(226, 232, 240, 0.16);
+  /* warm amber-gold primary accent (#E7A92A) */
+  --iq-gold: #e7a92a;
+  --iq-gold-hi: #f4c44e;
+  --iq-gold-ink: #0b1015;
+  --iq-gold-wash: rgba(231, 169, 42, 0.16);
 
-  /* Semantic-only market colors */
-  --iq-up: #22c55e;
-  --iq-up-wash: rgba(34, 197, 94, 0.14);
-  --iq-down: #f87171;
-  --iq-down-wash: rgba(248, 113, 113, 0.14);
-  --iq-warn: #f59e0b;
+  /* market semantics */
+  --iq-up: #2dd49e;
+  --iq-up-wash: rgba(45, 212, 158, 0.13);
+  --iq-down: #ff6b6b;
+  --iq-down-wash: rgba(255, 107, 107, 0.13);
+  --iq-warn: #e7a92a;
 
   /* type */
   --iq-font-ui: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -114,16 +111,16 @@
 
   /* gradients & shadows */
   --gradient-hero:
-    radial-gradient(1200px 600px at 15% -10%, rgba(216, 179, 106, 0.16), transparent 62%),
-    radial-gradient(900px 500px at 100% 15%, rgba(58, 86, 132, 0.28), transparent 58%),
-    linear-gradient(180deg, #0a101a, var(--iq-page));
+    radial-gradient(1200px 600px at 15% -10%, rgba(231, 169, 42, 0.14), transparent 60%),
+    radial-gradient(900px 500px at 100% 20%, rgba(30, 46, 68, 0.35), transparent 55%),
+    linear-gradient(180deg, #0c1218, var(--iq-page));
   --gradient-primary: linear-gradient(135deg, var(--iq-gold-hi), var(--iq-gold));
   --gradient-card: linear-gradient(180deg, var(--iq-raised), var(--iq-surface) 70%);
-  --shadow-elegant: 0 18px 40px -22px rgba(0, 0, 0, 0.75);
-  --shadow-glow: 0 10px 28px -14px rgba(216, 179, 106, 0.55);
+  --shadow-elegant: 0 18px 40px -22px rgba(0, 0, 0, 0.78);
+  --shadow-glow: 0 0 22px rgba(231, 169, 42, 0.38);
 
-  /* sidebar */
-  --sidebar: #0a0f18;
+  /* sidebar — #0A0F14 */
+  --sidebar: #0a0f14;
   --sidebar-foreground: var(--iq-text);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
@@ -138,43 +135,39 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Titanium Light mode */
-  --iq-page: #f1f5f9;
+  --iq-page: #f5f6f8;
   --iq-surface: #ffffff;
-  --iq-raised: #f8fafc;
-  --iq-inset: #e2e8f0;
-  --iq-line: rgba(15, 23, 42, 0.22);
-  --iq-line-strong: rgba(15, 23, 42, 0.45);
-  --nb-border: #0f172a;
-  --nb-shadow: #0f172a;
-  --nb-grid: rgba(15, 23, 42, 0.05);
+  --iq-raised: #f9fafb;
+  --iq-inset: #eef0f4;
+  --iq-line: rgba(16, 24, 38, 0.1);
+  --iq-line-strong: rgba(184, 124, 16, 0.32);
 
-  --iq-text: #0f172a;
-  --iq-text-2: #334155;
-  --iq-text-3: #475569;
+  --iq-text: #101826;
+  --iq-text-2: #475468;
+  --iq-text-3: #5f6c80;
 
-  --iq-gold: #0f172a;
-  --iq-gold-hi: #1e293b;
-  --iq-gold-ink: #f8fafc;
-  --iq-gold-wash: rgba(15, 23, 42, 0.1);
+  --iq-gold: #c98614;
+  --iq-gold-hi: #e7a92a;
+  --iq-gold-ink: #ffffff;
+  --iq-gold-wash: rgba(201, 134, 20, 0.12);
 
-  --iq-up: #15803d;
-  --iq-up-wash: rgba(21, 128, 61, 0.1);
-  --iq-down: #b91c1c;
-  --iq-down-wash: rgba(185, 28, 28, 0.1);
-  --iq-warn: #b45309;
+  --iq-up: #0b8a63;
+  --iq-up-wash: rgba(11, 138, 99, 0.1);
+  --iq-down: #c43636;
+  --iq-down-wash: rgba(196, 54, 54, 0.09);
+  --iq-warn: #c98614;
 
   --sh-pop: 0 24px 56px -28px rgba(16, 24, 38, 0.35), inset 0 1px 0 #fff;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 
   --gradient-hero:
-    radial-gradient(1200px 600px at 15% -10%, rgba(138, 106, 34, 0.1), transparent 62%),
-    radial-gradient(900px 500px at 100% 15%, rgba(120, 150, 200, 0.18), transparent 58%),
+    radial-gradient(1200px 600px at 15% -10%, rgba(231, 169, 42, 0.12), transparent 62%),
+    radial-gradient(900px 500px at 100% 15%, rgba(120, 150, 200, 0.14), transparent 58%),
     linear-gradient(180deg, #ffffff, var(--iq-page));
-  --gradient-primary: linear-gradient(135deg, #b08a37, var(--iq-gold));
+  --gradient-primary: linear-gradient(135deg, #e7a92a, var(--iq-gold));
   --gradient-card: linear-gradient(180deg, #ffffff, var(--iq-raised) 70%);
   --shadow-elegant: 0 18px 40px -24px rgba(16, 24, 38, 0.22);
-  --shadow-glow: 0 10px 28px -14px rgba(138, 106, 34, 0.4);
+  --shadow-glow: 0 10px 28px -14px rgba(231, 169, 42, 0.45);
 
   --success-foreground: #ffffff;
   --warning-foreground: #1c1204;
@@ -246,9 +239,6 @@
     background: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--iq-font-ui);
-    font-size: 14px;
-    line-height: 1.5;
-    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -293,69 +283,10 @@
   }
 }
 
-/* Responsive mobile-first layout — never lock horizontal min-width above 320px */
+/* Lock the app to a single desktop breakpoint — no mobile/tablet variants. */
 html,
 body {
-  min-width: 0;
-}
-
-/* Neo-Brutalist Titanium Grid-Paper & Surface Primitives */
-.nb-grid-bg {
-  background-color: var(--iq-page);
-  background-image:
-    linear-gradient(to right, var(--nb-grid) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--nb-grid) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-.nb-card {
-  background: var(--surface);
-  border: 2px solid var(--nb-border);
-  border-radius: 6px;
-  box-shadow: 4px 4px 0 0 var(--nb-shadow);
-}
-
-.nb-btn {
-  border: 2px solid var(--nb-border);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--foreground);
-  box-shadow: 2px 2px 0 0 var(--nb-shadow);
-  transition: transform 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
-}
-
-.nb-btn:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
-  box-shadow: 3px 3px 0 0 var(--nb-shadow);
-}
-
-.nb-btn:active:not(:disabled) {
-  transform: translate(1px, 1px);
-  box-shadow: 1px 1px 0 0 var(--nb-shadow);
-}
-
-.nb-pill {
-  border: 1.5px solid var(--nb-border);
-  border-radius: 4px;
-  padding: 0.25rem 0.6rem;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-@keyframes iq-fno-enter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.fno-quick-transition {
-  animation: iq-fno-enter 300ms ease-out both;
+  min-width: 1280px;
 }
 
 /* ---------- 3. App utilities ---------- */
@@ -417,7 +348,7 @@ body {
 }
 .glass-card:hover {
   box-shadow: var(--shadow-glow), var(--shadow-elegant);
-  border-color: rgba(216, 179, 106, 0.6);
+  border-color: rgba(231, 169, 42, 0.6);
 }
 
 /* Scrolling risk disclaimer ticker */
@@ -643,13 +574,15 @@ body {
       box-shadow 0.2s var(--ease);
   }
   .iq-btn--primary {
-    background: var(--iq-gold);
+    background: var(--gradient-primary);
     color: var(--iq-gold-ink);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    box-shadow:
+      var(--shadow-glow),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
   }
   .iq-btn--primary:hover {
     background: var(--iq-gold-hi);
-    box-shadow: 0 10px 28px -12px var(--iq-gold);
+    box-shadow: 0 0 28px rgba(231, 169, 42, 0.55);
   }
   .iq-btn--primary:active {
     transform: translateY(1px);
@@ -730,15 +663,16 @@ body {
     color: var(--iq-text-2);
   }
   .iq-chip--live {
-    color: var(--iq-text);
-    border-color: var(--iq-gold-wash);
+    color: var(--iq-gold);
+    border-color: var(--iq-line-strong);
+    background: var(--iq-gold-wash);
   }
   .iq-chip--live::before {
     content: "";
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--iq-up);
+    background: var(--iq-gold);
   }
 
   .iq-status {
@@ -779,7 +713,7 @@ body {
   .iq-hero {
     position: relative;
     padding-block: clamp(var(--s-7), 9vw, 7.5rem) var(--s-7);
-    background: radial-gradient(70% 60% at 85% 0%, var(--iq-gold-wash), transparent 70%);
+    background: var(--gradient-hero);
   }
   .iq-hero__meta {
     display: flex;
