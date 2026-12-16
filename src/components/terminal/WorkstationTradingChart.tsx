@@ -84,10 +84,36 @@ export default function WorkstationTradingChart({
           bottom: 0.2, // Leave bottom 20% for volume
         },
       },
+      localization: {
+        timeFormatter: (time: number | { year: number; month: number; day: number }) => {
+          if (typeof time === "number") {
+            return `${new Intl.DateTimeFormat("en-IN", {
+              timeZone: "Asia/Kolkata",
+              day: "2-digit",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            }).format(new Date(time * 1000))} IST`;
+          }
+          return `${time.year}-${String(time.month).padStart(2, "0")}-${String(time.day).padStart(2, "0")}`;
+        },
+      },
       timeScale: {
-        borderColor: "rgba(148, 163, 184, 0.18)",
+        borderColor: "rgba(148, 163, 184, 0.25)",
         timeVisible: true,
         secondsVisible: false,
+        tickMarkFormatter: (time: number | { year: number; month: number; day: number }) => {
+          if (typeof time === "number") {
+            return new Intl.DateTimeFormat("en-IN", {
+              timeZone: "Asia/Kolkata",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            }).format(new Date(time * 1000));
+          }
+          return `${String(time.day).padStart(2, "0")}/${String(time.month).padStart(2, "0")}`;
+        },
       },
       crosshair: {
         mode: 1, // Magnet crosshair

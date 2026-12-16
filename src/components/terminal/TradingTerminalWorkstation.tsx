@@ -1,74 +1,137 @@
-import { Link, useNavigate } from "react-router";
-import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  BarChart3,
+  BookOpen,
+  Calculator,
+  CandlestickChart,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Layers,
+  Newspaper,
+  PlugZap,
+  RefreshCw,
+  ShieldAlert,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useAdmin } from "@/context/AdminContext";
-import { adminPost } from "../adminFetch";
 import { WORKSTATION_INSTRUMENTS } from "@/lib/terminal-workstation.functions";
-import { LiveGeekViewPanel } from "@/components/option-chain/LiveGeekViewPanel";
-import GeopoliticalMacroIntelligence from "./GeopoliticalMacroIntelligence";
 import BacktestValidationModal from "./BacktestValidationModal";
 import { InstitutionalIntelligenceHub } from "./InstitutionalIntelligenceHub";
-import { REFRESH_INTERVAL_MS, type TF } from "./workstation/constants";
-import type { ChartToggles, ChartType } from "./workstation/types";
-import { useWorkstationFeed } from "./workstation/useWorkstationFeed";
-import { useOptionCalculator } from "./workstation/useOptionCalculator";
-import {
-  WorkstationHeader,
-  type WorkstationBrokerStatus,
-} from "./workstation/WorkstationHeader";
-import { InstrumentTabs } from "./workstation/InstrumentTabs";
-import { SpotHero } from "./workstation/SpotHero";
-import { SignalBanner } from "./workstation/SignalBanner";
 import { ChartPanel } from "./workstation/ChartPanel";
+import { NSE_TABS, REFRESH_INTERVAL_MS, type TF } from "./workstation/constants";
+import { GreeksTabPanel } from "./workstation/GreeksTabPanel";
+import { InstrumentTabs } from "./workstation/InstrumentTabs";
+import { NewsTabPanel } from "./workstation/NewsTabPanel";
 import { OptionCalculator } from "./workstation/OptionCalculator";
 import { OptionChainPanel } from "./workstation/OptionChainPanel";
-import { SignalHistory } from "./workstation/SignalHistory";
 import { QuantCandidatesPanel } from "./workstation/QuantCandidatesPanel";
-import { GlobalTradingViewBoard } from "./workstation/GlobalTradingViewBoard";
+import { SignalBanner } from "./workstation/SignalBanner";
+import { SignalHistory } from "./workstation/SignalHistory";
 import { StatusStrip } from "./workstation/StatusStrip";
+import { TerminalSkeleton } from "./workstation/TerminalSkeleton";
+import { GlossaryDrawer, TermTooltip } from "./workstation/TermTooltip";
+import type { ChartToggles, ChartType, WorkstationData } from "./workstation/types";
+import { buildUnifiedSignalState } from "./workstation/unifiedSignal";
+import { useOptionCalculator } from "./workstation/useOptionCalculator";
+import { useWorkstationFeed } from "./workstation/useWorkstationFeed";
+import { WorkstationHeader, type WorkstationBrokerStatus } from "./workstation/WorkstationHeader";
+
+type WorkstationTab = "signal" | "chart" | "chain" | "greeks" | "calculator" | "news";
+
+const WORKSTATION_TABS: Array<{
+  id: WorkstationTab;
+  label: string;
+  icon: typeof BarChart3;
+}> = [
+  { id: "signal", label: "Signal", icon: ShieldAlert },
+  { id: "chart", label: "Chart", icon: CandlestickChart },
+  { id: "chain", label: "Option Chain", icon: Layers },
+  { id: "greeks", label: "Greeks", icon: BarChart3 },
+  { id: "calculator", label: "Risk Calculator", icon: Calculator },
+  { id: "news", label: "News", icon: Newspaper },
+];
+
+const EMPTY_DATA: WorkstationData = {
+  ok: false,
+  instrument: "NIFTY 50",
+  name: "NIFTY 50",
+  tag: "NSE F&O",
+  tvSymbol: "NSE:NIFTY",
+  spotPrice: 0,
+  change: 0,
+  changePct: 0,
+  open: 0,
+  high: 0,
+  low: 0,
+  volume: 0,
+  lotSize: 25,
+  step: 50,
+  currency: "₹",
+  isMarketOpen: false,
+  marketSessionText: "Closed",
+  timestampIst: "",
+  direction: "NO TRADE",
+  actionText: "NO TRADE",
+  grade: "UNAVAILABLE",
+  confidenceScore: 0,
+  rationale: "Waiting for live market data feed.",
+  contractName: "—",
+  expiryDate: "",
+  spotEntry: 0,
+  recommendedPremium: 0,
+  tp1: 0,
+  tp2: 0,
+  tp3: 0,
+  stopLoss: 0,
+  trailingSl: 0,
+  peakWatermark: 0,
+  trailingStatus: "—",
+  confluences: {
+    structure: false,
+    momentum: false,
+    volume: false,
+    trend: false,
+    vix: false,
+    timing: false,
+    macro: false,
+    passedCount: 0,
+    totalCount: 7,
+  },
+  influencingNews: [],
+  disclaimer: "Research only. Not a recommendation to trade.",
+  strikes: [],
+  expiries: [],
+  selectedExpiry: "",
+  pcr: 0,
+  maxPain: 0,
+  callBuildup: "",
+  putBuildup: "",
+  recentSignals: [],
+  winRatePct: null,
+  winRateText: "Hidden until 30 closed signals (n=0)",
+  profitFactor: null,
+  profitFactorText: "Hidden until 30 closed signals (n=0)",
+  totalSignalsTracked: 0,
+  isSimulated: true,
+  dataSource: "Unavailable",
+  freshnessStatus: "STALE",
+  asOf: 0,
+};
 
 export default function TradingTerminalWorkstation() {
   const navigate = useNavigate();
   const { isAdmin } = useAdmin();
-  const [instrument, setInstrument] = useState<string>("NIFTY 50");
+
+  const [instrument, setInstrumentState] = useState<string>(NSE_TABS[0]);
+  const [activeTab, setActiveTab] = useState<WorkstationTab>("signal");
   const [tf, setTf] = useState<TF>("1M");
   const [chartType, setChartType] = useState<ChartType>("CANDLES");
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [sendingAlert, setSendingAlert] = useState<boolean>(false);
-  const [setupActive, setSetupActive] = useState<boolean>(true);
-  const [isBacktestModalOpen, setIsBacktestModalOpen] = useState<boolean>(false);
-  const [brokerStatus, setBrokerStatus] = useState<WorkstationBrokerStatus | null>(null);
-  const [feedRefreshNonce, setFeedRefreshNonce] = useState<number>(0);
-
-  const loadBrokerStatus = useCallback(async () => {
-    try {
-      const r = await fetch("/api/upstox/status", { headers: { Accept: "application/json" } });
-      if (!r.ok) return;
-      const s = (await r.json()) as WorkstationBrokerStatus;
-      setBrokerStatus(s);
-    } catch {
-      /* ignore transient network error */
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadBrokerStatus();
-    const timer = setInterval(() => void loadBrokerStatus(), 30_000);
-    const onRefreshEvent = () => {
-      void loadBrokerStatus();
-      setFeedRefreshNonce((n) => n + 1);
-    };
-    window.addEventListener("focus", onRefreshEvent);
-    window.addEventListener("investiq-upstox-updated", onRefreshEvent);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", onRefreshEvent);
-      window.removeEventListener("investiq-upstox-updated", onRefreshEvent);
-    };
-  }, [loadBrokerStatus]);
-
-  // Technical indicator overlays
   const [toggles, setToggles] = useState<ChartToggles>({
     ema9: true,
     ema21: true,
@@ -76,284 +139,456 @@ export default function TradingTerminalWorkstation() {
     supertrend: true,
     volume: true,
   });
+  const [setupActive, setSetupActive] = useState(true);
+  const [showAdvancedSignal, setShowAdvancedSignal] = useState(false);
+  const [isGlossaryOpen, setIsGlossaryOpen] = useState(false);
+  const [isBacktestModalOpen, setIsBacktestModalOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [sendingAlert, setSendingAlert] = useState(false);
+  const [selectedExpiry, setSelectedExpiry] = useState("");
+  const [feedRefreshNonce, setFeedRefreshNonce] = useState(0);
+  const [brokerStatus, setBrokerStatus] = useState<WorkstationBrokerStatus | null>(null);
+  const [lastSuccessAtMs, setLastSuccessAtMs] = useState<number | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const setInstrument = useCallback((next: string) => {
+    setInstrumentState((NSE_TABS as readonly string[]).includes(next) ? next : NSE_TABS[0]);
+    setSelectedExpiry("");
+  }, []);
+
+  const cfg = useMemo(
+    () => WORKSTATION_INSTRUMENTS[instrument] ?? WORKSTATION_INSTRUMENTS[NSE_TABS[0]],
+    [instrument],
+  );
 
   const feed = useWorkstationFeed(instrument, tf);
-  const { data, error, updatedAt, isRefreshing, intelligence, bars, refresh } = feed;
+  const {
+    data,
+    error,
+    updatedAt,
+    isRefreshing,
+    intelligence,
+    bars,
+    barsFlags,
+    barsLoading,
+    barsError,
+    refresh,
+  } = feed;
 
-  const cfg = WORKSTATION_INSTRUMENTS[instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
-  const curSymbol = data?.currency ?? cfg.currency;
-  const tvSymbol = cfg.tvSymbol ?? "NSE:NIFTY";
-  const calc = useOptionCalculator(instrument, data, cfg);
+  const fetchBrokerStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/upstox/status", { cache: "no-store" });
+      if (!res.ok) return;
+      const body = (await res.json()) as WorkstationBrokerStatus;
+      setBrokerStatus(body);
+    } catch {
+      /* ignore transient poll error */
+    }
+  }, []);
 
-  // The last server payload is kept on a failed refresh; flag it as stale rather than hiding it.
-  const stale = !!data && !!error;
-
-  // Escape leaves fullscreen.
   useEffect(() => {
-    if (!isFullscreen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setIsFullscreen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    void fetchBrokerStatus();
+    const id = window.setInterval(() => void fetchBrokerStatus(), REFRESH_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [fetchBrokerStatus]);
+
+  useEffect(() => {
+    if (data?.ok && !data.isSimulated && data.spotPrice > 0) {
+      setLastSuccessAtMs(Date.now());
+    }
+  }, [data]);
+
+  const unified = useMemo(() => {
+    const state = buildUnifiedSignalState(data, brokerStatus, lastSuccessAtMs);
+    if (error && state.feedAvailable) {
+      return {
+        ...state,
+        feedAvailable: false,
+        feedErrorReason: error,
+        verdict: "NO TRADE" as const,
+        gradeLabel: "WAIT / NO TRADE",
+      };
+    }
+    if (error && !data) {
+      return {
+        ...state,
+        feedAvailable: false,
+        feedErrorReason: error,
+      };
+    }
+    return state;
+  }, [data, brokerStatus, lastSuccessAtMs, error]);
+
+  const calc = useOptionCalculator(instrument, data, cfg, unified);
+
+  const stale = useMemo(
+    () =>
+      Boolean(
+        data?.freshnessStatus === "STALE" || (updatedAt != null && Date.now() - updatedAt > 60_000),
+      ),
+    [data?.freshnessStatus, updatedAt],
+  );
+
+  const handleRefreshAll = useCallback(
+    (force = false) => {
+      setFeedRefreshNonce((n) => n + 1);
+      void fetchBrokerStatus();
+      return refresh(force);
+    },
+    [refresh, fetchBrokerStatus],
+  );
+
+  const handleToggleFullscreen = useCallback(() => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    if (typeof document !== "undefined") {
+      if (next && rootRef.current?.requestFullscreen) {
+        void rootRef.current.requestFullscreen().catch(() => {});
+      } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    }
   }, [isFullscreen]);
 
-  const handleSendTelegramAlert = async () => {
-    if (!data) return;
+  const handleSendAlert = useCallback(async () => {
+    if (!isAdmin || unified.verdict === "NO TRADE") return;
     setSendingAlert(true);
     try {
-      const combined = data.combinedGreeksTrade;
-      const res = await adminPost("/api/public/hooks/telegram-bot", {
-        action: "trade_signal",
-        instrument,
-        contract: combined?.contract && combined.contract !== "—" ? combined.contract : calc.selectedContract,
-        entry: data.spotEntry,
-        spotEntry: data.spotEntry,
-        recommendedPremium: combined?.cmp && combined.cmp > 0 ? combined.cmp : data.recommendedPremium,
-        tp1: combined?.target1 && combined.target1 > 0 ? combined.target1 : data.tp1,
-        tp2: combined?.target2 && combined.target2 > 0 ? combined.target2 : data.tp2,
-        sl: combined?.stopLoss && combined.stopLoss > 0 ? combined.stopLoss : data.stopLoss,
-        direction: data.direction,
-        grade: combined?.grade ?? data.grade,
-        combinedScore: combined?.combinedScore ?? data.confidenceScore,
-        lotSize: combined?.lotSize ?? data.lotSize,
-        delta: combined?.delta ?? undefined,
-        thetaPerDay: combined?.thetaPerDay ?? undefined,
-        ivPct: combined?.ivPct ?? undefined,
-        chartReason: combined?.chartReason ?? data.rationale,
-        greeksReason: combined?.greeksReason,
-        oiReason: combined?.oiReason,
-        actionRules: combined?.actionRules,
-        noTradeReason: combined?.noTradeReason,
-        waitForTrigger: combined?.waitForTrigger,
-        telegramHtmlMessage: combined?.telegramHtmlMessage,
-        pcr: data.pcr,
-        maxPain: data.maxPain,
+      const symbol = instrument.replace(/\s+/g, "").replace("NIFTY50", "NIFTY");
+      const res = await fetch("/api/fno-alert", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ symbol }),
       });
-      if (res.ok) {
-        toast.success(`Alert sent to Telegram for ${calc.selectedContract}!`);
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        toast.error(json.error || "Could not dispatch Telegram alert.");
       } else {
-        toast.error(`Telegram alert failed: ${res.error ?? "unknown error"}`);
+        toast.success(`Telegram alert sent for ${instrument}.`);
       }
+    } catch {
+      toast.error("Failed to send alert.");
     } finally {
       setSendingAlert(false);
     }
-  };
+  }, [isAdmin, unified.verdict, instrument]);
+
+  const handleSelectStrikeToCalc = useCallback(
+    (strike: number, type: "CE" | "PE", ltp: number) => {
+      calc.handleSelectStrike(strike, type, ltp);
+      setActiveTab("calculator");
+      toast.success(`Loaded ${strike} ${type} into Risk Calculator`);
+    },
+    [calc],
+  );
+
+  const curSymbol = unified.currency || cfg.currency || "₹";
+  const effectiveData = data ?? { ...EMPTY_DATA, instrument, currency: curSymbol };
+  const isInitialLoading =
+    !data && !error && (isRefreshing || barsLoading) && brokerStatus?.configured !== false;
+
+  const verdictColorClass =
+    unified.verdict === "BUY CALL"
+      ? "border-success/60 bg-success/15 text-success"
+      : unified.verdict === "BUY PUT"
+        ? "border-destructive/60 bg-destructive/15 text-destructive"
+        : "border-amber-500/60 bg-amber-500/15 text-amber-300";
+
+  const activeSkeletonVariant =
+    activeTab === "chart"
+      ? "chart"
+      : activeTab === "chain"
+        ? "chain"
+        : activeTab === "greeks"
+          ? "greeks"
+          : activeTab === "calculator"
+            ? "calculator"
+            : activeTab === "news"
+              ? "news"
+              : "signal";
 
   return (
     <div
-      className={`space-y-4 text-foreground ${isFullscreen ? "fixed inset-0 z-50 overflow-y-auto bg-hero p-6" : ""}`}
+      ref={rootRef}
+      className={`fno-quick-transition space-y-4 overflow-x-hidden ${
+        isFullscreen ? "bg-background p-4 min-h-screen overflow-y-auto" : ""
+      }`}
     >
+      <GlossaryDrawer open={isGlossaryOpen} onClose={() => setIsGlossaryOpen(false)} />
+
+      {/* Header */}
       <WorkstationHeader
         data={data}
+        unified={unified}
         stale={stale}
         updatedAt={updatedAt}
         sendingAlert={sendingAlert}
-        canSendAlert={isAdmin}
-        onSendAlert={handleSendTelegramAlert}
+        canSendAlert={isAdmin && unified.verdict !== "NO TRADE"}
+        onSendAlert={() => void handleSendAlert()}
         isFullscreen={isFullscreen}
-        onToggleFullscreen={() => setIsFullscreen((prev) => !prev)}
+        onToggleFullscreen={handleToggleFullscreen}
         brokerStatus={brokerStatus}
-        onOpenConnectModal={() => navigate("/desktop/admin")}
+        onOpenConnectModal={isAdmin ? () => navigate("/desktop/admin") : undefined}
+        isAdmin={isAdmin}
+        onOpenGlossary={() => setIsGlossaryOpen(true)}
       />
 
+      {/* Indian F&O Instrument Tabs */}
       <InstrumentTabs instrument={instrument} setInstrument={setInstrument} />
 
-      {!cfg.isGlobal &&
-        (brokerStatus?.configured === false ||
-          data?.tokenStatus?.configured === false ||
-          data?.grade === "UPSTOX_NOT_CONNECTED") && (
-        <div
+      {/* Feed Unavailable State Banner (never shows stale or placeholder numbers) */}
+      {!isInitialLoading && !unified.feedAvailable && (
+        <section
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/40 p-3.5 text-xs text-rose-200 shadow-md backdrop-blur"
+          data-testid="feed-unavailable-banner"
+          className="nb-card rounded-xl border-2 border-destructive/70 bg-destructive/10 p-4 space-y-2.5 text-[13px]"
         >
-          <div className="space-y-0.5">
-            <div className="font-bold uppercase tracking-wider text-rose-400">
-              🔌 UPSTOX MARKET DATA API NOT CONNECTED
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-5 w-5 shrink-0 text-destructive mt-0.5" />
+              <div className="space-y-1">
+                <h2 className="font-mono text-sm font-extrabold uppercase text-destructive">
+                  Market Data Feed Unavailable
+                </h2>
+                <p className="text-[14px] font-semibold text-foreground">
+                  {unified.feedErrorReason || "Live feed connection is currently unavailable."}
+                </p>
+                <p className="font-mono text-xs text-muted-foreground">
+                  Last successful update:{" "}
+                  <strong className="text-foreground">
+                    {unified.lastSuccessfulUpdateIst ?? "No recent update"}
+                  </strong>{" "}
+                  · Zero placeholder numbers shown.
+                </p>
+              </div>
             </div>
-            <p className="text-rose-200/90">
-              No active Upstox Market Data API credential is configured on the server. Add your
-              Upstox API credentials in <strong>Admin Panel → API Keys</strong> (market data only,
-              personal account excluded) to stream live F&amp;O feeds, candles, option chain &amp;
-              Greeks.
-            </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRefreshAll(true)}
+                className="nb-btn inline-flex items-center gap-1.5 rounded-lg border-2 border-border bg-card px-3 py-1.5 font-mono text-xs font-bold text-foreground hover:border-primary"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-primary" : ""}`}
+                />
+                Retry Feed
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => navigate("/desktop/admin")}
+                  className="nb-btn inline-flex items-center gap-1.5 rounded-lg border-2 border-primary bg-primary px-3 py-1.5 font-mono text-xs font-bold text-primary-foreground"
+                >
+                  <PlugZap className="h-3.5 w-3.5" />
+                  Configure Feed (Admin)
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/desktop/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-rose-600 transition"
-            >
-              Connect Upstox in Admin
-            </Link>
-          </div>
-        </div>
+        </section>
       )}
 
-      {!cfg.isGlobal &&
-        brokerStatus?.expiringSoon &&
-        !brokerStatus?.statusCode?.includes("EXPIRED") &&
-        brokerStatus?.statusCode !== "AUTH_REJECTED" && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-950/35 p-3.5 text-xs text-amber-200 shadow-md backdrop-blur"
-        >
-          <div className="flex items-center gap-2.5">
-            <span className="font-bold uppercase tracking-wider text-amber-400">
-              ⏳ UPSTOX TOKEN EXPIRING SOON:
-            </span>
-            <span>
-              Your Upstox Access Token expires in{" "}
-              <strong>{brokerStatus.minutesRemaining ?? "under 30"} min</strong> (
-              {brokerStatus.validUntil ?? "03:30 AM IST"}). Renew it now in Admin Panel to avoid feed interruption.
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/desktop/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-slate-950 shadow hover:bg-amber-400 transition"
-            >
-              Renew in Admin Panel
-            </Link>
-          </div>
-        </div>
-      )}
-
-      {!cfg.isGlobal &&
-        (data?.tokenStatus?.isExpired ||
-          brokerStatus?.statusCode === "TOKEN_EXPIRED" ||
-          brokerStatus?.statusCode === "AUTH_REJECTED") && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/40 p-3.5 text-xs text-rose-300 shadow-md backdrop-blur"
-        >
-          <div className="flex items-center gap-2.5">
-            <span className="font-bold uppercase tracking-wider text-rose-400">
-              {brokerStatus?.statusCode === "AUTH_REJECTED"
-                ? "🚨 UPSTOX AUTHENTICATION REJECTED:"
-                : "🚨 UPSTOX ACCESS TOKEN EXPIRED:"}
-            </span>
-            <span>
-              {(brokerStatus?.lastError ?? brokerStatus?.authError ?? data?.tokenStatus?.authError)
-                ? `${brokerStatus?.lastError ?? brokerStatus?.authError ?? data?.tokenStatus?.authError} · `
-                : ""}
-              {(data?.tokenStatus?.validUntil ?? brokerStatus?.validUntil)
-                ? `(${data?.tokenStatus?.validUntil ?? brokerStatus?.validUntil}) `
-                : ""}
-              Update credentials in Admin Panel to resume live F&amp;O feeds.
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/desktop/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-rose-600 transition"
-            >
-              Open Admin API Keys
-            </Link>
-          </div>
-        </div>
-      )}
-
-      {!cfg.isGlobal &&
-        (!data || data.grade === "UPSTOX_UNAVAILABLE" || data.spotPrice <= 0) &&
-        (data?.tokenStatus?.statusCode === "APPROVAL_REQUIRED" ||
-          data?.tokenStatus?.statusCode === "SUBSCRIPTION_INACTIVE" ||
-          brokerStatus?.statusCode === "APPROVAL_REQUIRED" ||
-          brokerStatus?.statusCode === "SUBSCRIPTION_INACTIVE") && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-950/30 p-3.5 text-xs text-amber-200 shadow-md backdrop-blur"
-        >
-          <div className="space-y-0.5">
-            <span className="font-bold uppercase tracking-wider text-amber-400">
-              ℹ️ UPSTOX APPROVAL OR TOKEN REQUIRED:
-            </span>{" "}
-            <span>
-              {data?.tokenStatus?.authError ??
-                brokerStatus?.authError ??
-                "Upstox daily OAuth approval (03:30 AM IST reset) or valid read-only Analytics Token is required — or switch to"}{" "}
-              <strong>GLOBAL (S&amp;P 500, NASDAQ 100, DOW JONES)</strong> for live TradingView
-              data.
-            </span>
-          </div>
-          <Link
-            to="/desktop/admin"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-amber-950 hover:bg-amber-400 transition"
-          >
-            Check Upstox Status
-          </Link>
-        </div>
-      )}
-
-      {!cfg.isGlobal &&
-        data?.grade === "UPSTOX_UNAVAILABLE" &&
-        data?.tokenStatus?.statusCode === "CONNECTED" && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/50 bg-amber-950/30 p-3.5 text-xs text-amber-300 shadow-md backdrop-blur"
-        >
-          <div className="flex items-center gap-2">
-            <span className="font-bold uppercase tracking-wider text-amber-400">
-              ⚠️ UPSTOX FEED STATUS:
-            </span>
-            <span>
-              {data.rationale} · Last check: <strong>{data.timestampIst}</strong>
-            </span>
-          </div>
-          <button
-            onClick={() => refresh(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/20 px-3 py-1 font-mono text-xs font-bold text-amber-200 hover:bg-amber-500/30 transition"
-          >
-            Retry Upstox Feed
-          </button>
-        </div>
-      )}
-
-      {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
-        >
-          <span>
-            {data
-              ? `Showing the last server quote (stale): ${error}`
-              : `Could not load ${instrument}: ${error}`}
-          </span>
-          <button
-            onClick={() => refresh()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 px-2.5 py-1 font-semibold hover:bg-destructive/20"
-          >
-            <RefreshCw className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`} />
-            Retry
-          </button>
-        </div>
-      )}
-
-      {!data ? (
-        <div className="rounded-2xl border border-border bg-surface/60 p-12 text-center text-sm text-muted-foreground">
-          {error
-            ? "No live data to display."
-            : `Loading live ${instrument} quote and option chain…`}
-        </div>
+      {/* Top Verdict Bar (always reads from UnifiedFnoSignalState) */}
+      {isInitialLoading ? (
+        <TerminalSkeleton variant="verdict" />
       ) : (
-        <>
-          <SpotHero
-            data={data}
-            instrument={instrument}
-            cfg={cfg}
-            curSymbol={curSymbol}
-            stale={stale}
-          />
+        <section
+          aria-label="Current Signal Verdict"
+          data-testid="top-verdict-bar"
+          className="nb-card rounded-xl border-2 border-border bg-card p-4 space-y-3 text-[13px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Spot + Verdict + Score */}
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <div className="font-mono text-xs uppercase text-muted-foreground">
+                  {unified.instrument} {unified.expiryDate ? `· Exp ${unified.expiryDate}` : ""}
+                </div>
+                <div className="flex items-baseline gap-2 font-mono">
+                  <span className="text-xl font-extrabold text-foreground">
+                    {unified.feedAvailable && unified.spotPrice > 0
+                      ? `${curSymbol}${unified.spotPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      : "—"}
+                  </span>
+                  {unified.feedAvailable && unified.spotPrice > 0 && (
+                    <span
+                      className={`text-xs font-bold ${
+                        unified.change >= 0 ? "text-success" : "text-destructive"
+                      }`}
+                    >
+                      {unified.change >= 0 ? "+" : ""}
+                      {unified.change.toFixed(2)} ({unified.change >= 0 ? "+" : ""}
+                      {unified.changePct.toFixed(2)}%)
+                    </span>
+                  )}
+                </div>
+              </div>
 
-          <SignalBanner data={data} curSymbol={curSymbol} />
+              <span
+                data-testid="verdict-badge"
+                className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-1.5 font-mono text-sm font-extrabold uppercase ${verdictColorClass}`}
+              >
+                {unified.verdict === "NO TRADE" ? (
+                  <AlertCircle className="h-4 w-4" />
+                ) : unified.verdict === "BUY CALL" ? (
+                  <ArrowUp className="h-4 w-4" />
+                ) : (
+                  <ArrowDown className="h-4 w-4" />
+                )}
+                {unified.verdict}
+              </span>
 
-          {/* 2-Column Workstation Grid */}
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            <div className="space-y-3 xl:col-span-7">
+              <span className="rounded-lg border-2 border-border bg-background px-2.5 py-1 font-mono text-xs font-bold text-foreground">
+                Score: {unified.score}/100 ({unified.gradeLabel})
+              </span>
+            </div>
+
+            {/* Timestamp + Research Disclaimer */}
+            <div className="text-left sm:text-right space-y-0.5">
+              <div className="font-mono text-xs text-muted-foreground">
+                Updated: <strong className="text-foreground">{unified.lastUpdatedIst}</strong>
+              </div>
+              <div className="text-[13px] font-bold text-foreground">
+                Research only. Not a recommendation to trade.
+              </div>
+            </div>
+          </div>
+
+          {/* Top 2 to 3 Reasons */}
+          <ul className="grid gap-2 sm:grid-cols-3 text-[13px]">
+            {unified.topReasons.slice(0, 3).map((reason, idx) => (
+              <li
+                key={idx}
+                className="rounded-lg border border-border bg-background/70 px-3 py-2 text-foreground/95 leading-snug"
+              >
+                <span className="font-mono text-xs font-bold text-primary mr-1.5">{idx + 1}.</span>
+                {reason}
+              </li>
+            ))}
+          </ul>
+
+          {/* Single-Line AI Regime Status (Replaces 7-module panel on main view) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 font-mono text-xs">
+            <div className="inline-flex items-center gap-2 text-foreground">
+              <Cpu className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span data-testid="regime-status-line">{unified.regimeStatusLine}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("signal");
+                setShowAdvancedSignal(true);
+              }}
+              className="text-primary font-bold hover:underline"
+            >
+              Advanced AI Details →
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 6 Single-View Tabs */}
+      <nav
+        role="tablist"
+        aria-label="F&O Workstation Sections"
+        className="w-full overflow-x-auto pb-1"
+      >
+        <div className="inline-flex min-w-full sm:w-full items-center gap-2 rounded-xl border-2 border-border bg-card p-2">
+          {WORKSTATION_TABS.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`tab-${id}`}
+                onClick={() => setActiveTab(id)}
+                className={`nb-btn inline-flex shrink-0 items-center gap-2 rounded-lg border-2 px-3.5 py-2 font-mono text-[13px] font-bold transition ${
+                  active
+                    ? "border-primary bg-primary text-primary-foreground shadow-[2px_2px_0px_0px_var(--nb-shadow)]"
+                    : "border-transparent bg-background/60 text-muted-foreground hover:border-border hover:text-foreground"
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setIsGlossaryOpen(true)}
+            className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border-2 border-border bg-background/60 px-3 py-2 font-mono text-xs font-semibold text-foreground hover:border-primary"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-primary" />
+            <span>Terms Help</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Active Tab Content — Show Only One Tab At A Time */}
+      <div role="tabpanel" className="space-y-4">
+        {isInitialLoading ? (
+          <TerminalSkeleton variant={activeSkeletonVariant} />
+        ) : (
+          <>
+            {activeTab === "signal" && (
+              <div className="space-y-4">
+                <SignalBanner
+                  data={effectiveData}
+                  unified={unified}
+                  curSymbol={curSymbol}
+                  onLoadStrike={handleSelectStrikeToCalc}
+                />
+
+                <SignalHistory
+                  data={effectiveData}
+                  unified={unified}
+                  onOpenBacktest={() => setIsBacktestModalOpen(true)}
+                  backtestReady={!!intelligence?.backtestReport}
+                />
+
+                {/* Advanced Drawer for Multi-Module Research (kept off main view) */}
+                <div className="nb-card rounded-xl border-2 border-border bg-card p-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedSignal((v) => !v)}
+                    aria-expanded={showAdvancedSignal}
+                    className="nb-btn w-full flex items-center justify-between gap-3 rounded-lg border-2 border-border bg-background px-4 py-2.5 font-mono text-xs font-bold uppercase text-foreground hover:border-primary"
+                  >
+                    <span>
+                      Advanced Multi-Factor Research &amp; Model Regime Details (Hidden by default)
+                    </span>
+                    {showAdvancedSignal ? (
+                      <ChevronUp className="h-4 w-4" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" />
+                    )}
+                  </button>
+
+                  {showAdvancedSignal && (
+                    <div className="mt-4 space-y-4">
+                      <InstitutionalIntelligenceHub
+                        instrument={instrument}
+                        refreshSignal={feedRefreshNonce}
+                      />
+                      <QuantCandidatesPanel instrument={instrument} />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "chart" && (
               <ChartPanel
-                data={data}
+                data={effectiveData}
+                unified={unified}
                 cfg={cfg}
+                instrument={instrument}
                 curSymbol={curSymbol}
-                tvSymbol={tvSymbol}
                 tf={tf}
                 setTf={setTf}
                 chartType={chartType}
@@ -363,94 +598,106 @@ export default function TradingTerminalWorkstation() {
                 setupActive={setupActive}
                 setSetupActive={setSetupActive}
                 bars={bars}
-                barsFlags={feed.barsFlags}
-                barsLoading={feed.barsLoading}
-                barsError={feed.barsError}
+                barsFlags={barsFlags}
+                barsLoading={barsLoading}
+                barsError={barsError}
                 isRefreshing={isRefreshing}
-                onRefresh={() => refresh()}
+                onRefresh={() => void handleRefreshAll()}
                 updatedAt={updatedAt}
                 stale={stale}
                 maxLoss={calc.maxLoss}
                 tp2Profit={calc.tp2Profit}
               />
-            </div>
-            <div className="space-y-3 xl:col-span-5">
-              <OptionCalculator data={data} instrument={instrument} calc={calc} />
-            </div>
-          </div>
+            )}
 
-          {cfg.isGlobal ? (
-            <GlobalTradingViewBoard
-              activeInstrument={instrument}
-              onSelectInstrument={setInstrument}
-            />
-          ) : (
-            <>
+            {activeTab === "chain" && (
               <OptionChainPanel
-                data={data}
+                data={selectedExpiry ? { ...effectiveData, selectedExpiry } : effectiveData}
+                unified={unified}
                 cfg={cfg}
                 instrument={instrument}
                 curSymbol={curSymbol}
                 isRefreshing={isRefreshing}
-                onRefresh={() => refresh()}
-                onSelectStrike={calc.handleSelectStrike}
+                onRefresh={() => void handleRefreshAll()}
+                onSelectStrike={handleSelectStrikeToCalc}
+                onSelectExpiry={setSelectedExpiry}
               />
+            )}
 
-              <SignalHistory
-                data={data}
-                onOpenBacktest={() => setIsBacktestModalOpen(true)}
-                backtestReady={!!intelligence?.backtestReport}
+            {activeTab === "greeks" && (
+              <GreeksTabPanel
+                instrument={instrument}
+                expiry={selectedExpiry || data?.selectedExpiry || undefined}
+                highlightedStrike={unified.selectedStrike}
+                refreshSignal={feedRefreshNonce}
+                isAdmin={isAdmin}
+                onSelectTradeStrike={handleSelectStrikeToCalc}
+                onOpenConnect={isAdmin ? () => navigate("/desktop/admin") : undefined}
               />
-            </>
-          )}
-        </>
-      )}
+            )}
 
-      {!cfg.isGlobal && (
-        <>
-          <LiveGeekViewPanel
-            underlyingLabel={instrument}
-            expiry={data?.selectedExpiry || undefined}
-            optionFilter="ALL"
-            strikeWindow={10}
-            highlightedStrike={data?.combinedGreeksTrade?.selectedStrike ?? null}
-            onSelectTradeStrike={(strike, type, ltp) => calc.handleSelectStrike(strike, type, ltp)}
-            onOpenConnect={() => navigate("/desktop/admin")}
-            refreshSignal={feedRefreshNonce}
-          />
+            {activeTab === "calculator" && (
+              <OptionCalculator
+                data={effectiveData}
+                unified={unified}
+                instrument={instrument}
+                calc={calc}
+              />
+            )}
 
-          <QuantCandidatesPanel instrument={instrument} />
-        </>
-      )}
+            {activeTab === "news" && (
+              <NewsTabPanel
+                report={intelligence?.macroReport ?? null}
+                newsItems={intelligence?.newsEvents ?? []}
+                loading={isRefreshing && !intelligence}
+                isRefreshing={isRefreshing}
+                onRefresh={() => void handleRefreshAll(true)}
+              />
+            )}
+          </>
+        )}
+      </div>
 
-      {/* Institutional Quantitative Intelligence Engine (Modules 1-12) */}
-      {!cfg.isGlobal && (
-        <InstitutionalIntelligenceHub instrument={instrument} refreshSignal={feedRefreshNonce} />
-      )}
+      {/* Essential Terms Quick Footer (meets plain-language glossary access) */}
+      <div className="nb-card flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-border bg-card px-4 py-2.5 text-xs font-mono text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-bold text-foreground">Key Terms:</span>
+          <TermTooltip term="ATM" label="ATM" />
+          <TermTooltip term="OI" label="OI" />
+          <TermTooltip term="PCR" label="PCR" />
+          <TermTooltip term="IV" label="IV" />
+          <TermTooltip term="DELTA" label="Delta" />
+          <TermTooltip term="THETA" label="Theta" />
+          <TermTooltip term="VWAP" label="VWAP" />
+          <TermTooltip term="SUPERTREND" label="Supertrend" />
+          <TermTooltip term="CONFLUENCE" label="Confluence" />
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsGlossaryOpen(true)}
+          className="text-primary font-bold hover:underline"
+        >
+          Open Full Glossary
+        </button>
+      </div>
 
-      {/* Geopolitical & Macroeconomic Intelligence */}
-      <GeopoliticalMacroIntelligence
-        report={intelligence?.macroReport ?? null}
-        newsItems={intelligence?.newsEvents ?? []}
-        onRefresh={() => refresh(true)}
+      <StatusStrip
+        data={data}
+        unified={unified}
+        stale={stale}
+        updatedAt={updatedAt}
+        refreshSeconds={REFRESH_INTERVAL_MS / 1000}
       />
 
-      {/* Comparative Backtest & Alpha Benchmark Modal */}
       <BacktestValidationModal
         report={intelligence?.backtestReport ?? null}
         isOpen={isBacktestModalOpen}
         onClose={() => setIsBacktestModalOpen(false)}
       />
 
-      <StatusStrip
-        data={data}
-        stale={stale}
-        updatedAt={updatedAt}
-        refreshSeconds={REFRESH_INTERVAL_MS / 1000}
-      />
-
-      <footer className="border-t border-border pt-4 pb-8 text-center text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
-        INSTITUTIONAL TRADING ENGINE LOGIC. EDUCATIONAL &amp; RESEARCH SIGNALS. TRADE RESPONSIBLY.
+      <footer className="pb-4 pt-1 text-center font-mono text-xs text-muted-foreground">
+        InvestIQ F&amp;O LIVE · Research only. Not a recommendation to trade. · All times in IST
+        (Asia/Kolkata)
       </footer>
     </div>
   );

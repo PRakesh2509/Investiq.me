@@ -18,31 +18,34 @@
 :root {
   color-scheme: dark;
 
-  /* surfaces */
+  /* Titanium palette */
   --iq-page: #070b12;
-  --iq-surface: #0d141f;
-  --iq-raised: #131c2a;
-  --iq-inset: #1a2536;
-  --iq-line: rgba(160, 185, 220, 0.12);
-  --iq-line-strong: rgba(160, 185, 220, 0.24);
+  --iq-surface: #0d131d;
+  --iq-raised: #141d2b;
+  --iq-inset: #192434;
+  --iq-line: rgba(203, 213, 225, 0.24);
+  --iq-line-strong: rgba(226, 232, 240, 0.45);
+  --nb-border: rgba(203, 213, 225, 0.36);
+  --nb-shadow: #010306;
+  --nb-grid: rgba(203, 213, 225, 0.055);
 
-  /* text */
-  --iq-text: #e8edf5;
-  --iq-text-2: #a3afc2;
-  --iq-text-3: #7d8aa0;
+  /* text (WCAG AA compliant) */
+  --iq-text: #f1f5f9;
+  --iq-text-2: #b6c2d4;
+  --iq-text-3: #94a3b8;
 
-  /* the one accent */
-  --iq-gold: #d8b36a;
-  --iq-gold-hi: #efd8a2;
-  --iq-gold-ink: #1a1306;
-  --iq-gold-wash: rgba(216, 179, 106, 0.16);
+  /* Platinum accent */
+  --iq-gold: #e2e8f0;
+  --iq-gold-hi: #f8fafc;
+  --iq-gold-ink: #070b12;
+  --iq-gold-wash: rgba(226, 232, 240, 0.16);
 
-  /* market semantics */
-  --iq-up: #34d3a0;
-  --iq-up-wash: rgba(52, 211, 160, 0.13);
-  --iq-down: #ff6f6f;
-  --iq-down-wash: rgba(255, 111, 111, 0.13);
-  --iq-warn: #f0b04a;
+  /* Semantic-only market colors */
+  --iq-up: #22c55e;
+  --iq-up-wash: rgba(34, 197, 94, 0.14);
+  --iq-down: #f87171;
+  --iq-down-wash: rgba(248, 113, 113, 0.14);
+  --iq-warn: #f59e0b;
 
   /* type */
   --iq-font-ui: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -135,27 +138,31 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --iq-page: #f2f5fa;
+  /* Titanium Light mode */
+  --iq-page: #f1f5f9;
   --iq-surface: #ffffff;
-  --iq-raised: #f7f9fc;
-  --iq-inset: #e9eef6;
-  --iq-line: rgba(16, 24, 38, 0.1);
-  --iq-line-strong: rgba(16, 24, 38, 0.2);
+  --iq-raised: #f8fafc;
+  --iq-inset: #e2e8f0;
+  --iq-line: rgba(15, 23, 42, 0.22);
+  --iq-line-strong: rgba(15, 23, 42, 0.45);
+  --nb-border: #0f172a;
+  --nb-shadow: #0f172a;
+  --nb-grid: rgba(15, 23, 42, 0.05);
 
-  --iq-text: #101826;
-  --iq-text-2: #475468;
-  --iq-text-3: #5f6c80;
+  --iq-text: #0f172a;
+  --iq-text-2: #334155;
+  --iq-text-3: #475569;
 
-  --iq-gold: #8a6a22;
-  --iq-gold-hi: #6f541a;
-  --iq-gold-ink: #fffaf0;
-  --iq-gold-wash: rgba(138, 106, 34, 0.12);
+  --iq-gold: #0f172a;
+  --iq-gold-hi: #1e293b;
+  --iq-gold-ink: #f8fafc;
+  --iq-gold-wash: rgba(15, 23, 42, 0.1);
 
-  --iq-up: #0b8a63;
-  --iq-up-wash: rgba(11, 138, 99, 0.1);
-  --iq-down: #c43636;
-  --iq-down-wash: rgba(196, 54, 54, 0.09);
-  --iq-warn: #b4761c;
+  --iq-up: #15803d;
+  --iq-up-wash: rgba(21, 128, 61, 0.1);
+  --iq-down: #b91c1c;
+  --iq-down-wash: rgba(185, 28, 28, 0.1);
+  --iq-warn: #b45309;
 
   --sh-pop: 0 24px 56px -28px rgba(16, 24, 38, 0.35), inset 0 1px 0 #fff;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -239,6 +246,9 @@
     background: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--iq-font-ui);
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -283,10 +293,69 @@
   }
 }
 
-/* Lock the app to a single desktop breakpoint — no mobile/tablet variants. */
+/* Responsive mobile-first layout — never lock horizontal min-width above 320px */
 html,
 body {
-  min-width: 1280px;
+  min-width: 0;
+}
+
+/* Neo-Brutalist Titanium Grid-Paper & Surface Primitives */
+.nb-grid-bg {
+  background-color: var(--iq-page);
+  background-image:
+    linear-gradient(to right, var(--nb-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--nb-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.nb-card {
+  background: var(--surface);
+  border: 2px solid var(--nb-border);
+  border-radius: 6px;
+  box-shadow: 4px 4px 0 0 var(--nb-shadow);
+}
+
+.nb-btn {
+  border: 2px solid var(--nb-border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 2px 2px 0 0 var(--nb-shadow);
+  transition: transform 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+.nb-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-shadow);
+}
+
+.nb-btn:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 0 var(--nb-shadow);
+}
+
+.nb-pill {
+  border: 1.5px solid var(--nb-border);
+  border-radius: 4px;
+  padding: 0.25rem 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+@keyframes iq-fno-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fno-quick-transition {
+  animation: iq-fno-enter 300ms ease-out both;
 }
 
 /* ---------- 3. App utilities ---------- */

@@ -1,5 +1,6 @@
 import { Link } from "react-router";
 import { useCallback, useEffect, useState } from "react";
+import { useAdmin } from "@/context/AdminContext";
 import { getFnoSignals } from "@/lib/fno-engine.functions";
 import type { Signal } from "@/lib/fno-engine";
 import { SkeletonCard } from "@/components/Skeleton";
@@ -22,6 +23,7 @@ export default function FnoView({
   currency: string;
   focusSymbol?: string;
 }) {
+  const { isAdmin } = useAdmin();
   const fetchFn = getFnoSignals;
   const [signals, setSignals] = useState<Signal[]>([]);
   const [loading, setLoading] = useState(true);
@@ -76,10 +78,13 @@ export default function FnoView({
             if (!d) return;
             const err = d.lastError ?? d.authError;
             if (!d.configured) {
-              setUpstoxOfflineMsg("Upstox Market Data API credential is not connected in Admin Panel -> API Keys.");
+              setUpstoxOfflineMsg(
+                "Upstox Market Data API credential is not connected in Admin Panel -> API Keys.",
+              );
             } else if (d.statusCode === "TOKEN_EXPIRED" || d.authStatus === "EXPIRED") {
               setUpstoxOfflineMsg(
-                err || "Upstox Access Token has expired (03:30 AM IST cycle) — renew it in Admin Panel.",
+                err ||
+                  "Upstox Access Token has expired (03:30 AM IST cycle) — renew it in Admin Panel.",
               );
             } else if (
               d.statusCode === "APPROVAL_REQUIRED" ||
@@ -178,12 +183,14 @@ export default function FnoView({
             <PlugZap className="h-4 w-4 text-rose-400 shrink-0" />
             {upstoxOfflineMsg}
           </span>
-          <Link
-            to="/desktop/admin"
-            className="rounded-lg bg-rose-500 px-3 py-1 font-semibold text-white hover:bg-rose-600"
-          >
-            Open Admin Panel
-          </Link>
+          {isAdmin && (
+            <Link
+              to="/desktop/admin"
+              className="rounded-lg bg-rose-500 px-3 py-1 font-semibold text-white hover:bg-rose-600"
+            >
+              Open Admin Panel
+            </Link>
+          )}
         </div>
       )}
 
@@ -218,9 +225,7 @@ export default function FnoView({
               <div
                 key={s.symbol}
                 className={`rounded-2xl border p-5 ${
-                  isFocused
-                    ? "border-primary/60 bg-primary/5"
-                    : "border-border bg-surface/60"
+                  isFocused ? "border-primary/60 bg-primary/5" : "border-border bg-surface/60"
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">

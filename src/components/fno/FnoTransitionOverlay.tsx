@@ -82,6 +82,16 @@ export function FnoTransitionOverlay({
         {/* Glow ambient background effect */}
         <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-96 bg-primary/10 rounded-full blur-3xl pointer-events-none" />
 
+        <div className="w-full flex items-center justify-end mb-3">
+          <button
+            type="button"
+            onClick={onComplete}
+            className="nb-btn px-4 py-1.5 font-mono text-xs font-bold uppercase tracking-wider"
+          >
+            Skip Intro →
+          </button>
+        </div>
+
         {/* Header Ticker */}
         <div className="flex items-center gap-4 mb-6 rounded-full border border-border/80 bg-surface/80 px-4 py-1.5 text-xs shadow-glow">
           <div className="flex items-center gap-2">
@@ -106,7 +116,7 @@ export function FnoTransitionOverlay({
           F&amp;O LIVE <span className="text-primary">INSTITUTIONAL TERMINAL</span>
         </h2>
         <p className="mt-1 text-xs text-muted-foreground tracking-wide">
-          Direct Authorized Upstox Market Data Feed &amp; Confluence Signals
+          Indian F&amp;O Research Workstation &amp; Option Chain Analysis
         </p>
 
         {/* Interactive F&O Visual Elements (Calmer fade for reduced motion) */}
@@ -166,7 +176,9 @@ export function FnoTransitionOverlay({
                       } ${visible ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-2"}`}
                     >
                       <span className="text-left text-muted-foreground">{s.oiCe}</span>
-                      <span className="text-left font-bold text-emerald-400">₹{s.ce.toFixed(1)}</span>
+                      <span className="text-left font-bold text-emerald-400">
+                        ₹{s.ce.toFixed(1)}
+                      </span>
                       <span className="text-center font-bold text-foreground">
                         {s.strike} {s.isAtm ? "(ATM)" : ""}
                       </span>
@@ -192,11 +204,11 @@ export function FnoTransitionOverlay({
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
               <Activity className="h-3.5 w-3.5 text-primary animate-pulse" />
-              {activeStep === 0 && "Connecting to Upstox live market-data stream…"}
+              {activeStep === 0 && "Connecting to Indian F&O market-data stream…"}
               {activeStep === 1 && "Building real-time option chain matrix…"}
-              {activeStep === 2 && "Computing multi-timeframe CPR & Supertrend…"}
-              {activeStep === 3 && "Filtering A+ confluence sniper setups…"}
-              {activeStep === 4 && "Finalizing institutional workstation view…"}
+              {activeStep === 2 && "Computing EMA, VWAP & Supertrend levels…"}
+              {activeStep === 3 && "Checking all confluence & volatility risk gates…"}
+              {activeStep === 4 && "Finalizing F&O LIVE workstation view…"}
             </span>
             <span className="font-bold text-primary">{progress}%</span>
           </div>
@@ -220,4 +232,3 @@ export function FnoTransitionOverlay({
     </div>
   );
 }
-

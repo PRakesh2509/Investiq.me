@@ -1,90 +1,94 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { InstrumentConfig, WorkstationData } from "./types";
+import type { UnifiedFnoSignalState } from "./unifiedSignal";
 
 /**
- * Option premium / risk calculator state.
- * All derived numbers are pure functions of real inputs.
+ * Option risk calculator state derived directly from the shared UnifiedFnoSignalState.
+ * Never fabricates fallback premiums when the live feed is unavailable, and ensures
+ * recommended lot size strictly fits the stated budget.
  */
 export function useOptionCalculator(
   instrument: string,
   data: WorkstationData | null,
   cfg: InstrumentConfig,
+  unified?: UnifiedFnoSignalState,
 ) {
-  const [tradingCapital, setTradingCapital] = useState<number>(30000);
-  const [riskPct, setRiskPct] = useState<number>(1);
-  const [manualLots, setManualLots] = useState<number>(1);
+  const [tradingCapital, setTradingCapital] = useState<number>(50000);
+  const [riskPct, setRiskPct] = useState<number>(2);
+  const [manualLots, setManualLots] = useState<number | null>(null);
   const [customPremium, setCustomPremium] = useState<string>("");
   const [selectedContract, setSelectedContract] = useState<string>("");
 
   const prevInstrumentRef = useRef<string>(instrument);
 
-  // Reset manual overrides when switching instruments, and seed live premium from server
   useEffect(() => {
     if (prevInstrumentRef.current !== instrument) {
       prevInstrumentRef.current = instrument;
       setSelectedContract("");
       setCustomPremium("");
+      setManualLots(null);
       return;
     }
-    if (!data) return;
-    if (data.contractName && !selectedContract) {
-      setSelectedContract(data.contractName);
+    if (!unified) return;
+    if (unified.entryPrice > 0 && !customPremium) {
+      setCustomPremium(unified.entryPrice.toFixed(2));
     }
-    if (data.recommendedPremium > 0 && !customPremium) {
-      setCustomPremium(data.recommendedPremium.toFixed(2));
+    if (unified.contractName !== "—" && !selectedContract) {
+      setSelectedContract(unified.contractName);
     }
-  }, [instrument, data, selectedContract, customPremium]);
+  }, [instrument, unified, selectedContract, customPremium]);
 
-  // Section 6.2: Live premium from option chain; if custom is blank, use live recommendedPremium
-  const liveLtp = data?.recommendedPremium && data.recommendedPremium > 0 ? data.recommendedPremium : 115.0;
-  const premium = customPremium.trim() !== "" ? parseFloat(customPremium) || liveLtp : liveLtp;
+  const liveLtp =
+    unified && unified.feedAvailable && unified.entryPrice > 0 ? unified.entryPrice : 0;
+  const parsedCustom = customPremium.trim() !== "" ? parseFloat(customPremium) : NaN;
+  const premium = Number.isFinite(parsedCustom) && parsedCustom > 0 ? parsedCustom : liveLtp;
 
-  // Section 6.1: Dynamic lot size & budget
   const lotSize = data?.lotSize && data.lotSize > 0 ? data.lotSize : cfg.lotSize;
-  const maxBudget = Math.round(tradingCapital * (riskPct / 100));
+  const maxRiskBudget = Math.round(tradingCapital * (riskPct / 100));
 
-  // Recommended lots: largest whole number of lots whose premium * lotSize fits maxBudget
-  const costPerLot = premium * lotSize;
-  const recommendedLots = costPerLot > 0 ? Math.max(1, Math.floor(maxBudget / costPerLot)) : 1;
+  // Derive stopLoss & target cleanly from the unified signal (or standard 19% / 35% only on manually inspected strike)
+  const isSelectedUnifiedStrike =
+    Boolean(unified?.contractName && unified.contractName !== "—") &&
+    (selectedContract === "" || selectedContract === unified?.contractName);
+  const stopLoss =
+    isSelectedUnifiedStrike && unified && unified.stopLoss > 0
+      ? unified.stopLoss
+      : premium > 0
+        ? +(premium * 0.81).toFixed(2)
+        : 0;
+  const target =
+    isSelectedUnifiedStrike && unified && unified.target > 0
+      ? unified.target
+      : premium > 0
+        ? +(premium * 1.35).toFixed(2)
+        : 0;
 
-  // Active lots used for calculations
-  const activeLots = manualLots > 0 ? manualLots : recommendedLots;
+  const riskPerUnit = premium > 0 && stopLoss > 0 && premium > stopLoss ? premium - stopLoss : 0;
+  const rewardPerUnit = target > premium && premium > 0 ? target - premium : 0;
+
+  const costPerLot = premium > 0 ? Math.round(premium * lotSize) : 0;
+  const riskPerLot = riskPerUnit > 0 ? Math.round(riskPerUnit * lotSize) : 0;
+
+  // Recommended lots MUST strictly fit inside BOTH maxRiskBudget AND tradingCapital
+  const affordableByCapital = costPerLot > 0 ? Math.floor(tradingCapital / costPerLot) : 0;
+  const affordableByRisk = riskPerLot > 0 ? Math.floor(maxRiskBudget / riskPerLot) : 0;
+  const recommendedLots = Math.max(0, Math.min(affordableByCapital, affordableByRisk));
+  const budgetInsufficientForOneLot = premium > 0 && recommendedLots === 0;
+
+  const activeLots = manualLots !== null ? manualLots : recommendedLots;
   const totalQty = activeLots * lotSize;
   const capitalInvested = Math.round(totalQty * premium);
-
-  // Section 6.3:
-  // - Max downside loss at -20% SL cap
-  const maxLoss = Math.round(capitalInvested * 0.2);
+  const maxLoss = Math.round(totalQty * riskPerUnit);
+  const targetProfit = Math.round(totalQty * rewardPerUnit);
   const lossPct = tradingCapital > 0 ? ((maxLoss / tradingCapital) * 100).toFixed(1) : "0.0";
-
-  // - Profit locked at TP1 (50% qty at 1.5R = +30% gain)
-  const tp1Profit = Math.round(totalQty * 0.5 * premium * 0.3);
-
-  // - Return at TP2 (75% qty at 2.5R = +50% gain)
-  const tp2Profit = Math.round(totalQty * 0.75 * premium * 0.5);
-
-  // - Hero runner at TP3 (100% qty at >3.5R = +76% gain)
-  const tp3Profit = Math.round(totalQty * premium * 0.76);
-
-  // Section 6.4: Dynamic trailing SL engine
-  const [peakWatermark, setPeakWatermark] = useState<number>(premium);
-  useEffect(() => {
-    if (premium > peakWatermark) setPeakWatermark(premium);
-  }, [premium, peakWatermark]);
-
-  const tp1Price = +(premium * 1.3).toFixed(2);
-  const isTp1Hit = peakWatermark >= tp1Price;
-  // When TP1 is hit, move SL to entry (breakeven)
-  const trailingSl = isTp1Hit ? premium : +(premium * 0.8).toFixed(2);
 
   const handleSelectStrike = (strike: number, type: "CE" | "PE", ltp: number) => {
     const clean = instrument.replace(/[^A-Z0-9]/g, "");
-    const contractName = `${clean} ${strike} ${type}`;
-    setSelectedContract(contractName);
-    setCustomPremium(ltp.toFixed(2));
-    setPeakWatermark(ltp);
-    toast.success(`Selected ${contractName} @ ₹${ltp.toFixed(2)}`);
+    const contract = `${clean} ${strike} ${type}`;
+    setSelectedContract(contract);
+    setCustomPremium(ltp > 0 ? ltp.toFixed(2) : "");
+    toast.success(`Selected ${contract} @ ₹${ltp.toFixed(2)} for Risk Calculator`);
   };
 
   return {
@@ -93,24 +97,30 @@ export function useOptionCalculator(
     riskPct,
     setRiskPct,
     manualLots: activeLots,
-    setManualLots,
+    setManualLots: (lots: number) => setManualLots(Math.max(0, lots)),
+    resetToRecommended: () => setManualLots(null),
     recommendedLots,
+    budgetInsufficientForOneLot,
+    costPerLot,
+    riskPerLot,
     customPremium,
     setCustomPremium,
-    selectedContract: selectedContract || data?.contractName || `${cfg.tag} ATM CE`,
+    selectedContract:
+      selectedContract ||
+      (unified?.contractName && unified.contractName !== "—"
+        ? unified.contractName
+        : "No active strike"),
     premium,
+    stopLoss,
+    target,
     lotSize,
     totalQty,
     capitalInvested,
     maxLoss,
+    targetProfit,
     lossPct,
-    tp1Profit,
-    tp2Profit,
-    tp3Profit,
-    maxBudget,
-    trailingSl,
-    peakWatermark,
-    isTp1Hit,
+    tp2Profit: targetProfit,
+    maxBudget: maxRiskBudget,
     handleSelectStrike,
   };
 }

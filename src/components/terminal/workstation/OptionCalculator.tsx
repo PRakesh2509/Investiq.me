@@ -1,12 +1,21 @@
+import { AlertTriangle, Calculator, RotateCcw } from "lucide-react";
 import type { WorkstationData } from "./types";
 import type { OptionCalculatorState } from "./useOptionCalculator";
+import type { UnifiedFnoSignalState } from "./unifiedSignal";
 
+/**
+ * Risk & Position Size Calculator bound directly to UnifiedFnoSignalState.
+ * Recommended lot size never exceeds the user's capital/risk budget, and
+ * Max Loss & Target Profit are displayed prominently in Indian Rupees (₹).
+ */
 export function OptionCalculator({
   data,
+  unified,
   instrument,
   calc,
 }: {
   data: WorkstationData;
+  unified?: UnifiedFnoSignalState | null;
   instrument: string;
   calc: OptionCalculatorState;
 }) {
@@ -17,205 +26,247 @@ export function OptionCalculator({
     setRiskPct,
     manualLots,
     setManualLots,
+    resetToRecommended,
     recommendedLots,
+    budgetInsufficientForOneLot,
+    costPerLot,
+    riskPerLot,
     customPremium,
     setCustomPremium,
     selectedContract,
     premium,
+    stopLoss,
+    target,
     lotSize,
     totalQty,
     capitalInvested,
     maxLoss,
+    targetProfit,
     lossPct,
-    tp1Profit,
-    tp2Profit,
-    tp3Profit,
     maxBudget,
-    trailingSl,
-    peakWatermark,
-    isTp1Hit,
   } = calc;
 
-  const sym = data.currency || "₹";
+  const sym = unified?.currency || data.currency || "₹";
   const fmtLocale = sym === "$" ? "en-US" : "en-IN";
+  const isNoTrade = unified ? unified.verdict === "NO TRADE" : data.direction === "NO TRADE";
 
   return (
-    <div className="rounded-2xl border border-border bg-surface/60 p-4 shadow-lg backdrop-blur text-xs space-y-4">
-      <div className="flex items-center justify-between border-b border-border pb-2.5">
+    <section
+      aria-label="Risk Calculator"
+      className="nb-card rounded-xl border-2 border-border bg-card p-4 sm:p-5 space-y-4 text-[13px]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-border pb-3">
         <div className="flex items-center gap-2">
-          <h3 className="font-mono text-sm font-bold uppercase tracking-wider text-foreground">
-            OPTION PREMIUM CALCULATOR
-          </h3>
+          <Calculator className="h-5 w-5 text-primary" />
+          <div>
+            <h2 className="font-display text-base font-extrabold text-foreground">
+              Position Size &amp; Risk Calculator
+            </h2>
+            <p className="text-[13px] text-muted-foreground">
+              Synced with current {instrument} verdict · Max loss sized strictly to budget
+            </p>
+          </div>
         </div>
-        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-[10px] font-mono font-bold text-muted-foreground">
-          {instrument}
+        <span className="rounded border-2 border-border bg-muted/60 px-2.5 py-0.5 font-mono text-xs font-bold text-foreground">
+          1 Lot = {lotSize} Qty
         </span>
       </div>
 
-      {/* Trading Capital Input & Risk % (Section 6.1) */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-            TRADING CAPITAL ({sym}):
-          </label>
+      {isNoTrade && (
+        <div className="rounded-lg border-2 border-amber-500/60 bg-amber-500/10 p-3 text-[13px] text-amber-200 flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+          <div>
+            <strong className="font-bold">Signal Verdict is NO TRADE:</strong>{" "}
+            {unified?.failedGates.length
+              ? unified.failedGates.join(" ")
+              : "Setup filters did not pass."}{" "}
+            To test sizing manually, click any Call/Put LTP in Option Chain or enter a hypothetical
+            option premium below.
+          </div>
+        </div>
+      )}
+
+      {/* Trading Capital & Risk Tolerance */}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="block space-y-1.5">
+          <span className="font-mono text-xs font-bold uppercase text-muted-foreground">
+            Trading Capital ({sym})
+          </span>
           <input
             type="number"
+            min={1000}
+            step={1000}
             value={tradingCapital}
             onChange={(e) => setTradingCapital(Math.max(1000, Number(e.target.value) || 0))}
-            className="mt-1 w-full rounded-lg border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs font-bold text-foreground focus:border-primary focus:outline-none transition"
+            className="w-full rounded-lg border-2 border-border bg-background px-3 py-2 font-mono text-sm font-bold text-foreground focus:border-primary focus:outline-none"
           />
-        </div>
+        </label>
 
-        <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-            MAX RISK / TRADE:
-          </label>
-          <div className="mt-1 flex gap-1">
-            {[1, 1.5, 2].map((r) => (
-              <button
-                key={r}
-                onClick={() => setRiskPct(r)}
-                className={`flex-1 rounded-lg py-1.5 font-mono text-xs font-bold transition ${
-                  riskPct === r
-                    ? "bg-gradient-primary text-primary-foreground shadow-glow"
-                    : "border border-border bg-background/50 text-muted-foreground hover:bg-accent hover:text-foreground"
-                }`}
-              >
-                {r}%
-              </button>
-            ))}
+        <div className="space-y-1.5">
+          <span className="font-mono text-xs font-bold uppercase text-muted-foreground block">
+            Max Risk Per Trade (%)
+          </span>
+          <div className="flex gap-2">
+            {[1, 1.5, 2].map((r) => {
+              const active = riskPct === r;
+              return (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRiskPct(r)}
+                  className={`nb-btn flex-1 rounded-lg border-2 py-2 font-mono text-xs font-bold transition ${
+                    active
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background text-foreground hover:border-primary"
+                  }`}
+                >
+                  {r}%
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
-      {/* Suggested Lot Calculation (Section 6.1) */}
-      <div className="flex items-center justify-between rounded-xl border border-border bg-background/50 p-2.5 text-[11px] font-mono">
+      {/* Budget vs Recommended Lot Match Box */}
+      <div className="grid gap-3 sm:grid-cols-3 rounded-lg border-2 border-border bg-background/70 p-3.5 font-mono">
         <div>
-          <p className="text-muted-foreground">
-            MAX BUDGET ({riskPct}% OF {sym}{tradingCapital.toLocaleString(fmtLocale)}):
-          </p>
-          <p className="font-bold text-foreground">{sym}{maxBudget.toLocaleString(fmtLocale)}</p>
+          <div className="text-xs text-muted-foreground">Max Risk Budget ({riskPct}%)</div>
+          <div className="mt-0.5 text-base font-extrabold text-foreground">
+            {sym}
+            {maxBudget.toLocaleString(fmtLocale)}
+          </div>
         </div>
-        <div className="text-right">
-          <p className="text-[10px] uppercase text-muted-foreground">RECOMMENDED:</p>
-          <p className="rounded bg-surface px-2 py-0.5 text-[10px] font-bold text-emerald-400 border border-border">
-            USE {recommendedLots} LOT(S) ({recommendedLots * lotSize} QTY)
-          </p>
+        <div>
+          <div className="text-xs text-muted-foreground">Cost / Risk Per Lot</div>
+          <div className="mt-0.5 text-sm font-bold text-foreground">
+            {costPerLot > 0
+              ? `${sym}${Math.round(costPerLot).toLocaleString(fmtLocale)} / ${sym}${Math.round(riskPerLot).toLocaleString(fmtLocale)}`
+              : "—"}
+          </div>
+        </div>
+        <div>
+          <div className="text-xs text-muted-foreground">Budget-Safe Recommendation</div>
+          <div className="mt-0.5 text-base font-extrabold text-primary">
+            {recommendedLots} {recommendedLots === 1 ? "Lot" : "Lots"} ({recommendedLots * lotSize}{" "}
+            Qty)
+          </div>
         </div>
       </div>
 
-      {/* Manual Lot Selection */}
-      <div>
-        <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-          MANUAL LOTS SELECTOR:
-        </p>
-        <div className="mt-1.5 grid grid-cols-4 gap-2">
-          {[1, 2, 4, 10].map((l) => (
-            <button
-              key={l}
-              onClick={() => setManualLots(l)}
-              className={`rounded-lg py-1.5 font-mono text-xs font-bold transition ${
-                manualLots === l
-                  ? "bg-gradient-primary text-primary-foreground shadow-glow"
-                  : "border border-border bg-background/50 text-muted-foreground hover:bg-accent hover:text-foreground"
-              }`}
-            >
-              {l} Lot{l > 1 ? "s" : ""}
-            </button>
-          ))}
+      {budgetInsufficientForOneLot && premium > 0 && (
+        <div
+          role="alert"
+          className="rounded-lg border-2 border-destructive/60 bg-destructive/15 px-3.5 py-2.5 text-[13px] font-semibold text-destructive"
+        >
+          Your capital ({sym}
+          {tradingCapital.toLocaleString(fmtLocale)}) or risk budget ({sym}
+          {maxBudget.toLocaleString(fmtLocale)}) cannot accommodate even 1 lot safely (Cost: {sym}
+          {Math.round(costPerLot).toLocaleString(fmtLocale)}, Stop-Loss Risk: {sym}
+          {Math.round(riskPerLot).toLocaleString(fmtLocale)}). Recommended size is 0 lots.
         </div>
-      </div>
+      )}
 
-      {/* Contract & Live Premium Input (Section 6.2 & 6.3) */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-            SELECTED CONTRACT:
-          </label>
-          <input
-            type="text"
-            value={selectedContract}
-            readOnly
-            className="mt-1 w-full rounded-lg border border-border bg-background/40 px-2.5 py-1.5 font-mono text-xs font-bold text-foreground truncate"
-          />
+      {/* Manual Lot Selector & Contract Override */}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-xs font-bold uppercase text-muted-foreground">
+              Select Lots ({totalQty} Qty)
+            </span>
+            {manualLots !== recommendedLots && (
+              <button
+                type="button"
+                onClick={resetToRecommended}
+                className="inline-flex items-center gap-1 font-mono text-xs font-bold text-primary hover:underline"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset to {recommendedLots}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {[0, 1, 2, 4, 10].map((lots) => {
+              const active = manualLots === lots;
+              return (
+                <button
+                  key={lots}
+                  type="button"
+                  onClick={() => setManualLots(lots)}
+                  className={`nb-btn rounded-lg border-2 px-3 py-1.5 font-mono text-xs font-bold ${
+                    active
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background text-foreground hover:border-primary"
+                  }`}
+                >
+                  {lots} {lots === 1 ? "Lot" : "Lots"}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-            OPTION PREMIUM ({sym}):
-          </label>
+        <label className="block space-y-1.5">
+          <span className="font-mono text-xs font-bold uppercase text-muted-foreground">
+            Option Premium Entry ({sym}) — {selectedContract}
+          </span>
           <input
             type="number"
-            step="0.05"
-            placeholder={premium.toFixed(2)}
+            min={0}
+            step={0.5}
+            placeholder={premium > 0 ? String(premium) : "Enter option premium"}
             value={customPremium}
             onChange={(e) => setCustomPremium(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs font-bold text-emerald-400 focus:border-primary focus:outline-none transition"
+            className="w-full rounded-lg border-2 border-border bg-background px-3 py-2 font-mono text-sm font-bold text-foreground focus:border-primary focus:outline-none"
           />
-        </div>
+        </label>
       </div>
 
-      {/* Real Execution Breakdown (Section 6.3) */}
-      <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-background/50 p-3 text-[11px] font-mono">
-        <div>
-          <p className="text-muted-foreground">TOTAL QUANTITY:</p>
-          <p className="font-bold text-foreground">
-            {totalQty} Qty ({manualLots} Lot{manualLots > 1 ? "s" : ""})
-          </p>
-        </div>
-        <div>
-          <p className="text-muted-foreground">CAPITAL INVESTED:</p>
-          <p className="font-bold text-foreground">{sym}{capitalInvested.toLocaleString(fmtLocale)}</p>
-        </div>
-        <div>
-          <p className="text-rose-400">MAX DOWNSIDE (-20% SL):</p>
-          <p className="font-bold text-rose-400">
-            -{sym}{maxLoss.toLocaleString(fmtLocale)} ({lossPct}% capital)
-          </p>
-        </div>
-        <div>
-          <p className="text-emerald-400">TP1 PROFIT (50% QTY):</p>
-          <p className="font-bold text-emerald-400">+{sym}{tp1Profit.toLocaleString(fmtLocale)}</p>
-        </div>
-        <div>
-          <p className="text-emerald-400">TP2 PROFIT (75% QTY):</p>
-          <p className="font-bold text-emerald-400">+{sym}{tp2Profit.toLocaleString(fmtLocale)}</p>
-        </div>
-        <div>
-          <p className="text-primary">TP3 HERO RUNNER (100%):</p>
-          <p className="font-bold text-primary">+{sym}{tp3Profit.toLocaleString(fmtLocale)}</p>
-        </div>
-      </div>
-
-      {/* Dynamic Trailing SL Engine (Section 6.4) */}
-      <div className="rounded-xl border border-primary/30 bg-primary/5 p-3 text-[11px] font-mono space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="font-bold text-primary flex items-center gap-1.5">
-            ⚡ DYNAMIC TRAILING SL ENGINE:
-          </span>
-          <span className="rounded bg-surface px-2 py-0.5 text-[9px] font-bold text-muted-foreground border border-border">
-            PLAN (not a live order)
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2 text-muted-foreground">
-          <div>
-            PEAK WATERMARK: <strong className="text-foreground">{sym}{peakWatermark.toFixed(2)}</strong>
+      {/* Single Consistent Level & Rupee P/L Output */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 font-mono">
+        <div className="rounded-lg border-2 border-border bg-background/70 p-3">
+          <div className="text-xs text-muted-foreground">Capital Required</div>
+          <div className="mt-1 text-base font-extrabold text-foreground">
+            {sym}
+            {Math.round(capitalInvested).toLocaleString(fmtLocale)}
           </div>
-          <div>
-            ACTIVE TRAILING SL:{" "}
-            <strong className={isTp1Hit ? "text-emerald-400" : "text-rose-400"}>
-              {sym}{trailingSl.toFixed(2)} {isTp1Hit ? "(Breakeven)" : "(-20%)"}
-            </strong>
+          <div className="text-xs text-muted-foreground">
+            Entry: {premium > 0 ? `${sym}${premium.toFixed(2)}` : "—"}
           </div>
         </div>
 
-        <p className="text-[10px] text-muted-foreground">
-          {isTp1Hit
-            ? "✅ TP1 reached: Stop Loss automatically shifted to breakeven entry."
-            : "Waiting for TP1 target hit (+30% gain) to shift SL to breakeven entry."}
-        </p>
+        <div className="rounded-lg border-2 border-destructive/50 bg-destructive/10 p-3">
+          <div className="text-xs font-bold text-destructive">MAX LOSS AT STOP LOSS</div>
+          <div className="mt-1 text-lg font-extrabold text-destructive" data-testid="calc-max-loss">
+            -{sym}
+            {Math.round(maxLoss).toLocaleString(fmtLocale)}
+          </div>
+          <div className="text-xs text-muted-foreground">
+            Single SL: {stopLoss > 0 ? `${sym}${stopLoss.toFixed(2)}` : "—"} (-{lossPct}%)
+          </div>
+        </div>
+
+        <div className="rounded-lg border-2 border-success/50 bg-success/10 p-3">
+          <div className="text-xs font-bold text-success">TARGET PROFIT</div>
+          <div className="mt-1 text-lg font-extrabold text-success">
+            +{sym}
+            {Math.round(targetProfit).toLocaleString(fmtLocale)}
+          </div>
+          <div className="text-xs text-muted-foreground">
+            Single Target: {target > 0 ? `${sym}${target.toFixed(2)}` : "—"}
+          </div>
+        </div>
+
+        <div className="rounded-lg border-2 border-border bg-background/70 p-3">
+          <div className="text-xs text-muted-foreground">Risk-to-Reward</div>
+          <div className="mt-1 text-base font-extrabold text-foreground">
+            {maxLoss > 0 && targetProfit > 0
+              ? `1 : ${(targetProfit / maxLoss).toFixed(2)}`
+              : (unified?.riskRewardLabel ?? "—")}
+          </div>
+          <div className="text-xs text-muted-foreground">Research only · Pre-brokerage</div>
+        </div>
       </div>
-    </div>
+    </section>
   );
 }

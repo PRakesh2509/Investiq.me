@@ -1,5 +1,10 @@
-import { GLOBAL_TABS, NSE_TABS } from "./constants";
+import { NSE_TABS } from "./constants";
 
+/**
+ * Indian F&O instrument selector strip.
+ * Keeps strictly Indian NSE/BSE F&O contracts (NIFTY 50, BANK NIFTY, FIN NIFTY,
+ * SENSEX, MIDCAP NIFTY) and removes global US indices from F&O LIVE.
+ */
 export function InstrumentTabs({
   instrument,
   setInstrument,
@@ -8,46 +13,39 @@ export function InstrumentTabs({
   setInstrument: (v: string) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/60 px-4 py-2.5 text-xs backdrop-blur shadow-sm">
+    <div
+      role="tablist"
+      aria-label="Indian F&O Instruments"
+      className="nb-card flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-border bg-card px-4 py-2.5 text-[13px]"
+    >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-[11px] font-bold uppercase text-muted-foreground">
-          NSE F&amp;O:
+        <span className="font-mono text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          Indian F&amp;O:
         </span>
-        {NSE_TABS.map((t) => (
-          <button
-            key={t}
-            type="button"
-            onClick={() => setInstrument(t)}
-            className={`rounded-lg px-3 py-1 font-medium transition ${
-              instrument === t
-                ? "bg-gradient-primary text-primary-foreground font-bold shadow-glow"
-                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-            }`}
-          >
-            {t}
-          </button>
-        ))}
+        {NSE_TABS.map((t) => {
+          const active = instrument === t;
+          return (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setInstrument(t)}
+              className={`nb-btn rounded-lg border-2 px-3 py-1 font-mono text-[13px] font-bold transition ${
+                active
+                  ? "border-primary bg-primary text-primary-foreground shadow-[2px_2px_0px_0px_var(--nb-shadow)]"
+                  : "border-border bg-background/60 text-foreground hover:border-primary/60 hover:bg-muted/60"
+              }`}
+            >
+              {t}
+            </button>
+          );
+        })}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 sm:border-t-0 sm:pt-0">
-        <span className="font-mono text-[11px] font-bold uppercase text-cyan-400">
-          GLOBAL (TRADINGVIEW LIVE):
-        </span>
-        {GLOBAL_TABS.map((t) => (
-          <button
-            key={t}
-            type="button"
-            onClick={() => setInstrument(t)}
-            className={`rounded-lg px-3 py-1 font-medium transition ${
-              instrument === t
-                ? "bg-cyan-500 text-slate-950 font-bold shadow-glow"
-                : "border border-border/60 bg-background/50 text-foreground/80 hover:border-cyan-500/50 hover:bg-cyan-500/10 hover:text-cyan-300"
-            }`}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
+      <span className="font-mono text-xs font-semibold text-muted-foreground">
+        NSE · BSE Derivatives · IST
+      </span>
     </div>
   );
 }
