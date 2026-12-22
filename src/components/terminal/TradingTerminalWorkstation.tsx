@@ -400,6 +400,7 @@ export default function TradingTerminalWorkstation() {
                 isRefreshing={isRefreshing}
                 onRefresh={() => refresh()}
                 onSelectStrike={calc.handleSelectStrike}
+                onSelectExpiry={feed.setSelectedExpiry}
               />
 
               <SignalHistory

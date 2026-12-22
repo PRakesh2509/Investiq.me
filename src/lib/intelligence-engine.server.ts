@@ -1,5 +1,6 @@
 import { getInstrumentBars } from "./market-data-provider.server.ts";
 import { getVerifiedMarketNews } from "./market-news-service.server.ts";
+import { getLiveTick } from "./live-feed.server.ts";
 import { getUnifiedUpstoxStatus } from "./upstox-token-store.server.ts";
 import {
   computeAdaptiveRiskTS,
@@ -56,11 +57,12 @@ export async function getInstitutionalIntelligenceOverview(params: {
     }
   }
 
-  const [upstoxStatus, verifiedNews, dailyRes, intradayRes] = await Promise.all([
+  const [upstoxStatus, verifiedNews, dailyRes, intradayRes, liveTick] = await Promise.all([
     getUnifiedUpstoxStatus(),
     getVerifiedMarketNews(false).catch(() => []),
     getInstrumentBars({ symbol: cleanSym, range: "6mo", minutes: 1440 }).catch(() => null),
     getInstrumentBars({ symbol: cleanSym, range: "5d", minutes: 5 }).catch(() => null),
+    params.crisisReplayId ? Promise.resolve(null) : getLiveTick(cleanSym).catch(() => null),
   ]);
 
   let dataMode = upstoxStatus.configured ? "UPSTOX_CONNECTED_LIVE_RESEARCH" : "UPSTOX_DISCONNECTED";
@@ -91,7 +93,13 @@ export async function getInstitutionalIntelligenceOverview(params: {
     dataMode = `HISTORICAL_CRISIS_REPLAY:${activeCrisisMeta.crisis_id}`;
   }
 
-  const spotPrice = dailyBars.length > 0 ? dailyBars[dailyBars.length - 1].close : null;
+  const liveSpotPrice =
+    !params.crisisReplayId && liveTick && liveTick.price > 0
+      ? liveTick.price
+      : !params.crisisReplayId && intradayBars.length > 0
+        ? intradayBars[intradayBars.length - 1].close
+        : null;
+  const spotPrice = liveSpotPrice ?? (dailyBars.length > 0 ? dailyBars[dailyBars.length - 1].close : null);
 
   const regime = computeRegime9State(
     dailyBars,
@@ -115,7 +123,11 @@ export async function getInstitutionalIntelligenceOverview(params: {
   const crisisProb = regimeObj.regime_probabilities?.CRISIS ?? 0.05;
   const geopoliticsCrisis = evaluateCrisisIntelligenceTS(crisisEventsInput, rv20, crisisProb);
 
-  const predictions = computeGarchAndPredictionsTS(dailyBars, 5);
+  const rawPredictions = computeGarchAndPredictionsTS(dailyBars, 5);
+  const predictions =
+    spotPrice && rawPredictions && typeof rawPredictions === "object" && "spot_reference" in rawPredictions
+      ? { ...rawPredictions, spot_reference: spotPrice }
+      : rawPredictions;
   const adaptiveRisk = computeAdaptiveRiskTS(
     dailyBars,
     regimeObj.primary_regime ?? "SIDEWAYS",

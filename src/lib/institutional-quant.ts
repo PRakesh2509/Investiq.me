@@ -431,13 +431,13 @@ export function classifyGeopoliticalHeadlineTS(headline: string, summary = "", s
   const txt = `${headline} ${summary}`.toLowerCase();
   let eventType = "MACRO_EQUILIBRIUM";
   let impact = 0.25;
-  if (/war|missile|airstrike|military|conflict|escalation/.test(txt)) {
+  if (/\b(war|wars|warfare|missile|missiles|airstrike|airstrikes|military|conflict|escalation|invasion|sanctions)\b/.test(txt)) {
     eventType = "WAR_OR_MILITARY_ESCALATION";
     impact = 0.88;
-  } else if (/crude|brent|opec|hormuz|oil supply|pipeline/.test(txt)) {
+  } else if (/\b(crude|brent|opec|hormuz|oil supply|pipeline)\b/.test(txt)) {
     eventType = "OIL_AND_ENERGY_DISRUPTION";
     impact = 0.84;
-  } else if (/bank failure|insolvency|default|credit stress|liquidity crisis/.test(txt)) {
+  } else if (/\b(bank failure|insolvency|credit stress|liquidity crisis)\b/.test(txt)) {
     eventType = "BANKING_FAILURE_OR_CREDIT_STRESS";
     impact = 0.9;
   } else if (/\b(rbi|mpc|repo rate|fomc|federal reserve|rate cut|rate hike|monetary policy)\b/.test(txt)) {

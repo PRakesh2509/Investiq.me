@@ -255,4 +255,38 @@ describe("Combined F&O Live + Geeks View Fusion Engine", () => {
     assert.equal(text.includes("Buy Zone"), true);
     assert.equal(text.includes("Stop Loss"), true);
   });
+
+  it("caps physically impossible 0DTE Upstox instantaneous theta at the option premium", () => {
+    const expiryChain = makeStrikeChain(24605).map((r) => ({
+      ...r,
+      call: {
+        ...r.call,
+        ltp: 24.5,
+        delta: 0.52,
+        theta: -1632.23,
+        gamma: 0.004,
+        vega: 1.2,
+      },
+    }));
+    const res = analyzeCombinedFnoAndGreeks({
+      instrument: "NIFTY 50",
+      symbolTag: "NIFTY",
+      expiry: "2026-12-22",
+      spot: 24605,
+      lotSize: 65,
+      step: 50,
+      strikes: expiryChain,
+      ema9: 24595,
+      ema21: 24560,
+      vwap: 24580,
+      supertrendDir: "UP",
+      rsi14: 60,
+      volume: 10000,
+      pcr: 1.2,
+      maxPain: 24600,
+      timeToExpiryYears: 0.0005,
+      isMarketOpen: true,
+    });
+    assert.ok(Math.abs(res.summary.thetaPerDay ?? 0) <= 24.5);
+  });
 });

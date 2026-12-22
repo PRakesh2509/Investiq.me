@@ -51,6 +51,14 @@ describe("Institutional Quantitative Intelligence Engine (Modules 1-12 TS)", () 
     ]);
     const pSum = crisis.scenario_probabilities.reduce((a, b) => a + b.probability, 0);
     assert.ok(Math.abs(pSum - 1) < 0.01);
+
+    const benign = classifyGeopoliticalHeadlineTS(
+      "Azad Engineering vs MTAR Tech: Best defence stock forward guidance toward new awards",
+      "Hardware & software suppliers reward shareholders with steady growth.",
+      "LiveMint Markets",
+      0.72,
+    );
+    assert.equal(benign.event_type, "MACRO_EQUILIBRIUM");
   });
 
   it("produces GARCH family forecasts, walk-forward Brier scores, and enforces NO_TRADE in severe crisis", () => {

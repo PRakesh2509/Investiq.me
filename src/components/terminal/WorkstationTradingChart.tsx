@@ -323,8 +323,15 @@ export default function WorkstationTradingChart({
       priceLinesRef.current[key] = undefined;
     }
     if (activeTargetSeries) {
+      const lastBarClose = cleanBars[cleanBars.length - 1]?.close ?? entry ?? 0;
+      const isSpotScale = (price: number | undefined): price is number =>
+        typeof price === "number" &&
+        Number.isFinite(price) &&
+        price > 0 &&
+        (lastBarClose <= 0 || (price >= lastBarClose * 0.5 && price <= lastBarClose * 1.5));
+
       if (setupActive) {
-        if (typeof entry === "number" && entry > 0) {
+        if (isSpotScale(entry)) {
           priceLinesRef.current.entry = activeTargetSeries.createPriceLine({
             price: entry,
             color: "#38bdf8",
@@ -334,7 +341,7 @@ export default function WorkstationTradingChart({
             title: "ENTRY",
           });
         }
-        if (typeof tp1 === "number" && tp1 > 0) {
+        if (isSpotScale(tp1)) {
           priceLinesRef.current.tp1 = activeTargetSeries.createPriceLine({
             price: tp1,
             color: "#22c55e",
@@ -344,7 +351,7 @@ export default function WorkstationTradingChart({
             title: "TP1 (1.5R)",
           });
         }
-        if (typeof tp2 === "number" && tp2 > 0) {
+        if (isSpotScale(tp2)) {
           priceLinesRef.current.tp2 = activeTargetSeries.createPriceLine({
             price: tp2,
             color: "#10b981",
@@ -354,7 +361,7 @@ export default function WorkstationTradingChart({
             title: "TP2 (2.5R)",
           });
         }
-        if (typeof stopLoss === "number" && stopLoss > 0) {
+        if (isSpotScale(stopLoss)) {
           priceLinesRef.current.sl = activeTargetSeries.createPriceLine({
             price: stopLoss,
             color: "#ef4444",

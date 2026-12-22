@@ -33,10 +33,13 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
   const [barsFlags, setBarsFlags] = useState<DataQualityFlags | null>(null);
   const [barsLoading, setBarsLoading] = useState(true);
   const [barsError, setBarsError] = useState<string | null>(null);
+  const [selectedExpiry, setSelectedExpiry] = useState<string | undefined>(undefined);
 
-  // Guards against late responses for a previously selected instrument.
+  // Guards against late responses for a previously selected instrument or expiry.
   const activeInstrument = useRef(instrument);
   activeInstrument.current = instrument;
+  const activeExpiry = useRef(selectedExpiry);
+  activeExpiry.current = selectedExpiry;
 
   const loadIntelligence = useCallback(
     async (
@@ -74,10 +77,13 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
   );
 
   const loadData = useCallback(
-    async (inst: string, forceRefresh = false) => {
+    async (inst: string, forceRefresh = false, expiryOverride?: string) => {
       setIsRefreshing(true);
+      const expiryArg = expiryOverride !== undefined ? expiryOverride : activeExpiry.current;
       try {
-        const res = await fetchMarketData({ data: { instrument: inst } });
+        const res = await fetchMarketData({
+          data: { instrument: inst, expiry: expiryArg || undefined },
+        });
         if (activeInstrument.current !== inst) return;
         if (res?.ok) {
           setData(res as WorkstationData);
@@ -152,17 +158,29 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
     };
   }, [instrument, tf, fetchBars]);
 
-  // Quote + intelligence: load on instrument change and poll.
+  // Quote + intelligence: load on instrument/expiry change and poll.
   useEffect(() => {
+    setSelectedExpiry(undefined);
+    activeExpiry.current = undefined;
     setData(null);
     setError(null);
     setUpdatedAt(null);
     setIntelligence(null);
     setIntelligenceError(null);
-    void loadData(instrument);
+    void loadData(instrument, false, undefined);
     const id = setInterval(() => void loadData(instrument), REFRESH_INTERVAL_MS);
     return () => clearInterval(id);
   }, [instrument, loadData]);
+
+  const selectExpiry = useCallback(
+    (exp: string) => {
+      const next = exp.trim() || undefined;
+      setSelectedExpiry(next);
+      activeExpiry.current = next;
+      void loadData(instrument, true, next);
+    },
+    [instrument, loadData],
+  );
 
   const refresh = useCallback(
     (force = false) => loadData(instrument, force),
@@ -180,6 +198,8 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
     barsFlags,
     barsLoading,
     barsError,
+    selectedExpiry,
+    setSelectedExpiry: selectExpiry,
     refresh,
   };
 }

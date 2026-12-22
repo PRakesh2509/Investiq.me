@@ -972,7 +972,10 @@ function evaluateDirectionGeekScore(
     const sup: string[] = [];
     const opp: string[] = [];
     const absDelta = Math.abs(delta);
-    const dailyThetaPct = (Math.abs(theta) / optLtp) * 100;
+    // Bound 0DTE instantaneous theta magnitude by the option premium itself
+    const effectiveThetaAbs =
+      input.daysToExpiry < 1 ? Math.min(Math.abs(theta), optLtp) : Math.abs(theta);
+    const dailyThetaPct = (effectiveThetaAbs / optLtp) * 100;
 
     // Delta suitability (0.35 - 0.65 optimal directional sensitivity; too low OTM decays out)
     if (absDelta >= 0.4 && absDelta <= 0.65) {
@@ -1310,10 +1313,16 @@ function evaluateDirectionGeekScore(
   // ── COMPONENT F: Liquidity & Execution Quality (10%) ──────────────────────
   const targetOi = targetRow ? (isCe ? targetRow.ceOi : targetRow.peOi) : 0;
   const targetVol = targetRow ? (isCe ? targetRow.ceVolume : targetRow.peVolume) : 0;
-  const spreadPct = targetRow ? (isCe ? targetRow.ceSpreadPct : targetRow.peSpreadPct) : null;
   const bidPx = targetRow ? (isCe ? targetRow.ceBid : targetRow.peBid) : null;
   const askPx = targetRow ? (isCe ? targetRow.ceAsk : targetRow.peAsk) : null;
   const hasTwoSided = bidPx != null && askPx != null && bidPx > 0 && askPx >= bidPx;
+  const rawSpreadPct = targetRow ? (isCe ? targetRow.ceSpreadPct : targetRow.peSpreadPct) : null;
+  const spreadPct =
+    rawSpreadPct !== null && rawSpreadPct !== undefined
+      ? rawSpreadPct
+      : hasTwoSided
+        ? +(((askPx! - bidPx!) / ((askPx! + bidPx!) / 2)) * 100).toFixed(2)
+        : null;
 
   let liqComp: GeekComponentDetail;
   if (!targetRow || !optLtp || optLtp <= 0) {
@@ -1478,15 +1487,20 @@ function evaluateDirectionGeekScore(
       observed: `${effIv.toFixed(1)}%`,
     });
   }
-  if (theta !== null && optLtp && optLtp > 0 && (Math.abs(theta) / optLtp) * 100 > 4.5) {
-    riskGates.push({
-      gate_id: "theta_burn",
-      name: "Accelerated Theta Burn",
-      severity: "WARNING",
-      passed: false,
-      reason: `Daily Theta decay exceeds 4.5% of premium (${((Math.abs(theta) / optLtp) * 100).toFixed(1)}%).`,
-      observed: `${((Math.abs(theta) / optLtp) * 100).toFixed(1)}%/day`,
-    });
+  if (theta !== null && optLtp && optLtp > 0) {
+    const gatedThetaAbs =
+      input.daysToExpiry < 1 ? Math.min(Math.abs(theta), optLtp) : Math.abs(theta);
+    const thetaBurnPct = (gatedThetaAbs / optLtp) * 100;
+    if (thetaBurnPct > 4.5) {
+      riskGates.push({
+        gate_id: "theta_burn",
+        name: "Accelerated Theta Burn",
+        severity: "WARNING",
+        passed: false,
+        reason: `Daily Theta decay exceeds 4.5% of premium (${thetaBurnPct.toFixed(1)}%).`,
+        observed: `${thetaBurnPct.toFixed(1)}%/day`,
+      });
+    }
   }
 
   const hardRejects = riskGates.filter((g) => g.severity === "HARD_REJECT").map((g) => g.reason);

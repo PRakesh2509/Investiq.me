@@ -22,6 +22,7 @@ import {
 } from "../tradingview-global.server.ts";
 import { nextThursdayISO, classifyFreshness, type FreshnessStatus } from "../provider-utils.ts";
 import { tradingSessionService } from "../services/tradingSessionService.ts";
+import { computeTechnicalSnapshot } from "../services/fnoSignalAnalysisService.ts";
 import type { UpstoxTokenHealth } from "../workstation-config.ts";
 import { appUrl } from "../app-url.ts";
 import { calculateGreeks, calculateImpliedVolatility, calculateTimeToExpiryYears } from "../greeks-service.ts";
@@ -255,12 +256,24 @@ export async function getTerminalSnapshot(
   const lotSize = upstoxMeta?.lotSize ?? cfg.lotSize;
   const step = upstoxMeta?.step ?? cfg.step;
 
-  // 1. Fetch live tick & indicators from Upstox marketfeed + exact NSE holiday-aware session
+  // 1. Fetch live tick + real 5m intraday candles in parallel (so EMAs/VWAP/Supertrend/RSI
+  // reflect true market structure even on cold serverless starts)
   const nowDate = new Date();
   const nowMs = nowDate.getTime();
   const sessionInfo = tradingSessionService.getSessionInfo(nowDate, instrument);
-  const tick = await getLiveTick(cleanSym);
-  let spot = tick.price > 0 ? tick.price : 0;
+  const [tick, rawIntradayCandles] = await Promise.all([
+    getLiveTick(cleanSym),
+    fetchUpstoxChartCandles(cleanSym, "5d", 5).catch(() => null),
+  ]);
+  const intradayBars = (rawIntradayCandles ?? []).map((c) => ({
+    time: Math.floor(c.t / 1000),
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.price,
+    volume: c.volume,
+  }));
+  let spot = tick.price > 0 ? tick.price : intradayBars.length > 0 ? intradayBars[intradayBars.length - 1].close : 0;
   const change = tick.price > 0 ? tick.change : 0;
   const changePct = tick.price > 0 ? tick.changePct : 0;
   const isMarketOpen = sessionInfo.isMarketOpen;
@@ -277,6 +290,7 @@ export async function getTerminalSnapshot(
   let maxPain = spot;
   let chainGeneratedAtMs: number | null = null;
   let chainStale = false;
+  let chainFreshSpot = false;
   let callBuildup = tokenHealth.configured ? "Awaiting Upstox option chain" : "Connect Upstox API";
   let putBuildup = tokenHealth.configured ? "Awaiting Upstox option chain" : "Connect Upstox API";
 
@@ -286,8 +300,8 @@ export async function getTerminalSnapshot(
     if (expiryList && expiryList.length > 0) {
       expiries = expiryList;
       if (!expiry) {
-        const todayIso = new Date().toISOString().slice(0, 10);
-        expiry = expiryList.find((e) => e >= todayIso) ?? expiryList[0];
+        const todayIst = sessionInfo.istDateString;
+        expiry = expiryList.find((e) => e >= todayIst) ?? expiryList[0];
       }
     }
 
@@ -295,7 +309,10 @@ export async function getTerminalSnapshot(
     if (uiChain && uiChain.rows && uiChain.rows.length > 0) {
       recordUpstoxMarketDataSuccess(cleanSym);
       if (uiChain.expiry) expiry = uiChain.expiry;
-      if (uiChain.spot && uiChain.spot > 0 && spot <= 0) spot = uiChain.spot;
+      if (uiChain.spot && uiChain.spot > 0 && spot <= 0) {
+        spot = uiChain.spot;
+      }
+      chainFreshSpot = Boolean(uiChain.spot && uiChain.spot > 0 && !uiChain.stale);
       chainGeneratedAtMs = uiChain.generatedAt > 0 ? uiChain.generatedAt : null;
       chainStale = Boolean(uiChain.stale);
 
@@ -563,11 +580,16 @@ export async function getTerminalSnapshot(
     latestUpstox.statusCode === "APPROVAL_REQUIRED";
 
   // Compute honest fail-closed freshness before signal fusion
+  const tickUsedAndMissing = tick.unavailable === true && !chainFreshSpot;
   const oldestDataTs =
     chainGeneratedAtMs && !tick.unavailable && tick.timestamp > 0
       ? Math.min(chainGeneratedAtMs, tick.timestamp)
       : (chainGeneratedAtMs ?? (!tick.unavailable && tick.timestamp > 0 ? tick.timestamp : undefined));
-  const dataIsStale = isUnhealthy || chainStale || Boolean(tick.stale) || tick.unavailable === true;
+  const dataIsStale =
+    isUnhealthy ||
+    chainStale ||
+    (!tick.unavailable && Boolean(tick.stale)) ||
+    tickUsedAndMissing;
   const computedFreshness: FreshnessStatus = dataIsStale
     ? isMarketOpen
       ? "STALE"
@@ -581,6 +603,13 @@ export async function getTerminalSnapshot(
 
   // 3. Combined F&O Live + Geeks View Confluence & Strike Optimization Engine
   const hasRealMarketData = effectiveSpot > 0 && strikes.length > 0 && !isUnhealthy;
+  const candleTech =
+    intradayBars.length >= 30 ? computeTechnicalSnapshot(intradayBars, effectiveSpot) : null;
+  const useCandleTech = Boolean(candleTech?.available);
+  const candleLatestVol =
+    intradayBars.length > 0 ? intradayBars[intradayBars.length - 1].volume : 0;
+  const tickWarmTechnicalsOk =
+    !tick.unavailable && tick.ema9 > 0 && tick.ema21 > 0 && tick.ema9 !== tick.ema21;
   const fusion = analyzeCombinedFnoAndGreeks({
     instrument,
     symbolTag: cleanSym,
@@ -589,11 +618,18 @@ export async function getTerminalSnapshot(
     lotSize,
     step,
     strikes: fusionStrikes,
-    ema9: tick.ema9,
-    ema21: tick.ema21,
-    vwap: tick.vwap,
-    supertrendDir: tick.supertrend.direction,
-    volume: tick.volume,
+    ema9: useCandleTech ? (candleTech!.ema9 ?? tick.ema9) : tick.ema9,
+    ema21: useCandleTech ? (candleTech!.ema21 ?? tick.ema21) : tick.ema21,
+    vwap: useCandleTech ? (candleTech!.vwap ?? tick.vwap) : tick.vwap,
+    supertrendDir: useCandleTech
+      ? candleTech!.supertrendBullish === true
+        ? "UP"
+        : candleTech!.supertrendBullish === false
+          ? "DOWN"
+          : "FLAT"
+      : tick.supertrend.direction,
+    rsi14: useCandleTech ? candleTech!.rsi14 : undefined,
+    volume: candleLatestVol > 0 ? candleLatestVol : tick.volume,
     pcr,
     maxPain,
     timeToExpiryYears: calculateTimeToExpiryYears(expiry || nextThursdayISO()),
@@ -607,7 +643,7 @@ export async function getTerminalSnapshot(
     currencySymbol: cfg.currency,
     terminalUrl: appUrl("/desktop/terminal"),
     timestampIst: istNow,
-    technicalsAvailable: hasRealMarketData && !tick.unavailable && tick.ema9 > 0 && tick.ema21 > 0,
+    technicalsAvailable: hasRealMarketData && (useCandleTech || tickWarmTechnicalsOk),
   });
 
   const confluences: ConfluenceBreakdown = fusion.confluences;

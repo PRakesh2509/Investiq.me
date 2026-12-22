@@ -348,7 +348,7 @@ export function ChartPanel(props: {
               tp1={data.tp1}
               tp2={data.tp2}
               stopLoss={data.stopLoss}
-              setupActive={setupActive}
+              setupActive={setupActive && data.direction !== "NO TRADE"}
             />
           </>
         )}

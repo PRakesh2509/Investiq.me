@@ -207,11 +207,15 @@ function resolveSideGreeks(
     (Math.abs(side.delta) > 0.0001 || Math.abs(side.theta) > 0.0001);
 
   const ivPct = side.iv > 0 ? side.iv : 0;
+  // Cap physically impossible expiry-day instantaneous theta explosions (> option price) at -ltp
+  const boundTheta = (rawTheta: number) =>
+    side.ltp > 0 && rawTheta < 0 ? Math.max(-side.ltp, rawTheta) : rawTheta;
+
   if (hasProviderGreeks) {
     return {
       delta: side.delta as number,
       gamma: typeof side.gamma === "number" && Number.isFinite(side.gamma) ? side.gamma : 0,
-      theta: side.theta as number,
+      theta: boundTheta(side.theta as number),
       vega: typeof side.vega === "number" && Number.isFinite(side.vega) ? side.vega : 0,
       iv: ivPct,
       valid: ivPct > 0 || Math.abs(side.delta as number) > 0,
@@ -236,7 +240,7 @@ function resolveSideGreeks(
   return {
     delta: calc.delta,
     gamma: calc.gamma,
-    theta: calc.theta,
+    theta: boundTheta(calc.theta),
     vega: calc.vega,
     iv: ivPct,
     valid: true,

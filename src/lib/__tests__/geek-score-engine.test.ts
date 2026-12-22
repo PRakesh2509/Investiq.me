@@ -210,4 +210,40 @@ describe("InvestIQ AI Geek Score Engine (0–100)", () => {
     assert.equal(classifyGeekScore(18), "Poor Setup");
     assert.equal(classifyGeekScore(null), "NOT ASSESSED – INSUFFICIENT DATA");
   });
+
+  it("caps physically impossible 0DTE instantaneous theta burn and derives bid/ask spread when omitted", () => {
+    const bars = buildBars("UP", 60);
+    const spot = bars[bars.length - 1].close;
+    const strikes = buildChain(spot).map((s) => ({
+      ...s,
+      ceTheta: -1632.23,
+      peTheta: -1632.23,
+      ceLtp: 24.5,
+      peLtp: 24.5,
+      ceBid: 24.4,
+      ceAsk: 24.55,
+      peBid: 24.4,
+      peAsk: 24.55,
+      ceSpreadPct: undefined,
+      peSpreadPct: undefined,
+    }));
+    const res = computeGeekScoreAnalysis({
+      instrument: "NIFTY",
+      expiry: "2026-12-22",
+      spotPrice: spot,
+      lotSize: 65,
+      daysToExpiry: 0.05,
+      bars,
+      strikes,
+      pcrOi: 1.05,
+      maxPainStrike: Math.round(spot / 50) * 50,
+      supportWallStrike: Math.round(spot - 100),
+      resistanceWallStrike: Math.round(spot + 100),
+      atmIv: 14.0,
+    });
+    const ceThetaPct = Number(res.directions.CE.components.greeks_exposure.inputs.dailyThetaPct);
+    const ceSpreadPct = Number(res.directions.CE.components.liquidity_execution.inputs.spreadPct);
+    assert.ok(Number.isFinite(ceThetaPct) && ceThetaPct <= 100, `Expected <=100%/day, got ${ceThetaPct}`);
+    assert.ok(Number.isFinite(ceSpreadPct) && ceSpreadPct > 0 && ceSpreadPct < 1, `Expected tight derived spread, got ${ceSpreadPct}`);
+  });
 });

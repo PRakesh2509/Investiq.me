@@ -1130,7 +1130,7 @@ export async function getWorkerGeekView(params: {
   const geekScoreHistory =
     geekScore.data_quality.status !== "STALE" &&
     geekScore.eligibility_status !== "NOT_ASSESSED_INSUFFICIENT_DATA"
-      ? appendRolling(geekScoreHistoryCache, code, {
+      ? appendRolling(geekScoreHistoryCache, `${code}:GEEK_VIEW`, {
           ts: tsIso,
           spot,
           ce_score: geekScore.CE_score,
@@ -1138,7 +1138,7 @@ export async function getWorkerGeekView(params: {
           market_regime: geekScore.market_regime,
           eligibility_status: geekScore.eligibility_status,
         })
-      : (geekScoreHistoryCache.get(code) ?? []);
+      : (geekScoreHistoryCache.get(`${code}:GEEK_VIEW`) ?? []);
 
   return {
     available: true,
@@ -1545,6 +1545,11 @@ export async function getWorkerQuantTerminal(params: {
     const now = new Date();
     const dteTerm = Math.max(0.05, +greeksSnapshot.daysToExpiry.toFixed(2));
     const lotTerm = resolveLotSize(code, wsName);
+    const propPointMap = new Map(greeksSnapshot.points.map((pt) => [pt.strike, pt]));
+    const termPcrVolume =
+      marketSnapshot.totalCallVolume > 0
+        ? +(marketSnapshot.totalPutVolume / marketSnapshot.totalCallVolume).toFixed(2)
+        : null;
     const termGeekScore = computeGeekScoreAnalysis({
       instrument: code,
       expiry: marketSnapshot.expiryDate,
@@ -1553,33 +1558,53 @@ export async function getWorkerQuantTerminal(params: {
       daysToExpiry: dteTerm,
       bars: marketSnapshot.bars,
       latestBarCompleted: !session.isMarketOpen || marketSnapshot.bars.length > 25,
-      strikes: marketSnapshot.rows.map((rRow) => ({
-        strike: rRow.strike,
-        isAtm: rRow.isAtm,
-        ceLtp: rRow.call.ltp,
-        peLtp: rRow.put.ltp,
-        ceBid: rRow.call.bid,
-        ceAsk: rRow.call.ask,
-        peBid: rRow.put.bid,
-        peAsk: rRow.put.ask,
-        ceOi: rRow.call.openInterest,
-        peOi: rRow.put.openInterest,
-        ceOiChange: rRow.call.oiChange,
-        peOiChange: rRow.put.oiChange,
-        ceVolume: rRow.call.volume,
-        peVolume: rRow.put.volume,
-        ceIv: rRow.call.impliedVolatility > 0 ? rRow.call.impliedVolatility : null,
-        peIv: rRow.put.impliedVolatility > 0 ? rRow.put.impliedVolatility : null,
-        ceDelta: rRow.call.delta,
-        peDelta: rRow.put.delta,
-        ceGamma: rRow.call.gamma,
-        peGamma: rRow.put.gamma,
-        ceTheta: rRow.call.theta,
-        peTheta: rRow.put.theta,
-        ceVega: rRow.call.vega,
-        peVega: rRow.put.vega,
-      })),
+      strikes: marketSnapshot.rows.map((rRow) => {
+        const pt = propPointMap.get(rRow.strike);
+        const ceSpread =
+          rRow.call.bid != null &&
+          rRow.call.ask != null &&
+          rRow.call.bid > 0 &&
+          rRow.call.ask >= rRow.call.bid
+            ? +(((rRow.call.ask - rRow.call.bid) / ((rRow.call.ask + rRow.call.bid) / 2)) * 100).toFixed(2)
+            : null;
+        const peSpread =
+          rRow.put.bid != null &&
+          rRow.put.ask != null &&
+          rRow.put.bid > 0 &&
+          rRow.put.ask >= rRow.put.bid
+            ? +(((rRow.put.ask - rRow.put.bid) / ((rRow.put.ask + rRow.put.bid) / 2)) * 100).toFixed(2)
+            : null;
+        return {
+          strike: rRow.strike,
+          isAtm: rRow.isAtm,
+          ceLtp: rRow.call.ltp,
+          peLtp: rRow.put.ltp,
+          ceBid: rRow.call.bid,
+          ceAsk: rRow.call.ask,
+          peBid: rRow.put.bid,
+          peAsk: rRow.put.ask,
+          ceOi: rRow.call.openInterest,
+          peOi: rRow.put.openInterest,
+          ceOiChange: rRow.call.oiChange,
+          peOiChange: rRow.put.oiChange,
+          ceVolume: rRow.call.volume,
+          peVolume: rRow.put.volume,
+          ceIv: pt && pt.callIv > 0 ? pt.callIv : rRow.call.impliedVolatility > 0 ? rRow.call.impliedVolatility : null,
+          peIv: pt && pt.putIv > 0 ? pt.putIv : rRow.put.impliedVolatility > 0 ? rRow.put.impliedVolatility : null,
+          ceDelta: pt ? pt.callDelta : rRow.call.delta,
+          peDelta: pt ? pt.putDelta : rRow.put.delta,
+          ceGamma: pt ? pt.callGamma : rRow.call.gamma,
+          peGamma: pt ? pt.putGamma : rRow.put.gamma,
+          ceTheta: pt ? pt.callTheta : rRow.call.theta,
+          peTheta: pt ? pt.putTheta : rRow.put.theta,
+          ceVega: pt ? pt.callVega : rRow.call.vega,
+          peVega: pt ? pt.putVega : rRow.put.vega,
+          ceSpreadPct: ceSpread,
+          peSpreadPct: peSpread,
+        };
+      }),
       pcrOi: marketSnapshot.pcr,
+      pcrVolume: termPcrVolume,
       maxPainStrike: marketSnapshot.maxPainStrike,
       supportWallStrike: combined.positioning.highestPutOiStrike,
       resistanceWallStrike: combined.positioning.highestCallOiStrike,
@@ -1591,7 +1616,7 @@ export async function getWorkerQuantTerminal(params: {
     const termGeekHist =
       termGeekScore.data_quality.status !== "STALE" &&
       termGeekScore.eligibility_status !== "NOT_ASSESSED_INSUFFICIENT_DATA"
-        ? appendRolling(geekScoreHistoryCache, code, {
+        ? appendRolling(geekScoreHistoryCache, `${code}:TERMINAL`, {
             ts: now.toISOString(),
             spot: marketSnapshot.underlyingPrice,
             ce_score: termGeekScore.CE_score,
@@ -1599,7 +1624,7 @@ export async function getWorkerQuantTerminal(params: {
             market_regime: termGeekScore.market_regime,
             eligibility_status: termGeekScore.eligibility_status,
           })
-        : (geekScoreHistoryCache.get(code) ?? []);
+        : (geekScoreHistoryCache.get(`${code}:TERMINAL`) ?? []);
 
     return {
       available: true,

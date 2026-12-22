@@ -882,24 +882,29 @@ export async function fetchUpstoxCandles(
   const key = await resolveUpstoxInstrumentKey(symbolOrKey, tok);
   if (!key) return [];
 
+  const hasIntradayMinutes =
+    Number.isFinite(intervalMinutes) && intervalMinutes > 0 && intervalMinutes < 1440;
   const isDaily =
-    range === "1mo" ||
-    range === "3mo" ||
-    range === "6mo" ||
-    range === "1y" ||
-    intervalMinutes >= 1440;
+    !hasIntradayMinutes &&
+    (range === "1mo" ||
+      range === "3mo" ||
+      range === "6mo" ||
+      range === "1y" ||
+      intervalMinutes >= 1440);
   const now = new Date();
-  const toDate = now.toISOString().slice(0, 10);
+  const istShiftMs = 330 * 60_000;
+  const istNow = new Date(now.getTime() + istShiftMs);
+  const toDate = istNow.toISOString().slice(0, 10);
   const daysMap: Record<string, number> = {
     "1d": 2,
     "5d": 7,
-    "1mo": 35,
+    "1mo": hasIntradayMinutes ? 28 : 35,
     "3mo": 95,
     "6mo": 185,
     "1y": 365,
   };
   const lookbackDays = daysMap[range] ?? (isDaily ? 180 : 7);
-  const fromDate = new Date(now.getTime() - lookbackDays * 86_400_000).toISOString().slice(0, 10);
+  const fromDate = new Date(istNow.getTime() - lookbackDays * 86_400_000).toISOString().slice(0, 10);
 
   let unit: "days" | "hours" | "minutes" = "minutes";
   let intervalVal = Math.max(1, Math.min(30, Math.round(intervalMinutes) || 5));
@@ -947,9 +952,13 @@ export async function fetchUpstoxCandles(
     v2Merged.set(b.time, b);
   }
   let bars = [...v2Merged.values()].sort((a, b) => a.time - b.time);
-  if (!isDaily && intervalMinutes > 1 && v2Interval === "1minute") {
-    const factor = intervalMinutes >= 60 ? 60 : Math.max(1, Math.min(30, intervalMinutes));
-    bars = aggregateBars(bars, factor);
+  if (!isDaily && intervalMinutes > 1) {
+    if (v2Interval === "1minute") {
+      const factor = intervalMinutes >= 60 ? 60 : Math.max(1, Math.min(30, intervalMinutes));
+      bars = aggregateBars(bars, factor);
+    } else if (v2Interval === "30minute" && intervalMinutes >= 60) {
+      bars = aggregateBars(bars, Math.max(2, Math.round(intervalMinutes / 30)));
+    }
   }
   return bars;
 }
