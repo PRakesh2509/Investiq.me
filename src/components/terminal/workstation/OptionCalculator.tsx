@@ -55,10 +55,14 @@ export function OptionCalculator({
       {/* Trading Capital Input & Risk % (Section 6.1) */}
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
+          <label
+            htmlFor="calc-trading-capital"
+            className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium"
+          >
             TRADING CAPITAL ({sym}):
           </label>
           <input
+            id="calc-trading-capital"
             type="number"
             value={tradingCapital}
             onChange={(e) => setTradingCapital(Math.max(1000, Number(e.target.value) || 0))}
@@ -67,13 +71,15 @@ export function OptionCalculator({
         </div>
 
         <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
+          <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium block">
             MAX RISK / TRADE:
-          </label>
-          <div className="mt-1 flex gap-1">
+          </span>
+          <div className="mt-1 flex gap-1" role="group" aria-label="Max risk per trade percentage">
             {[1, 1.5, 2].map((r) => (
               <button
                 key={r}
+                type="button"
+                aria-pressed={riskPct === r}
                 onClick={() => setRiskPct(r)}
                 className={`flex-1 rounded-lg py-1.5 font-mono text-xs font-bold transition ${
                   riskPct === r
@@ -98,21 +104,31 @@ export function OptionCalculator({
         </div>
         <div className="text-right">
           <p className="text-[10px] uppercase text-muted-foreground">RECOMMENDED:</p>
-          <p className="rounded bg-surface px-2 py-0.5 text-[10px] font-bold text-emerald-400 border border-border">
-            USE {recommendedLots} LOT(S) ({recommendedLots * lotSize} QTY)
+          <p
+            className={`rounded bg-surface px-2 py-0.5 text-[10px] font-bold border border-border ${
+              recommendedLots > 0 ? "text-emerald-400" : "text-amber-300"
+            }`}
+          >
+            {premium <= 0
+              ? "NO CONTRACT / PREMIUM"
+              : recommendedLots > 0
+                ? `USE ${recommendedLots} LOT(S) (${recommendedLots * lotSize} QTY)`
+                : "0 LOTS (1 LOT EXCEEDS RISK BUDGET)"}
           </p>
         </div>
       </div>
 
       {/* Manual Lot Selection */}
       <div>
-        <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
+        <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium block">
           MANUAL LOTS SELECTOR:
-        </p>
-        <div className="mt-1.5 grid grid-cols-4 gap-2">
+        </span>
+        <div className="mt-1.5 grid grid-cols-4 gap-2" role="group" aria-label="Manual lots selector">
           {[1, 2, 4, 10].map((l) => (
             <button
               key={l}
+              type="button"
+              aria-pressed={manualLots === l}
               onClick={() => setManualLots(l)}
               className={`rounded-lg py-1.5 font-mono text-xs font-bold transition ${
                 manualLots === l
@@ -129,10 +145,14 @@ export function OptionCalculator({
       {/* Contract & Live Premium Input (Section 6.2 & 6.3) */}
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
+          <label
+            htmlFor="calc-selected-contract"
+            className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium"
+          >
             SELECTED CONTRACT:
           </label>
           <input
+            id="calc-selected-contract"
             type="text"
             value={selectedContract}
             readOnly
@@ -141,19 +161,29 @@ export function OptionCalculator({
         </div>
 
         <div>
-          <label className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
+          <label
+            htmlFor="calc-option-premium"
+            className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium"
+          >
             OPTION PREMIUM ({sym}):
           </label>
           <input
+            id="calc-option-premium"
             type="number"
             step="0.05"
-            placeholder={premium.toFixed(2)}
+            placeholder={premium > 0 ? premium.toFixed(2) : "Enter or pick strike"}
             value={customPremium}
             onChange={(e) => setCustomPremium(e.target.value)}
             className="mt-1 w-full rounded-lg border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs font-bold text-emerald-400 focus:border-primary focus:outline-none transition"
           />
         </div>
       </div>
+      {premium <= 0 && (
+        <p role="status" className="text-[10px] font-mono text-amber-300">
+          No active trade premium from live signal — select a strike from Option Chain below or type
+          a custom option premium to model position sizing.
+        </p>
+      )}
 
       {/* Real Execution Breakdown (Section 6.3) */}
       <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-background/50 p-3 text-[11px] font-mono">

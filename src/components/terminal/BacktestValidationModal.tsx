@@ -1,5 +1,6 @@
-import { useState, type ChangeEvent } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Shield,
   Upload,
@@ -23,6 +24,15 @@ export default function BacktestValidationModal({
 }: BacktestValidationModalProps) {
   const [csvReport, setCsvReport] = useState<CsvBacktestReport | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen || !report) return null;
 
@@ -57,45 +67,57 @@ export default function BacktestValidationModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="backtest-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in duration-200"
+    >
       <div className="relative w-full max-w-5xl rounded-2xl border border-border bg-surface p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto font-mono text-xs">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border pb-3">
           <div className="flex items-center gap-2">
-            <Award className="h-5 w-5 text-primary" />
+            <Award className="h-5 w-5 text-primary" aria-hidden="true" />
             <div>
-              <h2 className="text-base font-bold text-foreground">
-                HISTORICAL MODEL VALIDATION &amp; ALPHA BENCHMARK
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="backtest-modal-title" className="text-base font-bold text-foreground">
+                  ILLUSTRATIVE STATIC BENCHMARK &amp; CSV BACKTEST
+                </h2>
+                <span className="rounded border border-fuchsia-500/50 bg-fuchsia-500/10 px-2 py-0.5 text-[10px] font-bold uppercase text-fuchsia-300">
+                  ILLUSTRATIVE · NOT EMPIRICAL
+                </span>
+              </div>
               <p className="text-[11px] text-muted-foreground">
-                Phase 10: Event-Driven Walk-Forward Backtesting ({instrument} • {testPeriod})
+                Static reference comparison ({instrument} • {testPeriod}) + offline CSV simulator
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close benchmark report"
             className="rounded-lg p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground transition"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Executive Empirical Finding */}
-        <div className="rounded-xl border border-primary/30 bg-primary/10 p-3.5 space-y-2 text-primary-foreground">
-          <div className="flex items-center gap-2 font-bold text-sm text-primary">
-            <Zap className="h-4 w-4" />
-            <span>Key Research Finding</span>
+        {/* Explicit Illustrative / Non-Empirical Warning Banner */}
+        <div
+          role="note"
+          aria-label="Static benchmark disclaimer"
+          className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-3.5 space-y-2 text-amber-200"
+        >
+          <div className="flex items-center gap-2 font-bold text-sm text-amber-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>ILLUSTRATIVE STATIC REFERENCE MODEL — NOT LIVE BACKTEST EVIDENCE</span>
           </div>
           <p className="text-xs text-foreground/90 leading-relaxed">
-            {comparativeInsight.honestEvidenceSummary}
+            {report.disclaimer} {comparativeInsight.honestEvidenceSummary}
           </p>
-          <div className="flex flex-wrap gap-4 pt-1 text-[11px] text-primary">
-            <span>
-              • <strong>Greeks Alpha:</strong> {comparativeInsight.greeksAlphaImprovement}
-            </span>
-            <span>
-              • <strong>Macro News Alpha:</strong> {comparativeInsight.newsAlphaImprovement}
-            </span>
+          <div className="flex flex-wrap gap-4 pt-1 text-[11px] text-amber-300/90">
+            <span>• {comparativeInsight.greeksAlphaImprovement}</span>
+            <span>• {comparativeInsight.newsAlphaImprovement}</span>
           </div>
         </div>
 
@@ -121,9 +143,8 @@ export default function BacktestValidationModal({
                 return (
                   <tr
                     key={m.modelId}
-                    className={`transition ${
-                      isUnified ? "bg-primary/10 font-bold" : "hover:bg-accent/20"
-                    }`}
+                    className={`transition ${isUnified ? "bg-primary/10 font-bold" : "hover:bg-accent/20"
+                      }`}
                   >
                     <td className="p-3">
                       <div className="font-bold text-foreground flex items-center gap-1.5">

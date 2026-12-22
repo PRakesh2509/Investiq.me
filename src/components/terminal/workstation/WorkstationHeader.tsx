@@ -140,12 +140,13 @@ export function WorkstationHeader({
           }`}
         >
           <span
+            aria-hidden="true"
             className={`h-2 w-2 rounded-full ${
               data?.isMarketOpen ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
             }`}
           />
           {data?.marketSessionText ?? "CONNECTING…"}
-          <DataQualityBadges flags={stale ? { ...data, freshnessStatus: "stale" } : data} />
+          <DataQualityBadges flags={stale ? { ...data, freshnessStatus: "STALE" } : data} />
         </span>
 
         {/* Live Tick Updates (Requirement 3) */}

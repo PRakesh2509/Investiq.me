@@ -151,6 +151,8 @@ export interface TradeScoringInput {
     canGenerateFreshCandidates: boolean;
     phase: string;
   };
+  /** Optional evaluation reference clock (epoch ms) for deterministic tests/backtests. */
+  nowMs?: number;
   // Custom weights override
   customWeights?: Partial<ScoringWeights>;
 }
@@ -196,7 +198,10 @@ export function calculateTradeScore(input: TradeScoringInput): TradeScoringResul
     ...(input.customWeights ?? {}),
   };
 
-  const nowMs = Date.now();
+  const nowMs =
+    typeof input.nowMs === "number" && Number.isFinite(input.nowMs) && input.nowMs > 0
+      ? input.nowMs
+      : Date.now();
   const factorBreakdowns: FactorBreakdown[] = [];
   const factorDataQuality: TradeScoringResult["factorDataQuality"] = [];
   const bullishFactors: string[] = [];
@@ -872,6 +877,6 @@ export function calculateTradeScore(input: TradeScoringInput): TradeScoringResul
     riskChecks,
     allHardRiskPassed,
     scoringVersion: "v3.0-7Factor-DataIntegrity",
-    evaluationTimestamp: new Date().toISOString(),
+    evaluationTimestamp: new Date(nowMs).toISOString(),
   };
 }

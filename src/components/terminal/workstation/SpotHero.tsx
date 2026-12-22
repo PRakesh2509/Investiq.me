@@ -27,7 +27,10 @@ export function SpotHero({
           <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-mono font-bold text-cyan-400">
             {data.dataSource ?? "Server feed"}
           </span>
-          <DataQualityBadges flags={stale ? { ...data, freshnessStatus: "stale" } : data} />
+          <DataQualityBadges
+            flags={stale ? { ...data, freshnessStatus: "STALE" } : data}
+            marketClosed={!data.isMarketOpen}
+          />
         </div>
         <p className="mt-0.5 text-[11px] sm:text-xs font-semibold tracking-wider uppercase text-muted-foreground">
           MULTI-PIVOT CONFLUENCE &amp; INSTITUTIONAL OPTION ORDERFLOW ENGINE

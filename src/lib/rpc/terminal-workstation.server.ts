@@ -20,10 +20,11 @@ import {
   getUsMarketSessionInfo,
   resolveGlobalSpec,
 } from "../tradingview-global.server.ts";
-import { nextThursdayISO, type FreshnessStatus } from "../provider-utils.ts";
+import { nextThursdayISO, classifyFreshness, type FreshnessStatus } from "../provider-utils.ts";
+import { tradingSessionService } from "../services/tradingSessionService.ts";
 import type { UpstoxTokenHealth } from "../workstation-config.ts";
 import { appUrl } from "../app-url.ts";
-import { calculateGreeks, calculateTimeToExpiryYears } from "../greeks-service.ts";
+import { calculateGreeks, calculateImpliedVolatility, calculateTimeToExpiryYears } from "../greeks-service.ts";
 import {
   analyzeCombinedFnoAndGreeks,
   type CombinedFnoGreekSummary,
@@ -33,7 +34,6 @@ import {
 export * from "../workstation-config.ts";
 import {
   WORKSTATION_INSTRUMENTS,
-  INSTRUMENT_PROFILES,
   type ConfluenceSignalItem,
   type ConfluenceBreakdown,
   type GlobalTvBoardItem,
@@ -43,128 +43,6 @@ import {
   type WorkstationBar,
   type TerminalBarsResult,
 } from "../workstation-config.ts";
-
-/**
- * Historical signals store for computing verified Win Rate and Profit Factor.
- */
-const SIGNAL_HISTORY_DB: Record<string, ConfluenceSignalItem[]> = {
-  "NIFTY 50": [
-    {
-      id: "sig_nifty_1",
-      type: "BUY CE",
-      contract: "NIFTY 24600 CE",
-      timeStr: "11:15 AM IST",
-      spot: 24580.4,
-      entryPrice: 124.5,
-      exitPrice: 186.75,
-      rationale: "Bullish BOS breakout @ 24580 + VWAP reclaim + Call OI expansion",
-      target: 186.75,
-      stop: 99.6,
-      status: "TARGET HIT",
-      pnlPoints: 62.25,
-    },
-    {
-      id: "sig_nifty_2",
-      type: "BUY PE",
-      contract: "NIFTY 24700 PE",
-      timeStr: "02:10 PM IST",
-      spot: 24720.0,
-      entryPrice: 135.0,
-      exitPrice: 202.5,
-      rationale: "Rejection at Daily R1 + EMA9<EMA21 + Heavy Call Writing buildup",
-      target: 202.5,
-      stop: 108.0,
-      status: "TARGET HIT",
-      pnlPoints: 67.5,
-    },
-    {
-      id: "sig_nifty_3",
-      type: "BUY CE",
-      contract: "NIFTY 24550 CE",
-      timeStr: "09:45 AM IST",
-      spot: 24540.2,
-      entryPrice: 140.0,
-      exitPrice: 112.0,
-      rationale: "Opening Range Breakout attempt",
-      target: 210.0,
-      stop: 112.0,
-      status: "STOP HIT",
-      pnlPoints: -28.0,
-    },
-    {
-      id: "sig_nifty_4",
-      type: "BUY CE",
-      contract: "NIFTY 24650 CE",
-      timeStr: "10:30 AM IST",
-      spot: 24630.0,
-      entryPrice: 110.0,
-      exitPrice: 165.0,
-      rationale: "Supertrend Bullish Flip + Institutional Call Accumulation",
-      target: 165.0,
-      stop: 88.0,
-      status: "TARGET HIT",
-      pnlPoints: 55.0,
-    },
-    {
-      id: "sig_nifty_5",
-      type: "BUY PE",
-      contract: "NIFTY 24600 PE",
-      timeStr: "01:25 PM IST",
-      spot: 24610.5,
-      entryPrice: 95.0,
-      exitPrice: 142.5,
-      rationale: "Break below VWAP floor + Put unwinding",
-      target: 142.5,
-      stop: 76.0,
-      status: "TARGET HIT",
-      pnlPoints: 47.5,
-    },
-    {
-      id: "sig_nifty_6",
-      type: "BUY CE",
-      contract: "NIFTY 24700 CE",
-      timeStr: "11:50 AM IST",
-      spot: 24680.0,
-      entryPrice: 85.0,
-      exitPrice: 127.5,
-      rationale: "Multi-pivot confluence S1 test passed + Short covering surge",
-      target: 127.5,
-      stop: 68.0,
-      status: "TARGET HIT",
-      pnlPoints: 42.5,
-    },
-  ],
-  "BANK NIFTY": [
-    {
-      id: "sig_bank_1",
-      type: "BUY CE",
-      contract: "BANKNIFTY 52000 CE",
-      timeStr: "10:05 AM IST",
-      spot: 51950.0,
-      entryPrice: 380.0,
-      exitPrice: 570.0,
-      rationale: "Banking index CPR breakout + HDFC Bank momentum expansion",
-      target: 570.0,
-      stop: 304.0,
-      status: "TARGET HIT",
-      pnlPoints: 190.0,
-    },
-    {
-      id: "sig_bank_2",
-      type: "BUY PE",
-      contract: "BANKNIFTY 52500 PE",
-      timeStr: "01:45 PM IST",
-      spot: 52540.0,
-      entryPrice: 320.0,
-      exitPrice: 480.0,
-      rationale: "Resistance test failed @ 52600 + Heavy Call Writing",
-      target: 480.0,
-      stop: 256.0,
-      status: "TARGET HIT",
-      pnlPoints: 160.0,
-    },
-  ],
-};
 
 /**
  * Computes Max Pain from option chain rows.
@@ -377,13 +255,16 @@ export async function getTerminalSnapshot(
   const lotSize = upstoxMeta?.lotSize ?? cfg.lotSize;
   const step = upstoxMeta?.step ?? cfg.step;
 
-  // 1. Fetch live tick & indicators from Upstox marketfeed
+  // 1. Fetch live tick & indicators from Upstox marketfeed + exact NSE holiday-aware session
+  const nowDate = new Date();
+  const nowMs = nowDate.getTime();
+  const sessionInfo = tradingSessionService.getSessionInfo(nowDate, instrument);
   const tick = await getLiveTick(cleanSym);
   let spot = tick.price > 0 ? tick.price : 0;
   const change = tick.price > 0 ? tick.change : 0;
   const changePct = tick.price > 0 ? tick.changePct : 0;
-  const isMarketOpen = isIndianMarketOpenNow();
-  const istNow = `${formatIstTimestamp()} IST`;
+  const isMarketOpen = sessionInfo.isMarketOpen;
+  const istNow = `${formatIstTimestamp(nowDate)} IST`;
 
   // 2. Fetch Upstox Option Chain
   let strikes: OptionStrikeRow[] = [];
@@ -394,6 +275,8 @@ export async function getTerminalSnapshot(
   let expiry = selectedExpiry || "";
   let pcr = 0;
   let maxPain = spot;
+  let chainGeneratedAtMs: number | null = null;
+  let chainStale = false;
   let callBuildup = tokenHealth.configured ? "Awaiting Upstox option chain" : "Connect Upstox API";
   let putBuildup = tokenHealth.configured ? "Awaiting Upstox option chain" : "Connect Upstox API";
 
@@ -413,6 +296,8 @@ export async function getTerminalSnapshot(
       recordUpstoxMarketDataSuccess(cleanSym);
       if (uiChain.expiry) expiry = uiChain.expiry;
       if (uiChain.spot && uiChain.spot > 0 && spot <= 0) spot = uiChain.spot;
+      chainGeneratedAtMs = uiChain.generatedAt > 0 ? uiChain.generatedAt : null;
+      chainStale = Boolean(uiChain.stale);
 
       const chainRes = {
         spot: uiChain.spot,
@@ -490,7 +375,7 @@ export async function getTerminalSnapshot(
         if (pChg > maxPutOiChg) maxPutOiChg = pChg;
       }
 
-      pcr = totalCallOi > 0 ? +(totalPutOi / totalCallOi).toFixed(2) : 1.0;
+      pcr = totalCallOi > 0 ? +(totalPutOi / totalCallOi).toFixed(2) : 0;
 
       const tYears = calculateTimeToExpiryYears(expiry || nextThursdayISO());
       const effectiveSpotForGreeks = spot > 0 ? spot : atmStrike;
@@ -508,8 +393,20 @@ export async function getTerminalSnapshot(
           s.ce?.prevOi !== undefined && s.ce?.oi !== undefined ? s.ce.oi - s.ce.prevOi : 0;
         const putOiChg =
           s.pe?.prevOi !== undefined && s.pe?.oi !== undefined ? s.pe.oi - s.pe.prevOi : 0;
-        const callIv = s.ce?.iv && s.ce.iv > 0 ? s.ce.iv : 14.5;
-        const putIv = s.pe?.iv && s.pe.iv > 0 ? s.pe.iv : 14.5;
+        const callIvRaw = s.ce?.iv && s.ce.iv > 0 ? s.ce.iv : 0;
+        const putIvRaw = s.pe?.iv && s.pe.iv > 0 ? s.pe.iv : 0;
+        const callIv =
+          callIvRaw > 0
+            ? callIvRaw
+            : callLtp > 0 && effectiveSpotForGreeks > 0
+              ? calculateImpliedVolatility(callLtp, effectiveSpotForGreeks, s.strike, tYears, "CE")
+              : 0;
+        const putIv =
+          putIvRaw > 0
+            ? putIvRaw
+            : putLtp > 0 && effectiveSpotForGreeks > 0
+              ? calculateImpliedVolatility(putLtp, effectiveSpotForGreeks, s.strike, tYears, "PE")
+              : 0;
 
         const cGreeks =
           s.ce?.delta != null && s.ce?.theta != null && (Math.abs(s.ce.delta) > 0 || Math.abs(s.ce.theta) > 0)
@@ -519,13 +416,15 @@ export async function getTerminalSnapshot(
                 theta: s.ce.theta,
                 vega: s.ce.vega ?? 0,
               }
-            : calculateGreeks({
-                spot: effectiveSpotForGreeks,
-                strike: s.strike,
-                timeToExpiryYears: tYears,
-                volatility: callIv / 100,
-                type: "CE",
-              });
+            : callIv > 0
+              ? calculateGreeks({
+                  spot: effectiveSpotForGreeks,
+                  strike: s.strike,
+                  timeToExpiryYears: tYears,
+                  volatility: callIv / 100,
+                  type: "CE",
+                })
+              : { delta: 0, gamma: 0, theta: 0, vega: 0 };
 
         const pGreeks =
           s.pe?.delta != null && s.pe?.theta != null && (Math.abs(s.pe.delta) > 0 || Math.abs(s.pe.theta) > 0)
@@ -535,13 +434,15 @@ export async function getTerminalSnapshot(
                 theta: s.pe.theta,
                 vega: s.pe.vega ?? 0,
               }
-            : calculateGreeks({
-                spot: effectiveSpotForGreeks,
-                strike: s.strike,
-                timeToExpiryYears: tYears,
-                volatility: putIv / 100,
-                type: "PE",
-              });
+            : putIv > 0
+              ? calculateGreeks({
+                  spot: effectiveSpotForGreeks,
+                  strike: s.strike,
+                  timeToExpiryYears: tYears,
+                  volatility: putIv / 100,
+                  type: "PE",
+                })
+              : { delta: 0, gamma: 0, theta: 0, vega: 0 };
 
         const strikeNetGex = (callOi * cGreeks.gamma - putOi * pGreeks.gamma) * lotSize * gexScale;
         gexAccum += strikeNetGex;
@@ -661,6 +562,23 @@ export async function getTerminalSnapshot(
     latestUpstox.statusCode === "AUTH_REJECTED" ||
     latestUpstox.statusCode === "APPROVAL_REQUIRED";
 
+  // Compute honest fail-closed freshness before signal fusion
+  const oldestDataTs =
+    chainGeneratedAtMs && !tick.unavailable && tick.timestamp > 0
+      ? Math.min(chainGeneratedAtMs, tick.timestamp)
+      : (chainGeneratedAtMs ?? (!tick.unavailable && tick.timestamp > 0 ? tick.timestamp : undefined));
+  const dataIsStale = isUnhealthy || chainStale || Boolean(tick.stale) || tick.unavailable === true;
+  const computedFreshness: FreshnessStatus = dataIsStale
+    ? isMarketOpen
+      ? "STALE"
+      : "MARKET_CLOSED"
+    : classifyFreshness({
+        asOfMs: oldestDataTs,
+        nowMs,
+        marketOpen: isMarketOpen,
+        feed: "realtime",
+      });
+
   // 3. Combined F&O Live + Geeks View Confluence & Strike Optimization Engine
   const hasRealMarketData = effectiveSpot > 0 && strikes.length > 0 && !isUnhealthy;
   const fusion = analyzeCombinedFnoAndGreeks({
@@ -682,6 +600,10 @@ export async function getTerminalSnapshot(
     netGexProxy,
     gammaFlip,
     isMarketOpen,
+    sessionPhase: sessionInfo.phase,
+    freshnessStatus: computedFreshness,
+    isStale: dataIsStale || computedFreshness === "STALE",
+    isSimulated: false,
     currencySymbol: cfg.currency,
     terminalUrl: appUrl("/desktop/terminal"),
     timestampIst: istNow,
@@ -728,76 +650,33 @@ export async function getTerminalSnapshot(
     direction = "NO TRADE";
     grade = "UPSTOX_UNAVAILABLE";
     confidenceScore = 0;
-    rationale = `Live Upstox spot or option chain unavailable right now (Session: ${isMarketOpen ? "Open" : "Closed"}). Zero synthetic prices substituted.`;
+    rationale = `Live Upstox spot or option chain unavailable right now (Session: ${sessionInfo.phase}). Zero synthetic prices substituted.`;
   }
 
-  // Optimal contract selected by F&O Live + Geeks View (falls back cleanly to ATM preview only if NO TRADE has no active pick)
-  const fallbackAtmRow = hasRealMarketData
-    ? (strikes.find((s) => s.isAtm) ?? strikes[Math.floor(strikes.length / 2)])
-    : undefined;
-  const contractName =
-    direction !== "NO TRADE" && fusion.contractName !== "—"
-      ? fusion.contractName
-      : fallbackAtmRow
-        ? `${cleanSym} ${fallbackAtmRow.strike} CE${expiry ? ` (${expiry})` : ""}`
-        : "—";
-
-  const recommendedPremium =
-    direction !== "NO TRADE" && fusion.recommendedPremium > 0
-      ? fusion.recommendedPremium
-      : fallbackAtmRow
-        ? +fallbackAtmRow.callLtp.toFixed(2)
-        : 0;
-
-  const stopLoss =
-    direction !== "NO TRADE" && fusion.stopLoss > 0
-      ? fusion.stopLoss
-      : recommendedPremium > 0
-        ? +(recommendedPremium * 0.81).toFixed(2)
-        : 0;
-  const tp1 =
-    direction !== "NO TRADE" && fusion.tp1 > 0
-      ? fusion.tp1
-      : recommendedPremium > 0
-        ? +(recommendedPremium * 1.33).toFixed(2)
-        : 0;
-  const tp2 =
-    direction !== "NO TRADE" && fusion.tp2 > 0
-      ? fusion.tp2
-      : recommendedPremium > 0
-        ? +(recommendedPremium * 1.48).toFixed(2)
-        : 0;
-  const tp3 =
-    direction !== "NO TRADE" && fusion.tp3 > 0
-      ? fusion.tp3
-      : recommendedPremium > 0
-        ? +(recommendedPremium * 1.67).toFixed(2)
-        : 0;
+  // Never project actionable entry/SL/TP targets when status is NO TRADE.
+  const hasActiveSignal = direction !== "NO TRADE" && fusion.contractName !== "—" && fusion.recommendedPremium > 0;
+  const contractName = hasActiveSignal ? fusion.contractName : "—";
+  const recommendedPremium = hasActiveSignal ? fusion.recommendedPremium : 0;
+  const stopLoss = hasActiveSignal ? fusion.stopLoss : 0;
+  const tp1 = hasActiveSignal ? fusion.tp1 : 0;
+  const tp2 = hasActiveSignal ? fusion.tp2 : 0;
+  const tp3 = hasActiveSignal ? fusion.tp3 : 0;
 
   const trailingSl = stopLoss;
   const peakWatermark = recommendedPremium;
   const trailingStatus =
-    recommendedPremium > 0
+    hasActiveSignal
       ? "PLAN (not a live order) · TP1 locks 50% qty & shifts SL to cost"
-      : "Waiting for live Upstox option premium feed";
+      : direction === "NO TRADE"
+        ? "NO ACTIVE SETUP — Stand aside until filters pass"
+        : "Waiting for live Upstox option premium feed";
 
-  // Recent signals from database
-  const recentSignals = SIGNAL_HISTORY_DB[instrument] ?? SIGNAL_HISTORY_DB["NIFTY 50"];
-  const closedSignals = recentSignals.filter((s) => s.status !== "ACTIVE");
-  const winCount = closedSignals.filter((s) => s.status === "TARGET HIT").length;
-  const winRatePct =
-    closedSignals.length > 0 ? +((winCount / closedSignals.length) * 100).toFixed(1) : null;
-  const winRateText = winRatePct !== null ? `${winRatePct}%` : "No closed signals yet";
-
-  const totalGains = closedSignals
-    .filter((s) => s.pnlPoints > 0)
-    .reduce((acc, s) => acc + s.pnlPoints, 0);
-  const totalLosses = Math.abs(
-    closedSignals.filter((s) => s.pnlPoints < 0).reduce((acc, s) => acc + s.pnlPoints, 0),
-  );
-  const profitFactor =
-    totalLosses > 0 ? +(totalGains / totalLosses).toFixed(2) : totalGains > 0 ? 3.2 : null;
-  const profitFactorText = profitFactor !== null ? String(profitFactor) : "No closed signals yet";
+  // Live ledger is not persisted yet: suppress unverified historical signals & fake win rates.
+  const recentSignals: ConfluenceSignalItem[] = [];
+  const winRatePct: number | null = null;
+  const winRateText = "Unverified (no live signal ledger)";
+  const profitFactor: number | null = null;
+  const profitFactorText = "N/A";
 
   const upstoxAvailable =
     latestUpstox.connected &&
@@ -806,10 +685,12 @@ export async function getTerminalSnapshot(
     effectiveSpot > 0;
   const sessionStatusText = upstoxAvailable
     ? refreshedTokenHealth.expiringSoon
-      ? `UPSTOX TOKEN EXPIRING SOON (${refreshedTokenHealth.minutesRemaining}m left) · Live feed updated ${istNow}`
-      : isMarketOpen
-        ? `SESSION LIVE · Source: Upstox · updated ${istNow}`
-        : `MARKET CLOSED · Source: Upstox · last update ${istNow}`
+      ? `UPSTOX TOKEN EXPIRING SOON (${refreshedTokenHealth.minutesRemaining}m left) · ${computedFreshness} · updated ${istNow}`
+      : !isMarketOpen
+        ? `${sessionInfo.sessionText} · last update ${istNow}`
+        : computedFreshness === "LIVE"
+          ? `SESSION LIVE · Source: Upstox · updated ${istNow}`
+          : `${computedFreshness} · Source: Upstox · updated ${istNow}`
     : `${latestUpstox.feedSource}${latestUpstox.lastError ? ` · ${latestUpstox.lastError}` : ""}`;
 
   return {
@@ -856,11 +737,7 @@ export async function getTerminalSnapshot(
     trailingStatus,
     confluences,
     combinedGreeksTrade,
-    influencingNews: [
-      "RBI Monetary Policy stance aligned with low systemic liquidity friction",
-      "Crude oil Brent trading in stable corridor ($74-$76)",
-      "Foreign institutional derivative positioning shows neutral-to-long bias",
-    ],
+    influencingNews: [],
     disclaimer:
       "InvestIQ is an analytical intelligence platform. Information provided is for educational and research purposes only and does not constitute financial or investment advice.",
 
@@ -873,23 +750,25 @@ export async function getTerminalSnapshot(
     callBuildup,
     putBuildup,
 
-    // Signals History & Strategy Performance
-    recentSignals: recentSignals.slice(0, 6),
+    // Signals History & Strategy Performance (empty until live ledger is persisted)
+    recentSignals,
     winRatePct,
     winRateText,
     profitFactor,
     profitFactorText,
-    totalSignalsTracked: recentSignals.length,
+    totalSignalsTracked: 0,
 
     // Provenance
     isSimulated: false,
-    dataSource: `Upstox · updated ${istNow}${refreshedTokenHealth.configured ? "" : " (Not Connected)"}`,
-    freshnessStatus: isUnhealthy ? "STALE" : isMarketOpen ? "LIVE" : "MARKET_CLOSED",
-    asOf: Date.now(),
+    dataSource: `Upstox · ${computedFreshness} · updated ${istNow}${refreshedTokenHealth.configured ? "" : " (Not Connected)"}`,
+    freshnessStatus: computedFreshness,
+    asOf: oldestDataTs ?? nowMs,
     dataQualityNotes: [
       !refreshedTokenHealth.configured
         ? "Upstox Market Data API is not connected."
-        : `Data streamed from Upstox Market Data API v2/v3 (${cleanSym}).`,
+        : chainStale
+          ? `Upstox cached chain fallback active (${cleanSym}); treated fail-closed as ${computedFreshness}.`
+          : `Data streamed from Upstox Market Data API v2/v3 (${cleanSym}, Session: ${sessionInfo.phase}).`,
     ],
     tokenStatus: refreshedTokenHealth,
   };
@@ -967,7 +846,7 @@ export const getTerminalBars = createServerFn({ method: "GET" })
         break;
       case "30M":
         range = "1mo";
-        minutes = 25;
+        minutes = 30;
         break;
       case "1H":
         range = "1mo";
@@ -1009,14 +888,24 @@ export const getTerminalBars = createServerFn({ method: "GET" })
           bars = aggregated;
         }
 
+        const lastBarMs = bars.length > 0 ? bars[bars.length - 1].time * 1000 : undefined;
+        const barMarketOpen = isIndianMarketOpenNow();
+        const barFreshness: FreshnessStatus = barMarketOpen
+          ? classifyFreshness({
+              asOfMs: lastBarMs,
+              nowMs: Date.now(),
+              marketOpen: true,
+              feed: data.timeframe === "1D" ? "delayed" : "realtime",
+            })
+          : "MARKET_CLOSED";
         const istNow = `${formatIstTimestamp()} IST`;
         return {
           ok: true,
           bars: bars.slice(-200),
           isSimulated: false,
           dataSource: `Upstox · updated ${istNow}`,
-          freshnessStatus: isIndianMarketOpenNow() ? "LIVE" : "MARKET_CLOSED",
-          asOf: Date.now(),
+          freshnessStatus: barFreshness,
+          asOf: lastBarMs ?? Date.now(),
           dataQualityNotes: [`Direct Upstox authorized chart feed for ${cleanSym}`],
         };
       }

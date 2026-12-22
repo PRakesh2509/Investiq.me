@@ -23,11 +23,12 @@ import {
 } from "../investiq-greeks.server";
 import { rankTradeCandidates, type CandidateRankingOutput } from "../trade-candidate-ranker";
 import { simulateStrategyScenarios, type StrategyScenarioReport } from "../scenario-simulator";
-import { runStrategyBacktestValidation, type BacktestValidationReport } from "../strategy-backtest";
-import { WORKSTATION_INSTRUMENTS, INSTRUMENT_PROFILES } from "../workstation-config.ts";
+import { runStrategyBacktestValidation, getRealizedStrategyPerformance, type BacktestValidationReport } from "../strategy-backtest";
+import { WORKSTATION_INSTRUMENTS } from "../workstation-config.ts";
+import { tradingSessionService } from "../services/tradingSessionService.ts";
 import { getInstrumentBars } from "../market-data-provider.server.ts";
 import { ema, rsi, supertrend, vwap } from "../indicators";
-import { isValidSymbol, isValidExpiry } from "../provider-utils.ts";
+import { isMarketOpenAt, isValidSymbol, isValidExpiry } from "../provider-utils.ts";
 
 export interface FnoIntelligenceData {
   chain: NormalizedOptionChain;
@@ -109,14 +110,41 @@ async function loadRealTechnicals(
   };
   const st = supertrend(bars, 10, 3);
   const dir = st.direction[st.direction.length - 1];
+  const lastBarMs = bars[bars.length - 1]?.time ? bars[bars.length - 1].time * 1000 : result.asOfMs;
+  const freshTs = lastBarMs || result.asOfMs;
   return {
     rsi: overrides.rsi ?? last(rsi(closes, 14)),
     ema9: overrides.ema9 ?? last(ema(closes, 9)),
     ema21: overrides.ema21 ?? last(ema(closes, 21)),
     vwap: overrides.vwap ?? last(vwap(bars)),
     supertrendBullish: dir === null || dir === undefined ? undefined : dir === 1,
-    dataTimestamp: result.asOfMs,
+    dataTimestamp: freshTs,
     simulated: false,
+    stale: result.freshnessStatus === "STALE",
+  };
+}
+
+function resolveSessionContext(instrument: string, isGlobal: boolean) {
+  const now = new Date();
+  if (isGlobal) {
+    const isMarketOpen = isMarketOpenAt(now, true);
+    return {
+      isMarketOpen,
+      canGenerateFreshCandidates: isMarketOpen,
+      phase: isMarketOpen ? "GLOBAL_OPEN" : "GLOBAL_CLOSED",
+      sessionText: isMarketOpen
+        ? "Global index session active"
+        : "Global index futures weekend closed",
+      isExpiryAfternoon: false,
+    };
+  }
+  const nse = tradingSessionService.getSessionInfo(now, instrument);
+  return {
+    isMarketOpen: nse.isMarketOpen,
+    canGenerateFreshCandidates: nse.canGenerateFreshCandidates,
+    phase: nse.phase,
+    sessionText: nse.sessionText,
+    isExpiryAfternoon: nse.isExpiryAfternoon,
   };
 }
 
@@ -240,9 +268,13 @@ export const getAiTradeScore = createServerFn({ method: "POST" })
         sentimentScore: macroReport.compositeMacroScore,
         verifiedHeadlinesCount: news.length,
         highImpactEventsCount: countActiveBreakingEvents(macroReport.verifiedEvents),
-        dataTimestamp: Date.now(),
+        dataTimestamp: Date.parse(macroReport.lastAnalysisTimestamp) || Date.now(),
       },
       liquidity: liquidityInput(chain),
+      session: resolveSessionContext(
+        data.instrument,
+        Boolean(WORKSTATION_INSTRUMENTS[data.instrument]?.isGlobal),
+      ),
     };
 
     return calculateTradeScore(input);
@@ -282,16 +314,15 @@ export const getFnoWorkstationIntelligence = createServerFn({ method: "POST" })
     z
       .object({
         instrument: InstrumentSchema,
-        spotPrice: SpotSchema,
+        spotPrice: z.number().finite().min(0).max(1e7),
         changePct: ChangePctSchema,
-        intendedDirection: z.enum(["CALL", "PUT"]),
+        intendedDirection: z.enum(["CALL", "PUT", "NEUTRAL"]),
         forceRefresh: z.boolean().optional(),
       })
       .parse(d),
   )
   .handler(async ({ data }): Promise<FnoIntelligenceData> => {
     const cfg = WORKSTATION_INSTRUMENTS[data.instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
-    const profile = INSTRUMENT_PROFILES[data.instrument] ?? INSTRUMENT_PROFILES["NIFTY 50"];
     const isGlobal = Boolean(cfg.isGlobal);
 
     const [chain, technical] = await Promise.all([
@@ -320,6 +351,15 @@ export const getFnoWorkstationIntelligence = createServerFn({ method: "POST" })
       data.instrument,
       data.forceRefresh,
     );
+    const sessionCtx = resolveSessionContext(data.instrument, isGlobal);
+    const macroTsMs = Date.parse(macroReport.lastAnalysisTimestamp);
+    const macroSentiment = {
+      sentimentScore: macroReport.compositeMacroScore,
+      verifiedHeadlinesCount: newsEvents.length,
+      highImpactEventsCount: countActiveBreakingEvents(macroReport.verifiedEvents),
+      dataTimestamp: Number.isFinite(macroTsMs) ? macroTsMs : undefined,
+    };
+    const realizedPerf = getRealizedStrategyPerformance(data.instrument);
 
     const scoringInput: TradeScoringInput = {
       instrument: data.instrument,
@@ -329,27 +369,23 @@ export const getFnoWorkstationIntelligence = createServerFn({ method: "POST" })
       technical,
       greeks: greeksInput(chain, data.intendedDirection),
       openInterest: openInterestInput(chain),
-      macroSentiment: {
-        sentimentScore: macroReport.compositeMacroScore,
-        verifiedHeadlinesCount: newsEvents.length,
-        highImpactEventsCount: countActiveBreakingEvents(macroReport.verifiedEvents),
-        dataTimestamp: Date.now(),
-      },
+      macroSentiment,
       liquidity: liquidityInput(chain),
-      // The profile's win-rate / profit-factor are static reference numbers, not a live backtest.
-      performance: {
-        winRatePct: profile.winRate,
-        profitFactor: profile.profitFactor,
-        sampleSignalsCount: profile.signals,
-        simulated: true,
-      },
+      performance: realizedPerf.available
+        ? {
+            winRatePct: realizedPerf.winRatePct,
+            profitFactor: realizedPerf.profitFactor,
+            sampleSignalsCount: realizedPerf.sampleSignalsCount,
+          }
+        : undefined,
+      session: sessionCtx,
     };
 
     const tradeScore = calculateTradeScore(scoringInput);
     const proprietaryGreeksChart = await fetchProprietaryGreeksChartData(data.instrument);
     const lotSize = cfg.lotSize;
 
-    // Phase 7 & 8: Candidate Generation & Ranking with NO TRADE check
+    // Phase 7 & 8: Fail-closed Candidate Generation & Ranking with NO TRADE check
     const candidateRankings = rankTradeCandidates(
       data.instrument,
       chain,
@@ -360,6 +396,11 @@ export const getFnoWorkstationIntelligence = createServerFn({ method: "POST" })
       countActiveBreakingEvents(macroReport.verifiedEvents),
       {},
       technical,
+      {
+        session: sessionCtx,
+        macroSentiment,
+        realizedPerformance: realizedPerf,
+      },
     );
 
     // Phase 10: Comparative Backtest & Model Validation
@@ -406,12 +447,21 @@ export const getRankedTradeCandidates = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<CandidateRankingOutput> => {
     const cfg = WORKSTATION_INSTRUMENTS[data.instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
+    const isGlobal = Boolean(cfg.isGlobal);
     const [chain, technical, newsEvents] = await Promise.all([
       optionsDataProvider.getOptionChain(data.instrument, undefined, data.spotPrice),
       loadRealTechnicals(data.instrument),
       getVerifiedMarketNews(),
     ]);
     const macroReport = await analyzeMacroIntelligence(newsEvents);
+    const sessionCtx = resolveSessionContext(data.instrument, isGlobal);
+    const macroTsMs = Date.parse(macroReport.lastAnalysisTimestamp);
+    const macroSentiment = {
+      sentimentScore: macroReport.compositeMacroScore,
+      verifiedHeadlinesCount: newsEvents.length,
+      highImpactEventsCount: countActiveBreakingEvents(macroReport.verifiedEvents),
+      dataTimestamp: Number.isFinite(macroTsMs) ? macroTsMs : undefined,
+    };
 
     return rankTradeCandidates(
       data.instrument,
@@ -426,6 +476,11 @@ export const getRankedTradeCandidates = createServerFn({ method: "POST" })
         maxRiskPerTradePct: data.maxRiskPerTradePct ?? 2.0,
       },
       technical,
+      {
+        session: sessionCtx,
+        macroSentiment,
+        realizedPerformance: getRealizedStrategyPerformance(data.instrument),
+      },
     );
   });
 

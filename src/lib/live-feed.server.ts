@@ -8,6 +8,8 @@
  */
 
 import { getInstrumentQuote } from "./market-data-provider.server.ts";
+import { classifyFreshness, type FreshnessStatus } from "./provider-utils.ts";
+import { tradingSessionService } from "./services/tradingSessionService.ts";
 import {
   ensureMarketDataProviderLoaded,
   getMarketDataProviderStatus,
@@ -37,6 +39,8 @@ export interface LiveTick {
   marketStatusText: string;
   unavailable?: boolean;
   unavailableReason?: string;
+  freshnessStatus?: FreshnessStatus;
+  stale?: boolean;
   ema9: number;
   ema21: number;
   vwap: number;
@@ -65,16 +69,8 @@ subscribeMarketDataReconnect(() => {
   indicatorStore.clear();
 });
 
-export function isIndianMarketOpenNow(): boolean {
-  const now = new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const ist = new Date(utc + 3600000 * 5.5);
-
-  const day = ist.getDay();
-  if (day === 0 || day === 6) return false;
-
-  const totalMin = ist.getHours() * 60 + ist.getMinutes();
-  return totalMin >= 9 * 60 + 15 && totalMin <= 15 * 60 + 30;
+export function isIndianMarketOpenNow(now: Date = new Date()): boolean {
+  return tradingSessionService.getSessionInfo(now).isMarketOpen;
 }
 
 export function formatIstTimestamp(date: Date = new Date()): string {
@@ -90,12 +86,29 @@ export function formatIstTimestamp(date: Date = new Date()): string {
 export function updateIncrementalTick(
   symbol: string,
   price: number,
-  ohlc?: { open?: number; high?: number; low?: number; close?: number; volume?: number },
+  ohlc?: {
+    open?: number;
+    high?: number;
+    low?: number;
+    close?: number;
+    volume?: number;
+    asOfMs?: number;
+    freshnessStatus?: FreshnessStatus;
+  },
 ): LiveTick {
   const clean = symbol.toUpperCase().replace(/\.NS$|\.BO$/i, "").trim();
   const now = Date.now();
-  const istTime = `${formatIstTimestamp(new Date(now))} IST`;
-  const isOpen = isIndianMarketOpenNow();
+  const effectiveTs =
+    typeof ohlc?.asOfMs === "number" && Number.isFinite(ohlc.asOfMs) && ohlc.asOfMs > 0
+      ? ohlc.asOfMs
+      : now;
+  const istTime = `${formatIstTimestamp(new Date(effectiveTs))} IST`;
+  const session = tradingSessionService.getSessionInfo(new Date(now), clean);
+  const isOpen = session.isMarketOpen;
+  const freshnessStatus =
+    ohlc?.freshnessStatus ??
+    classifyFreshness({ asOfMs: effectiveTs, nowMs: now, marketOpen: isOpen, feed: "realtime" });
+  const isStale = freshnessStatus === "STALE";
 
   let state = indicatorStore.get(clean);
   if (!state) {
@@ -146,13 +159,19 @@ export function updateIncrementalTick(
     volume: ohlc?.volume ?? 0,
     change,
     changePct,
-    timestamp: now,
+    timestamp: effectiveTs,
     timestampIst: istTime,
     isMarketOpen: isOpen,
-    marketStatusText: isOpen
-      ? `LIVE · updated ${istTime}`
-      : `MARKET CLOSED · last update ${istTime}`,
+    marketStatusText: !isOpen
+      ? `${session.sessionText} · last tick ${istTime}`
+      : isStale
+        ? `STALE FEED · last tick ${istTime}`
+        : freshnessStatus === "DELAYED"
+          ? `DELAYED · updated ${istTime}`
+          : `LIVE · updated ${istTime}`,
     unavailable: false,
+    freshnessStatus,
+    stale: isStale,
     ema9: state.ema9,
     ema21: state.ema21,
     vwap,
@@ -203,6 +222,8 @@ export async function getLiveTick(
           low: q.low,
           close: q.prevClose,
           volume: q.volume,
+          asOfMs: q.asOfMs,
+          freshnessStatus: q.freshnessStatus,
         });
       }
     } catch {
@@ -221,6 +242,7 @@ export async function getLiveTick(
           low: q.low,
           close: q.prevClose,
           volume: q.volume,
+          asOfMs: q.timestampMs,
         });
       }
     } catch {
@@ -230,8 +252,26 @@ export async function getLiveTick(
 
   const latestUpstox = getUnifiedUpstoxStatus();
   const latestMd = getMarketDataProviderStatus();
-  if (existing && (latestMd.connected || (latestUpstox.connected && !latestUpstox.isExpired))) {
-    return existing;
+  const existingAgeMs = existing ? Date.now() - existing.timestamp : Infinity;
+  // Never silently serve hours-old cached ticks as fresh during an open session.
+  if (
+    existing &&
+    existingAgeMs <= 180_000 &&
+    (latestMd.connected || (latestUpstox.connected && !latestUpstox.isExpired))
+  ) {
+    const marketOpenNow = isIndianMarketOpenNow();
+    const cachedFreshness = classifyFreshness({
+      asOfMs: existing.timestamp,
+      nowMs: Date.now(),
+      marketOpen: marketOpenNow,
+      feed: "realtime",
+    });
+    return {
+      ...existing,
+      isMarketOpen: marketOpenNow,
+      freshnessStatus: cachedFreshness,
+      stale: cachedFreshness !== "LIVE" && marketOpenNow,
+    };
   }
 
   const istTime = formatIstTimestamp();
@@ -261,6 +301,8 @@ export async function getLiveTick(
     marketStatusText: `${activeMd === "custom_rest" ? latestMd.providerLabel : latestUpstox.feedSource} · ${reason}`,
     unavailable: true,
     unavailableReason: reason,
+    freshnessStatus: isIndianMarketOpenNow() ? "STALE" : "MARKET_CLOSED",
+    stale: true,
     ema9: 0,
     ema21: 0,
     vwap: 0,

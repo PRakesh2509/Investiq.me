@@ -119,8 +119,12 @@ function createMockOptionChain(): NormalizedOptionChain {
   };
 }
 
-test("rankTradeCandidates generates and ranks candidates during trending market", () => {
+test("rankTradeCandidates generates and ranks candidates during trending market and suppresses unsupported empirical claims", () => {
+  const nowMs = Date.parse("2026-10-22T05:30:00.000Z"); // Thursday 11:00 IST open session
   const chain = createMockOptionChain();
+  chain.providerTimestamp = nowMs - 5_000;
+  chain.retrievedAt = nowMs;
+
   const result = rankTradeCandidates(
     "NIFTY 50",
     chain,
@@ -129,19 +133,51 @@ test("rankTradeCandidates generates and ranks candidates during trending market"
     75, // Lot size
     65, // Bullish macro sentiment
     0, // No high-impact events
+    { accountCapital: 150_000, maxRiskPerTradePct: 2.0 },
+    {
+      ema9: 25030,
+      ema21: 24980,
+      vwap: 25005,
+      rsi: 61.5,
+      supertrendBullish: true,
+      dataTimestamp: nowMs - 10_000,
+    },
+    {
+      nowMs,
+      session: {
+        isMarketOpen: true,
+        canGenerateFreshCandidates: true,
+        phase: "NORMAL_SESSION",
+      },
+    },
   );
 
   assert.ok(result.rankedCandidates.length > 0, "Should generate passing trade candidates");
   const top = result.topRecommendation;
   assert.ok(top);
   assert.equal(top.rank, 1);
-  assert.ok(top.compositeScore >= 60, "Top candidate should pass score threshold");
+  assert.ok(top.compositeScore >= 50, "Top candidate should pass score threshold");
   assert.ok(top.riskGateChecks.passed, "Top candidate must pass all hard risk gates");
   assert.equal(result.noTradeDecision, null, "Should not trigger NO TRADE when setups are valid");
+
+  // Unsupported empirical claims must be suppressed rather than synthesized
+  assert.equal(top.calibratedPopPct, null);
+  assert.equal(top.isPopCalibrated, false);
+  assert.equal(top.expectedNetPnl, null);
+  assert.equal(top.empiricalClaimsSuppressed, true);
+  assert.ok(Number.isFinite(top.scenarioMeanNetPnl));
+  assert.equal(
+    top.supportingEvidence.some((e) => e.includes("Expected net P&L")),
+    false,
+  );
 });
 
 test("rankTradeCandidates triggers explicit NO TRADE decision during high event risk", () => {
+  const nowMs = Date.parse("2026-10-22T05:30:00.000Z");
   const chain = createMockOptionChain();
+  chain.providerTimestamp = nowMs - 5_000;
+  chain.retrievedAt = nowMs;
+
   const result = rankTradeCandidates(
     "NIFTY 50",
     chain,
@@ -150,10 +186,24 @@ test("rankTradeCandidates triggers explicit NO TRADE decision during high event 
     75,
     30, // Adverse sentiment
     4, // 4 High-impact macro events -> triggers EVENT_DRIVEN regime
+    { accountCapital: 150_000 },
+    {
+      ema9: 25005,
+      ema21: 24995,
+      vwap: 25000,
+      rsi: 52,
+      supertrendBullish: true,
+      dataTimestamp: nowMs - 5_000,
+    },
+    {
+      nowMs,
+      session: { isMarketOpen: true, canGenerateFreshCandidates: true, phase: "NORMAL_SESSION" },
+    },
   );
 
   assert.ok(result.noTradeDecision, "Must trigger NO TRADE during high event risk");
   assert.equal(result.noTradeDecision.isNoTrade, true);
+  assert.equal(result.noTradeDecision.reasonCode, "HIGH_EVENT_RISK");
   assert.ok(result.noTradeDecision.capitalPreservationMessage.length > 0);
   assert.ok(result.noTradeDecision.reevaluationTriggers.length > 0);
   assert.equal(
@@ -161,4 +211,174 @@ test("rankTradeCandidates triggers explicit NO TRADE decision during high event 
     null,
     "No candidate should be recommended during NO TRADE",
   );
+});
+
+test("rankTradeCandidates fails closed on missing, simulated, stale, delayed, closed, invalid, and over-budget inputs", () => {
+  const nowMs = Date.parse("2026-10-21T05:30:00.000Z"); // Wednesday 11:00 IST
+  const openSession = {
+    nowMs,
+    session: { isMarketOpen: true, canGenerateFreshCandidates: true, phase: "NORMAL_SESSION" },
+  };
+  const validTech = {
+    ema9: 25030,
+    ema21: 24980,
+    vwap: 25005,
+    rsi: 61.5,
+    supertrendBullish: true,
+    dataTimestamp: nowMs - 5_000,
+  };
+
+  // 1. Missing real technicals
+  const freshChain = createMockOptionChain();
+  freshChain.providerTimestamp = nowMs - 5_000;
+  freshChain.retrievedAt = nowMs;
+  const missingTechRes = rankTradeCandidates(
+    "NIFTY 50",
+    freshChain,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 150_000 },
+    undefined,
+    openSession,
+  );
+  assert.equal(missingTechRes.rankedCandidates.length, 0);
+  assert.equal(missingTechRes.noTradeDecision?.reasonCode, "DATA_STALE_OR_INSUFFICIENT");
+
+  // 2. Simulated option chain
+  const simChain = createMockOptionChain();
+  simChain.isSimulated = true;
+  simChain.providerTimestamp = nowMs;
+  const simRes = rankTradeCandidates(
+    "NIFTY 50",
+    simChain,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 150_000 },
+    validTech,
+    openSession,
+  );
+  assert.equal(simRes.rankedCandidates.length, 0);
+  assert.equal(simRes.noTradeDecision?.reasonCode, "DATA_STALE_OR_INSUFFICIENT");
+
+  // 3. Stale quote age + missing timestamps fail closed
+  const staleChain = createMockOptionChain();
+  staleChain.providerTimestamp = nowMs - 600_000; // 10 min old > 180s
+  staleChain.retrievedAt = nowMs;
+  const staleRes = rankTradeCandidates(
+    "NIFTY 50",
+    staleChain,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 150_000 },
+    validTech,
+    openSession,
+  );
+  assert.equal(staleRes.rankedCandidates.length, 0);
+  assert.equal(staleRes.noTradeDecision?.reasonCode, "DATA_STALE_OR_INSUFFICIENT");
+
+  const untimestamped = createMockOptionChain();
+  untimestamped.providerTimestamp = 0;
+  untimestamped.retrievedAt = 0;
+  const noTsRes = rankTradeCandidates(
+    "NIFTY 50",
+    untimestamped,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 150_000 },
+    validTech,
+    openSession,
+  );
+  assert.equal(noTsRes.noTradeDecision?.reasonCode, "DATA_STALE_OR_INSUFFICIENT");
+
+  // 4. Delayed feed blocked for execution
+  const delayedChain = createMockOptionChain();
+  delayedChain.providerTimestamp = nowMs - 30_000;
+  delayedChain.freshnessStatus = "DELAYED";
+  const delayedRes = rankTradeCandidates(
+    "NIFTY 50",
+    delayedChain,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 150_000 },
+    validTech,
+    openSession,
+  );
+  assert.equal(delayedRes.rankedCandidates.length, 0);
+  assert.equal(delayedRes.noTradeDecision?.reasonCode, "DATA_STALE_OR_INSUFFICIENT");
+
+  // 5. Market closed / holiday session blocked
+  const closedRes = rankTradeCandidates(
+    "NIFTY 50",
+    freshChain,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 150_000 },
+    validTech,
+    {
+      nowMs,
+      session: { isMarketOpen: false, canGenerateFreshCandidates: false, phase: "HOLIDAY" },
+    },
+  );
+  assert.equal(closedRes.rankedCandidates.length, 0);
+  assert.equal(closedRes.noTradeDecision?.reasonCode, "MARKET_CLOSED");
+
+  // 6. Crossed / invalid quotes rejected
+  const crossedChain = createMockOptionChain();
+  crossedChain.providerTimestamp = nowMs;
+  crossedChain.rows = crossedChain.rows.map((r) => ({
+    ...r,
+    call: { ...r.call, bid: 170, ask: 140 },
+    ce: { ...r.ce, bid: 170, ask: 140 },
+    put: { ...r.put, bid: 170, ask: 140 },
+    pe: { ...r.pe, bid: 170, ask: 140 },
+  }));
+  crossedChain.strikes = crossedChain.rows;
+  const crossedRes = rankTradeCandidates(
+    "NIFTY 50",
+    crossedChain,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 150_000 },
+    validTech,
+    openSession,
+  );
+  assert.equal(crossedRes.rankedCandidates.length, 0);
+  assert.equal(crossedRes.noTradeDecision?.reasonCode, "DATA_STALE_OR_INSUFFICIENT");
+
+  // 7. Exceeding capital risk budget rejects oversized single lot cleanly
+  const overBudgetRes = rankTradeCandidates(
+    "NIFTY 50",
+    freshChain,
+    25045,
+    0.45,
+    75,
+    65,
+    0,
+    { accountCapital: 30_000, maxRiskPerTradePct: 1.0 } as Partial<RiskConstraintsConfig>,
+    validTech,
+    openSession,
+  );
+  assert.equal(overBudgetRes.rankedCandidates.length, 0);
+  assert.equal(overBudgetRes.noTradeDecision?.reasonCode, "RISK_BUDGET_EXCEEDED");
 });

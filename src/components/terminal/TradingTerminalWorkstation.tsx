@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { useAdmin } from "@/context/AdminContext";
 import { adminPost } from "../adminFetch";
 import { WORKSTATION_INSTRUMENTS } from "@/lib/terminal-workstation.functions";
-import { LiveGeekViewPanel } from "@/components/option-chain/LiveGeekViewPanel";
 import GeopoliticalMacroIntelligence from "./GeopoliticalMacroIntelligence";
 import BacktestValidationModal from "./BacktestValidationModal";
 import { InstitutionalIntelligenceHub } from "./InstitutionalIntelligenceHub";
@@ -78,7 +77,8 @@ export default function TradingTerminalWorkstation() {
   });
 
   const feed = useWorkstationFeed(instrument, tf);
-  const { data, error, updatedAt, isRefreshing, intelligence, bars, refresh } = feed;
+  const { data, error, updatedAt, isRefreshing, intelligence, intelligenceError, bars, refresh } =
+    feed;
 
   const cfg = WORKSTATION_INSTRUMENTS[instrument] ?? WORKSTATION_INSTRUMENTS["NIFTY 50"];
   const curSymbol = data?.currency ?? cfg.currency;
@@ -344,7 +344,13 @@ export default function TradingTerminalWorkstation() {
             stale={stale}
           />
 
-          <SignalBanner data={data} curSymbol={curSymbol} />
+          <SignalBanner
+            data={data}
+            curSymbol={curSymbol}
+            stale={stale}
+            candidateRankings={intelligence?.candidateRankings ?? null}
+            intelligenceError={intelligenceError}
+          />
 
           {/* 2-Column Workstation Grid */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -406,22 +412,7 @@ export default function TradingTerminalWorkstation() {
         </>
       )}
 
-      {!cfg.isGlobal && (
-        <>
-          <LiveGeekViewPanel
-            underlyingLabel={instrument}
-            expiry={data?.selectedExpiry || undefined}
-            optionFilter="ALL"
-            strikeWindow={10}
-            highlightedStrike={data?.combinedGreeksTrade?.selectedStrike ?? null}
-            onSelectTradeStrike={(strike, type, ltp) => calc.handleSelectStrike(strike, type, ltp)}
-            onOpenConnect={() => navigate("/desktop/admin")}
-            refreshSignal={feedRefreshNonce}
-          />
-
-          <QuantCandidatesPanel instrument={instrument} />
-        </>
-      )}
+      {!cfg.isGlobal && <QuantCandidatesPanel instrument={instrument} />}
 
       {/* Institutional Quantitative Intelligence Engine (Modules 1-12) */}
       {!cfg.isGlobal && (

@@ -156,6 +156,72 @@ describe("Combined F&O Live + Geeks View Fusion Engine", () => {
     assert.equal(resWide.direction, "NO TRADE");
   });
 
+  it("fails closed to NO TRADE on stale, delayed, simulated, closed-market, or missing-IV option data", () => {
+    const base = {
+      instrument: "NIFTY 50",
+      symbolTag: "NIFTY",
+      expiry: "2026-12-17",
+      spot: 24605,
+      lotSize: 25,
+      step: 50,
+      strikes: makeStrikeChain(24605),
+      ema9: 24595,
+      ema21: 24560,
+      vwap: 24580,
+      supertrendDir: "UP",
+      rsi14: 61,
+      volume: 12000,
+      pcr: 1.24,
+      maxPain: 24600,
+      timeToExpiryYears: 4 / 365,
+    };
+
+    const staleRes = analyzeCombinedFnoAndGreeks({
+      ...base,
+      isMarketOpen: true,
+      freshnessStatus: "STALE",
+      isStale: true,
+    });
+    assert.equal(staleRes.direction, "NO TRADE");
+    assert.equal(staleRes.recommendedPremium, 0);
+
+    const delayedRes = analyzeCombinedFnoAndGreeks({
+      ...base,
+      isMarketOpen: true,
+      freshnessStatus: "DELAYED",
+    });
+    assert.equal(delayedRes.direction, "NO TRADE");
+
+    const simRes = analyzeCombinedFnoAndGreeks({
+      ...base,
+      isMarketOpen: true,
+      freshnessStatus: "LIVE",
+      isSimulated: true,
+    });
+    assert.equal(simRes.direction, "NO TRADE");
+
+    const closedRes = analyzeCombinedFnoAndGreeks({
+      ...base,
+      isMarketOpen: false,
+      freshnessStatus: "MARKET_CLOSED",
+      sessionPhase: "HOLIDAY",
+    });
+    assert.equal(closedRes.direction, "NO TRADE");
+    assert.match(closedRes.summary.noTradeReason ?? "", /closed/i);
+
+    const noIvStrikes = makeStrikeChain(24605).map((r) => ({
+      ...r,
+      call: { ...r.call, iv: 0, delta: undefined, theta: undefined },
+    }));
+    const noIvRes = analyzeCombinedFnoAndGreeks({
+      ...base,
+      strikes: noIvStrikes,
+      isMarketOpen: true,
+      freshnessStatus: "LIVE",
+    });
+    assert.equal(noIvRes.direction, "NO TRADE");
+  });
+
   it("escapes HTML safely in Telegram cards while preserving clear plain-English text", () => {
     const sample = {
       status: "BUY CALL" as const,

@@ -12,15 +12,16 @@
 
 import type {
   NormalizedOptionChain,
-  NormalizedOptionStrike,
+  NormalizedOptionRow,
 } from "./options-data-provider.server.ts";
-import { calculateTradeScore, type TradeScoringResult } from "./trade-scoring-service.ts";
+import { calculateTradeScore, type TradeScoringInput } from "./trade-scoring-service.ts";
 import { detectMarketRegime, type RegimeDetectionResult } from "./regime-detection.ts";
 import {
   simulateStrategyScenarios,
   type OptionLeg,
   type StrategyScenarioReport,
 } from "./scenario-simulator.ts";
+import type { RealizedStrategyPerformance } from "./strategy-backtest.ts";
 
 export type StrategyType = "LONG_CALL" | "LONG_PUT" | "BULL_CALL_SPREAD" | "BEAR_PUT_SPREAD";
 
@@ -29,11 +30,24 @@ export interface CandidateLeg {
   type: "CE" | "PE";
   action: "BUY" | "SELL";
   price: number;
+  bid: number | null;
+  ask: number | null;
+  spreadPct: number | null;
   delta: number;
   gamma: number;
   theta: number;
   vega: number;
   iv: number;
+}
+
+export interface CandidateDataProvenance {
+  dataSource: string;
+  provider: string;
+  freshnessStatus: string;
+  quoteAgeSec: number | null;
+  isSimulated: boolean;
+  technicalSource: "REAL_CANDLES" | "UNAVAILABLE";
+  sessionPhase: string;
 }
 
 export interface TradeCandidate {
@@ -48,16 +62,24 @@ export interface TradeCandidate {
   legs: CandidateLeg[];
   entryPremium: number; // Net premium per unit
   recommendedLots: number;
-  totalDebitRequired: number; // For 1 lot * lotSize
-  maxRiskAmount: number; // Max ₹ at risk
+  totalDebitRequired: number; // For recommended lots * lotSize
+  maxRiskAmount: number; // Max ₹/$ at stop-loss risk
   entryRange: { min: number; max: number };
   target1: number;
   target2: number;
   stopLoss: number;
   trailingSlStep: number;
   riskRewardRatio: number;
-  expectedNetPnl: number;
-  calibratedPopPct: number; // Probability of Profit (calibrated)
+  /** Equal-weight mean net P&L across hypothetical stress scenarios (NOT a statistical expected EV). */
+  scenarioMeanNetPnl: number;
+  /** Suppressed (`null`): equal-weight stress mean cannot be reported as empirical Expected Net P&L. */
+  expectedNetPnl: number | null;
+  /** Suppressed (`null`): directional heuristic cannot be reported as calibrated PoP without OOS validation. */
+  calibratedPopPct: number | null;
+  isPopCalibrated: false;
+  empiricalClaimsSuppressed: true;
+  empiricalSuppressionReason: string;
+  spreadPct: number | null;
   compositeScore: number;
   dataCoveragePct: number;
   aggregateGreeks: {
@@ -73,6 +95,7 @@ export interface TradeCandidate {
     passed: boolean;
     checks: Array<{ name: string; passed: boolean; message: string }>;
   };
+  dataProvenance: CandidateDataProvenance;
   scenarioSimulation: StrategyScenarioReport;
   timestamp: string;
 }
@@ -86,6 +109,7 @@ export interface NoTradeDecision {
     | "EXPIRY_THETA_DECAY_TRAP"
     | "EXCESSIVE_SPREAD"
     | "DATA_STALE_OR_INSUFFICIENT"
+    | "MARKET_CLOSED"
     | "RISK_BUDGET_EXCEEDED";
   headline: string;
   summary: string;
@@ -104,6 +128,10 @@ export interface RiskConstraintsConfig {
   maxAllowedStalenessSec: number; // e.g. 180s
   minCompositeScoreThreshold: number; // e.g. 60
   disallowOtmOnExpiryAfternoon: boolean; // default true
+  /** Fail closed on delayed feeds (e.g., 15m CBOE feed) unless explicitly opted in. */
+  disallowDelayedForExecution?: boolean;
+  /** Fail closed when legs lack a valid two-sided bid/ask quote. */
+  requireTwoSidedQuotes?: boolean;
 }
 
 export const DEFAULT_RISK_CONSTRAINTS: RiskConstraintsConfig = {
@@ -114,7 +142,22 @@ export const DEFAULT_RISK_CONSTRAINTS: RiskConstraintsConfig = {
   maxAllowedStalenessSec: 180,
   minCompositeScoreThreshold: 50,
   disallowOtmOnExpiryAfternoon: true,
+  disallowDelayedForExecution: true,
+  requireTwoSidedQuotes: true,
 };
+
+export interface CandidateRankingContext {
+  session?: {
+    isMarketOpen: boolean;
+    canGenerateFreshCandidates: boolean;
+    phase: string;
+    sessionText?: string;
+    isExpiryAfternoon?: boolean;
+  };
+  macroSentiment?: TradeScoringInput["macroSentiment"];
+  realizedPerformance?: RealizedStrategyPerformance;
+  nowMs?: number;
+}
 
 export interface CandidateRankingOutput {
   instrument: string;
@@ -124,11 +167,115 @@ export interface CandidateRankingOutput {
   topRecommendation: TradeCandidate | null;
   noTradeDecision: NoTradeDecision | null;
   riskConstraints: RiskConstraintsConfig;
+  dataProvenance: CandidateDataProvenance;
   evaluatedAt: string;
 }
 
+function normalizeIvPct(ivRaw: number | undefined): number | null {
+  if (typeof ivRaw !== "number" || !Number.isFinite(ivRaw) || ivRaw <= 0) return null;
+  // Provider stores decimal IV on `greeks.iv` (0.145) and percent IV on `impliedVolatility` (14.5).
+  return ivRaw <= 3 ? +(ivRaw * 100).toFixed(2) : +ivRaw.toFixed(2);
+}
+
+function resolveIstHour(ms: number): number {
+  const ist = new Date(ms + 330 * 60_000);
+  return ist.getUTCHours();
+}
+
+function buildNoTradeResult(params: {
+  instrument: string;
+  spotPrice: number;
+  regime: RegimeDetectionResult;
+  cfg: RiskConstraintsConfig;
+  provenance: CandidateDataProvenance;
+  reasonCode: NoTradeDecision["reasonCode"];
+  headline: string;
+  summary: string;
+  evidence: string[];
+  triggers: string[];
+  nowIso: string;
+}): CandidateRankingOutput {
+  return {
+    instrument: params.instrument,
+    spotPrice: Number.isFinite(params.spotPrice) ? params.spotPrice : 0,
+    regime: params.regime,
+    rankedCandidates: [],
+    topRecommendation: null,
+    noTradeDecision: {
+      isNoTrade: true,
+      reasonCode: params.reasonCode,
+      headline: params.headline,
+      summary: params.summary,
+      evidence: params.evidence,
+      marketRegime: params.regime.label,
+      capitalPreservationMessage:
+        "Capital preservation is prioritized. Stand aside until validated live market depth, risk limits, and strategy edge align.",
+      reevaluationTriggers: params.triggers,
+      timestamp: params.nowIso,
+    },
+    riskConstraints: params.cfg,
+    dataProvenance: params.provenance,
+    evaluatedAt: params.nowIso,
+  };
+}
+
+function inspectChainLegs(
+  legs: OptionLeg[],
+  rows: NormalizedOptionRow[],
+): {
+  validQuotes: boolean;
+  crossedMarket: boolean;
+  twoSidedAvailable: boolean;
+  worstSpreadPct: number | null;
+  legDetails: Array<{ bid: number | null; ask: number | null; spreadPct: number | null }>;
+  errorReason: string | null;
+} {
+  const rowMap = new Map<number, NormalizedOptionRow>();
+  for (const r of rows) rowMap.set(r.strike, r);
+
+  let validQuotes = true;
+  let crossedMarket = false;
+  let twoSidedAvailable = true;
+  let worstSpreadPct: number | null = null;
+  let errorReason: string | null = null;
+  const legDetails: Array<{ bid: number | null; ask: number | null; spreadPct: number | null }> = [];
+
+  for (const leg of legs) {
+    const row = rowMap.get(leg.strike);
+    const side = row ? (leg.type === "CE" ? row.ce : row.pe) : undefined;
+    const bid = side?.bid ?? null;
+    const ask = side?.ask ?? null;
+
+    if (!Number.isFinite(leg.entryPrice) || leg.entryPrice <= 0 || !Number.isFinite(leg.iv) || leg.iv <= 0) {
+      validQuotes = false;
+      errorReason = `Missing or invalid premium/IV on ${leg.strike} ${leg.type}.`;
+    }
+
+    if (bid !== null && ask !== null && bid > 0 && ask > 0) {
+      if (bid > ask) {
+        crossedMarket = true;
+        validQuotes = false;
+        errorReason = `Crossed bid/ask quote (${bid} > ${ask}) on ${leg.strike} ${leg.type}.`;
+        legDetails.push({ bid, ask, spreadPct: null });
+        continue;
+      }
+      const mid = (bid + ask) / 2;
+      const sp = mid > 0 ? +(((ask - bid) / mid) * 100).toFixed(2) : null;
+      if (sp !== null && (worstSpreadPct === null || sp > worstSpreadPct)) {
+        worstSpreadPct = sp;
+      }
+      legDetails.push({ bid, ask, spreadPct: sp });
+    } else {
+      twoSidedAvailable = false;
+      legDetails.push({ bid, ask, spreadPct: null });
+    }
+  }
+
+  return { validQuotes, crossedMarket, twoSidedAvailable, worstSpreadPct, legDetails, errorReason };
+}
+
 /**
- * Generate, evaluate, and rank candidate options strategies
+ * Generate, evaluate, and rank candidate options strategies with fail-closed gates.
  */
 export function rankTradeCandidates(
   instrument: string,
@@ -139,55 +286,251 @@ export function rankTradeCandidates(
   macroSentimentScore = 50,
   highImpactEventsCount = 0,
   riskConfig: Partial<RiskConstraintsConfig> = {},
-  technicals?: { ema9?: number; ema21?: number; rsi?: number; vwap?: number },
+  technicals?: TradeScoringInput["technical"],
+  context?: CandidateRankingContext,
 ): CandidateRankingOutput {
   const cfg: RiskConstraintsConfig = { ...DEFAULT_RISK_CONSTRAINTS, ...riskConfig };
+  const nowMs = context?.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
-  const isUp = changePct >= 0;
-  const ema9 = technicals?.ema9 ?? +(spotPrice * (isUp ? 1.002 : 0.998)).toFixed(1);
-  const ema21 = technicals?.ema21 ?? +(spotPrice * (isUp ? 0.998 : 1.002)).toFixed(1);
-  const rsi = technicals?.rsi ?? (isUp ? 62.0 : 38.0);
-  const vwap = technicals?.vwap ?? +(spotPrice * (isUp ? 0.999 : 1.001)).toFixed(1);
+  const strikes = Array.isArray(chain?.strikes) ? chain.strikes : [];
+  const rawProviderTs =
+    typeof chain?.providerTimestamp === "number" &&
+    Number.isFinite(chain.providerTimestamp) &&
+    chain.providerTimestamp > 0
+      ? chain.providerTimestamp
+      : null;
+  const rawRetrievedTs =
+    typeof chain?.retrievedAt === "number" &&
+    Number.isFinite(chain.retrievedAt) &&
+    chain.retrievedAt > 0
+      ? chain.retrievedAt
+      : null;
+  // Use the older timestamp when both exist so caching old quotes does not hide staleness.
+  const effectiveQuoteTs =
+    rawProviderTs !== null && rawRetrievedTs !== null
+      ? Math.min(rawProviderTs, rawRetrievedTs)
+      : (rawProviderTs ?? rawRetrievedTs);
+  const quoteAgeSec =
+    effectiveQuoteTs !== null ? Math.max(0, Math.round((nowMs - effectiveQuoteTs) / 1000)) : null;
 
-  // 1. Detect deterministic market regime (Phase 4)
+  const hasCompleteRealTechnicals =
+    technicals !== undefined &&
+    technicals.simulated !== true &&
+    typeof technicals.ema9 === "number" &&
+    Number.isFinite(technicals.ema9) &&
+    technicals.ema9 > 0 &&
+    typeof technicals.ema21 === "number" &&
+    Number.isFinite(technicals.ema21) &&
+    technicals.ema21 > 0 &&
+    typeof technicals.rsi === "number" &&
+    Number.isFinite(technicals.rsi);
+
+  const techAgeSec =
+    technicals?.dataTimestamp !== undefined &&
+    Number.isFinite(technicals.dataTimestamp) &&
+    technicals.dataTimestamp > 0
+      ? Math.max(0, Math.round((nowMs - technicals.dataTimestamp) / 1000))
+      : null;
+  const isTechnicalStale =
+    technicals?.stale === true ||
+    (techAgeSec !== null && techAgeSec > cfg.maxAllowedStalenessSec);
+
+  const sessionPhase = context?.session?.phase ?? (chain.freshnessStatus === "MARKET_CLOSED" ? "CLOSED" : "UNSPECIFIED");
+  const provenance: CandidateDataProvenance = {
+    dataSource: chain?.dataSource ?? "unknown",
+    provider: chain?.provider ?? "unknown",
+    freshnessStatus: chain?.freshnessStatus ?? "STALE",
+    quoteAgeSec,
+    isSimulated: Boolean(chain?.isSimulated),
+    technicalSource: hasCompleteRealTechnicals && !isTechnicalStale ? "REAL_CANDLES" : "UNAVAILABLE",
+    sessionPhase,
+  };
+
+  const atmStrikeRow = strikes.find((s) => s.isAtm);
+  const atmIvRaw =
+    atmStrikeRow?.ce?.impliedVolatility && atmStrikeRow.ce.impliedVolatility > 0
+      ? atmStrikeRow.ce.impliedVolatility
+      : normalizeIvPct(atmStrikeRow?.ce?.greeks?.iv) ?? undefined;
+
+  // 1. Detect deterministic market regime without fabricating missing indicators
   const regime = detectMarketRegime({
     instrument,
-    spotPrice,
+    spotPrice: Number.isFinite(spotPrice) && spotPrice > 0 ? spotPrice : 0,
     changePct,
-    ema9,
-    ema21,
-    vwap,
-    rsi,
-    pcr: chain.pcr,
-    atmIv: chain.strikes.find((s) => s.isAtm)?.ce.greeks.iv ?? 14.5,
+    ema9: hasCompleteRealTechnicals ? technicals?.ema9 : undefined,
+    ema21: hasCompleteRealTechnicals ? technicals?.ema21 : undefined,
+    vwap: hasCompleteRealTechnicals ? technicals?.vwap : undefined,
+    rsi: hasCompleteRealTechnicals ? technicals?.rsi : undefined,
+    atmIv: atmIvRaw,
+    pcr: chain?.pcr > 0 ? chain.pcr : undefined,
     highImpactEventsCount,
   });
 
-  // 2. Identify ATM and adjacent strikes
-  const strikes = chain.strikes;
-  if (!strikes || strikes.length < 5) {
-    return {
+  // 2. Fail-closed pre-checks: missing, invalid, simulated, stale, delayed, closed, or missing candles
+  if (!Number.isFinite(spotPrice) || spotPrice <= 0 || !Number.isFinite(lotSize) || lotSize <= 0) {
+    return buildNoTradeResult({
       instrument,
       spotPrice,
       regime,
-      rankedCandidates: [],
-      topRecommendation: null,
-      noTradeDecision: {
-        isNoTrade: true,
-        reasonCode: "DATA_STALE_OR_INSUFFICIENT",
-        headline: "NO TRADE RECOMMENDED: INSUFFICIENT OPTION CHAIN DATA",
-        summary:
-          "The options chain has fewer than 5 active strikes. Liquidity and pricing cannot be validated safely.",
-        evidence: ["Insufficient strike quotes available", "Data coverage below minimum threshold"],
-        marketRegime: regime.label,
-        capitalPreservationMessage:
-          "Capital preservation is prioritized. Do not enter trades without validated market depth.",
-        reevaluationTriggers: ["Wait for full option chain feed reconnection"],
-        timestamp: new Date().toISOString(),
-      },
-      riskConstraints: cfg,
-      evaluatedAt: new Date().toISOString(),
-    };
+      cfg,
+      provenance,
+      reasonCode: "DATA_STALE_OR_INSUFFICIENT",
+      headline: "NO TRADE RECOMMENDED: INVALID SPOT OR CONTRACT LOT SIZE",
+      summary: "Spot price or contract lot size is missing or non-positive.",
+      evidence: [
+        `Observed spot: ${spotPrice}; lotSize: ${lotSize}`,
+        `Source: ${provenance.provider} (${provenance.dataSource})`,
+      ],
+      triggers: ["Wait for valid live underlying quote and contract metadata"],
+      nowIso,
+    });
+  }
+
+  if (chain.isSimulated) {
+    return buildNoTradeResult({
+      instrument,
+      spotPrice,
+      regime,
+      cfg,
+      provenance,
+      reasonCode: "DATA_STALE_OR_INSUFFICIENT",
+      headline: "NO TRADE RECOMMENDED: SIMULATED OPTION CHAIN BLOCKED",
+      summary:
+        "The active option chain is marked SIMULATED. Trade candidate recommendations never use synthetic or model-generated quotes.",
+      evidence: [
+        `Provider: ${provenance.provider} (${provenance.dataSource})`,
+        "Provenance flag `isSimulated: true` fails the live data integrity gate.",
+      ],
+      triggers: ["Connect an authorized live Upstox Market Data API feed"],
+      nowIso,
+    });
+  }
+
+  if (chain.unavailable || strikes.length < 5) {
+    return buildNoTradeResult({
+      instrument,
+      spotPrice,
+      regime,
+      cfg,
+      provenance,
+      reasonCode: "DATA_STALE_OR_INSUFFICIENT",
+      headline: "NO TRADE RECOMMENDED: INSUFFICIENT OPTION CHAIN DATA",
+      summary:
+        "The option chain is unavailable or has fewer than 5 active strikes. Liquidity and pricing cannot be validated safely.",
+      evidence: [
+        `Available strikes: ${strikes.length}`,
+        `Source: ${provenance.provider} (${provenance.dataSource})`,
+      ],
+      triggers: ["Wait for full option chain feed reconnection"],
+      nowIso,
+    });
+  }
+
+  if (context?.session && (!context.session.isMarketOpen || !context.session.canGenerateFreshCandidates)) {
+    return buildNoTradeResult({
+      instrument,
+      spotPrice,
+      regime,
+      cfg,
+      provenance,
+      reasonCode: "MARKET_CLOSED",
+      headline: `NO TRADE RECOMMENDED: MARKET CLOSED (${context.session.phase})`,
+      summary:
+        context.session.sessionText ||
+        "Exchange derivatives session is not active for fresh intraday entries.",
+      evidence: [
+        `Session phase: ${context.session.phase}`,
+        `Source: ${provenance.provider} (${provenance.freshnessStatus})`,
+      ],
+      triggers: ["Wait for regular exchange market open (09:15 IST NSE / US regular session)"],
+      nowIso,
+    });
+  }
+
+  if (chain.freshnessStatus === "MARKET_CLOSED") {
+    return buildNoTradeResult({
+      instrument,
+      spotPrice,
+      regime,
+      cfg,
+      provenance,
+      reasonCode: "MARKET_CLOSED",
+      headline: "NO TRADE RECOMMENDED: MARKET SESSION CLOSED",
+      summary: "Option chain reports MARKET_CLOSED freshness. Fresh trade entries are disabled.",
+      evidence: [`Freshness: ${chain.freshnessStatus}`, `Provider: ${provenance.provider}`],
+      triggers: ["Wait for next regular market session"],
+      nowIso,
+    });
+  }
+
+  const isDataStale =
+    chain.stale === true ||
+    chain.freshnessStatus === "STALE" ||
+    quoteAgeSec === null ||
+    quoteAgeSec > cfg.maxAllowedStalenessSec;
+  if (isDataStale) {
+    return buildNoTradeResult({
+      instrument,
+      spotPrice,
+      regime,
+      cfg,
+      provenance,
+      reasonCode: "DATA_STALE_OR_INSUFFICIENT",
+      headline: "NO TRADE RECOMMENDED: STALE OR UNTIMESTAMPED OPTION CHAIN",
+      summary:
+        quoteAgeSec === null
+          ? "Option chain lacked a valid provider timestamp; freshness fails closed."
+          : `Option quotes are ${quoteAgeSec}s old (limit: ${cfg.maxAllowedStalenessSec}s) or flagged stale.`,
+      evidence: [
+        `Provider: ${provenance.provider} (${provenance.dataSource})`,
+        `Freshness status: ${chain.freshnessStatus}${chain.stale ? " (cached fallback)" : ""}`,
+        `Quote age: ${quoteAgeSec === null ? "missing timestamp" : `${quoteAgeSec}s`}`,
+      ],
+      triggers: ["Wait for fresh real-time option chain snapshot within staleness limit"],
+      nowIso,
+    });
+  }
+
+  if (chain.freshnessStatus === "DELAYED" && cfg.disallowDelayedForExecution !== false) {
+    return buildNoTradeResult({
+      instrument,
+      spotPrice,
+      regime,
+      cfg,
+      provenance,
+      reasonCode: "DATA_STALE_OR_INSUFFICIENT",
+      headline: "NO TRADE RECOMMENDED: DELAYED FEED BLOCKED FOR EXECUTION",
+      summary:
+        "The market feed is marked DELAYED. Delayed quotes cannot safely size stop-losses or live F&O entries.",
+      evidence: [
+        `Provider: ${provenance.provider} (${provenance.dataSource})`,
+        `Freshness status: DELAYED (${quoteAgeSec ?? "?"}s lag)`,
+      ],
+      triggers: ["Switch to a real-time authorized feed for live trade candidates"],
+      nowIso,
+    });
+  }
+
+  if (!hasCompleteRealTechnicals || isTechnicalStale) {
+    return buildNoTradeResult({
+      instrument,
+      spotPrice,
+      regime,
+      cfg,
+      provenance,
+      reasonCode: "DATA_STALE_OR_INSUFFICIENT",
+      headline: "NO TRADE RECOMMENDED: REAL TECHNICAL INDICATORS UNAVAILABLE OR STALE",
+      summary: isTechnicalStale
+        ? "Intraday candle indicators are stale; technical confirmation cannot be verified."
+        : "Real 5-minute candle indicators (EMA9, EMA21, RSI) are unavailable. No directional setup is fabricated.",
+      evidence: [
+        `Technical source: ${provenance.technicalSource}`,
+        ...(techAgeSec !== null ? [`Candle age: ${techAgeSec}s`] : []),
+      ],
+      triggers: ["Wait for fresh completed intraday candles (>= 30 bars) from Upstox"],
+      nowIso,
+    });
   }
 
   const atmIndex = strikes.findIndex((s) => s.isAtm);
@@ -196,24 +539,28 @@ export function rankTradeCandidates(
   const otmCallStrike = strikes[Math.min(strikes.length - 1, safeAtmIndex + 1)];
   const otmPutStrike = strikes[Math.max(0, safeAtmIndex - 1)];
 
-  // Helper: check data freshness
-  const chainAgeSec = (Date.now() - (chain.retrievedAt || Date.now())) / 1000;
-  const isDataStale = chainAgeSec > cfg.maxAllowedStalenessSec;
+  const currentHourIst = resolveIstHour(nowMs);
+  const isExpiryAfternoon =
+    Boolean(context?.session?.isExpiryAfternoon) ||
+    (Number.isFinite(chain.daysToExpiry) && chain.daysToExpiry <= 0.25 && currentHourIst >= 14);
 
-  // Helper: check expiry day afternoon
-  const now = new Date();
-  const currentHourIst = (now.getUTCHours() + 5 + (now.getUTCMinutes() + 30 >= 60 ? 1 : 0)) % 24;
-  const isExpiryAfternoon = chain.daysToExpiry <= 0.25 && currentHourIst >= 14;
+  const resolveLegIv = (leg: { impliedVolatility?: number; greeks?: { iv?: number } }) =>
+    leg.impliedVolatility && leg.impliedVolatility > 0
+      ? leg.impliedVolatility
+      : normalizeIvPct(leg.greeks?.iv) ?? 0;
 
-  // 3. Formulate Candidate Strategies
+  // 3. Formulate Candidate Strategies from verified strikes
   const rawCandidates: Array<{
     strategy: StrategyType;
     direction: "BULLISH" | "BEARISH";
     legs: OptionLeg[];
-    candidateLegs: CandidateLeg[];
+    candidateLegs: Array<Omit<CandidateLeg, "bid" | "ask" | "spreadPct">>;
     title: string;
     summary: string;
   }> = [];
+
+  const atmCallIv = resolveLegIv(atmStrike.ce);
+  const atmPutIv = resolveLegIv(atmStrike.pe);
 
   // Candidate 1: Long ATM Call
   rawCandidates.push({
@@ -228,7 +575,7 @@ export function rankTradeCandidates(
         quantity: lotSize,
         entryPrice: atmStrike.ce.ltp,
         currentPrice: atmStrike.ce.ltp,
-        iv: atmStrike.ce.greeks.iv,
+        iv: atmCallIv,
       },
     ],
     candidateLegs: [
@@ -241,7 +588,7 @@ export function rankTradeCandidates(
         gamma: atmStrike.ce.greeks.gamma,
         theta: atmStrike.ce.greeks.thetaPerDay,
         vega: atmStrike.ce.greeks.vegaPerPoint,
-        iv: atmStrike.ce.greeks.iv,
+        iv: atmCallIv,
       },
     ],
     title: `${instrument} ATM Call Buy (${atmStrike.strike} CE)`,
@@ -261,7 +608,7 @@ export function rankTradeCandidates(
         quantity: lotSize,
         entryPrice: atmStrike.pe.ltp,
         currentPrice: atmStrike.pe.ltp,
-        iv: atmStrike.pe.greeks.iv,
+        iv: atmPutIv,
       },
     ],
     candidateLegs: [
@@ -274,7 +621,7 @@ export function rankTradeCandidates(
         gamma: atmStrike.pe.greeks.gamma,
         theta: atmStrike.pe.greeks.thetaPerDay,
         vega: atmStrike.pe.greeks.vegaPerPoint,
-        iv: atmStrike.pe.greeks.iv,
+        iv: atmPutIv,
       },
     ],
     title: `${instrument} ATM Put Buy (${atmStrike.strike} PE)`,
@@ -283,7 +630,8 @@ export function rankTradeCandidates(
   });
 
   // Candidate 3: Bull Call Spread (Buy ATM Call, Sell OTM Call)
-  if (otmCallStrike) {
+  if (otmCallStrike && otmCallStrike.strike > atmStrike.strike) {
+    const otmCallIv = resolveLegIv(otmCallStrike.ce);
     rawCandidates.push({
       strategy: "BULL_CALL_SPREAD",
       direction: "BULLISH",
@@ -296,7 +644,7 @@ export function rankTradeCandidates(
           quantity: lotSize,
           entryPrice: atmStrike.ce.ltp,
           currentPrice: atmStrike.ce.ltp,
-          iv: atmStrike.ce.greeks.iv,
+          iv: atmCallIv,
         },
         {
           id: `bcs-sell-${otmCallStrike.strike}`,
@@ -306,7 +654,7 @@ export function rankTradeCandidates(
           quantity: lotSize,
           entryPrice: otmCallStrike.ce.ltp,
           currentPrice: otmCallStrike.ce.ltp,
-          iv: otmCallStrike.ce.greeks.iv,
+          iv: otmCallIv,
         },
       ],
       candidateLegs: [
@@ -319,7 +667,7 @@ export function rankTradeCandidates(
           gamma: atmStrike.ce.greeks.gamma,
           theta: atmStrike.ce.greeks.thetaPerDay,
           vega: atmStrike.ce.greeks.vegaPerPoint,
-          iv: atmStrike.ce.greeks.iv,
+          iv: atmCallIv,
         },
         {
           strike: otmCallStrike.strike,
@@ -330,7 +678,7 @@ export function rankTradeCandidates(
           gamma: otmCallStrike.ce.greeks.gamma,
           theta: otmCallStrike.ce.greeks.thetaPerDay,
           vega: otmCallStrike.ce.greeks.vegaPerPoint,
-          iv: otmCallStrike.ce.greeks.iv,
+          iv: otmCallIv,
         },
       ],
       title: `${instrument} Bull Call Spread (${atmStrike.strike} CE / ${otmCallStrike.strike} CE)`,
@@ -340,7 +688,8 @@ export function rankTradeCandidates(
   }
 
   // Candidate 4: Bear Put Spread (Buy ATM Put, Sell OTM Put)
-  if (otmPutStrike) {
+  if (otmPutStrike && otmPutStrike.strike < atmStrike.strike) {
+    const otmPutIv = resolveLegIv(otmPutStrike.pe);
     rawCandidates.push({
       strategy: "BEAR_PUT_SPREAD",
       direction: "BEARISH",
@@ -353,7 +702,7 @@ export function rankTradeCandidates(
           quantity: lotSize,
           entryPrice: atmStrike.pe.ltp,
           currentPrice: atmStrike.pe.ltp,
-          iv: atmStrike.pe.greeks.iv,
+          iv: atmPutIv,
         },
         {
           id: `bps-sell-${otmPutStrike.strike}`,
@@ -363,7 +712,7 @@ export function rankTradeCandidates(
           quantity: lotSize,
           entryPrice: otmPutStrike.pe.ltp,
           currentPrice: otmPutStrike.pe.ltp,
-          iv: otmPutStrike.pe.greeks.iv,
+          iv: otmPutIv,
         },
       ],
       candidateLegs: [
@@ -376,7 +725,7 @@ export function rankTradeCandidates(
           gamma: atmStrike.pe.greeks.gamma,
           theta: atmStrike.pe.greeks.thetaPerDay,
           vega: atmStrike.pe.greeks.vegaPerPoint,
-          iv: atmStrike.pe.greeks.iv,
+          iv: atmPutIv,
         },
         {
           strike: otmPutStrike.strike,
@@ -387,7 +736,7 @@ export function rankTradeCandidates(
           gamma: otmPutStrike.pe.greeks.gamma,
           theta: otmPutStrike.pe.greeks.thetaPerDay,
           vega: otmPutStrike.pe.greeks.vegaPerPoint,
-          iv: otmPutStrike.pe.greeks.iv,
+          iv: otmPutIv,
         },
       ],
       title: `${instrument} Bear Put Spread (${atmStrike.strike} PE / ${otmPutStrike.strike} PE)`,
@@ -396,11 +745,14 @@ export function rankTradeCandidates(
     });
   }
 
-  // 4. Evaluate Each Candidate with Scenario Simulator & Risk Gates
+  // 4. Evaluate Each Candidate with Scenario Simulator, Real Spreads & Hard Risk Gates
   const evaluatedCandidates: TradeCandidate[] = [];
+  let spreadGateFailureCount = 0;
+  let budgetGateFailureCount = 0;
+  let quoteIntegrityFailureCount = 0;
 
   for (const raw of rawCandidates) {
-    // Run scenario simulation
+    const legInspection = inspectChainLegs(raw.legs, strikes);
     const scenarioSim = simulateStrategyScenarios(
       raw.title,
       raw.legs,
@@ -409,17 +761,18 @@ export function rankTradeCandidates(
       lotSize,
     );
 
-    // Calculate net entry premium
-    const buyLegs = raw.legs.filter((l) => l.action === "BUY");
-    const sellLegs = raw.legs.filter((l) => l.action === "SELL");
-    const buyTotal = buyLegs.reduce((sum, l) => sum + l.entryPrice, 0);
-    const sellTotal = sellLegs.reduce((sum, l) => sum + l.entryPrice, 0);
+    const buyTotal = raw.legs
+      .filter((l) => l.action === "BUY")
+      .reduce((sum, l) => sum + l.entryPrice, 0);
+    const sellTotal = raw.legs
+      .filter((l) => l.action === "SELL")
+      .reduce((sum, l) => sum + l.entryPrice, 0);
+    const debitPositive = buyTotal - sellTotal > 0;
     const netPremium = Math.max(0.05, +(buyTotal - sellTotal).toFixed(2));
 
-    // Entry, Targets, Stop-loss calculations
     const entryMin = +(netPremium * 0.98).toFixed(2);
     const entryMax = +(netPremium * 1.02).toFixed(2);
-    const stopLoss = +(netPremium * 0.8).toFixed(2); // Hard max 20% option premium stop loss
+    const stopLoss = +(netPremium * 0.8).toFixed(2); // Hard 20% premium stop loss
     const target1 = +(netPremium * 1.3).toFixed(2); // 1.5R target
     const target2 = +(netPremium * 1.5).toFixed(2); // 2.5R target
     const trailingStep = +(netPremium * 0.05).toFixed(2);
@@ -428,75 +781,114 @@ export function rankTradeCandidates(
     const rewardPerUnit = +(target1 - netPremium).toFixed(2);
     const riskReward = riskPerUnit > 0 ? +(rewardPerUnit / riskPerUnit).toFixed(2) : 1.5;
 
-    // Position Sizing based on risk budget (Requirement Phase 8)
-    const maxRiskBudget = (cfg.accountCapital * cfg.maxRiskPerTradePct) / 100; // e.g. ₹600 on 30k
+    // Strict Position Sizing & Risk Budget Check (never silently force 1 lot over budget)
+    const maxRiskBudget = (cfg.accountCapital * cfg.maxRiskPerTradePct) / 100;
     const riskPerLot = riskPerUnit * lotSize;
-    let recommendedLots = riskPerLot > 0 ? Math.floor(maxRiskBudget / riskPerLot) : 1;
-    recommendedLots = Math.max(1, Math.min(cfg.maxLotsAllowed, recommendedLots));
-
+    const rawLots = riskPerLot > 0 ? Math.floor(maxRiskBudget / riskPerLot) : 0;
+    const recommendedLots = Math.min(cfg.maxLotsAllowed, rawLots);
+    const effectiveLots = Math.max(1, recommendedLots); // used only for non-zero scenario telemetry
     const totalDebitRequired = +(netPremium * lotSize * recommendedLots).toFixed(2);
     const maxRiskAmount = +(riskPerLot * recommendedLots).toFixed(2);
+    const singleLotCost = +(netPremium * lotSize).toFixed(2);
+    const passesBudget =
+      rawLots >= 1 &&
+      maxRiskAmount <= maxRiskBudget * 1.001 &&
+      totalDebitRequired <= cfg.accountCapital;
 
-    // AI Trade Score integration (Phase 5)
+    const firstLegIvPct = raw.candidateLegs[0]?.iv ?? 0;
+    const firstLegIvDec = firstLegIvPct > 0 ? firstLegIvPct / 100 : undefined;
+
+    // 7-Factor Score using ONLY verified inputs (no fabricated technicals, spread, headlines, or performance)
     const scoreResult = calculateTradeScore({
       instrument,
       spotPrice,
       changePct,
       intendedDirection: raw.direction === "BULLISH" ? "CALL" : "PUT",
+      nowMs,
       technical: {
-        rsi: raw.direction === "BULLISH" ? 61.2 : 39.8,
-        ema9: +(spotPrice * (raw.direction === "BULLISH" ? 1.002 : 0.998)).toFixed(1),
-        ema21: +(spotPrice * (raw.direction === "BULLISH" ? 0.998 : 1.002)).toFixed(1),
-        vwap: +(spotPrice * (raw.direction === "BULLISH" ? 0.999 : 1.001)).toFixed(1),
-        supertrendBullish: raw.direction === "BULLISH",
-        dataTimestamp: Date.now(),
+        rsi: technicals?.rsi,
+        ema9: technicals?.ema9,
+        ema21: technicals?.ema21,
+        vwap: technicals?.vwap,
+        supertrendBullish: technicals?.supertrendBullish,
+        dataTimestamp: technicals?.dataTimestamp ?? effectiveQuoteTs ?? undefined,
+        simulated: false,
+        stale: isTechnicalStale,
       },
-      greeks: {
-        delta: scenarioSim.aggregateGreeks.netDelta / (lotSize * recommendedLots),
-        gamma: scenarioSim.aggregateGreeks.netGamma / (lotSize * recommendedLots),
-        thetaPerDay: scenarioSim.aggregateGreeks.netThetaPerDay / (lotSize * recommendedLots),
-        vegaPerPoint: scenarioSim.aggregateGreeks.netVegaPerPoint / (lotSize * recommendedLots),
-        iv: raw.candidateLegs[0]?.iv ?? 15,
-        daysToExpiry: chain.daysToExpiry,
-        strike: raw.candidateLegs[0]?.strike ?? spotPrice,
-        isAtm: true,
-        dataTimestamp: Date.now(),
-      },
+      greeks:
+        firstLegIvDec !== undefined && legInspection.validQuotes
+          ? {
+              delta: scenarioSim.aggregateGreeks.netDelta / (lotSize * 1),
+              gamma: scenarioSim.aggregateGreeks.netGamma / (lotSize * 1),
+              thetaPerDay: scenarioSim.aggregateGreeks.netThetaPerDay / (lotSize * 1),
+              vegaPerPoint: scenarioSim.aggregateGreeks.netVegaPerPoint / (lotSize * 1),
+              iv: firstLegIvDec,
+              daysToExpiry: chain.daysToExpiry,
+              strike: raw.candidateLegs[0]?.strike ?? spotPrice,
+              isAtm: true,
+              dataTimestamp: effectiveQuoteTs ?? undefined,
+              simulated: Boolean(chain.isSimulated),
+              stale: isDataStale,
+            }
+          : undefined,
       openInterest: {
         pcr: chain.pcr,
         maxPainStrike: chain.maxPainStrike,
         callOiChangeTotal: chain.totalCallOi,
         putOiChangeTotal: chain.totalPutOi,
-        dataTimestamp: Date.now(),
+        dataTimestamp: effectiveQuoteTs ?? undefined,
+        simulated: Boolean(chain.isSimulated),
+        stale: isDataStale,
       },
-      macroSentiment: {
-        sentimentScore: macroSentimentScore,
-        verifiedHeadlinesCount: 12,
-        highImpactEventsCount,
-        dataTimestamp: Date.now(),
-      },
-      liquidity: {
-        bidAskSpreadPct: 0.45,
-        turnoverAdequate: true,
-        dataTimestamp: Date.now(),
-      },
-      performance: {
-        winRatePct: 68,
-        profitFactor: 1.85,
-        sampleSignalsCount: 48,
-      },
+      macroSentiment: context?.macroSentiment
+        ? context.macroSentiment
+        : Number.isFinite(macroSentimentScore) && highImpactEventsCount !== undefined
+          ? {
+              sentimentScore:
+                macroSentimentScore > 1 || macroSentimentScore < -1
+                  ? +((macroSentimentScore - 50) / 50).toFixed(3)
+                  : macroSentimentScore,
+              highImpactEventsCount,
+              dataTimestamp: effectiveQuoteTs ?? undefined,
+            }
+          : undefined,
+      liquidity:
+        legInspection.worstSpreadPct !== null
+          ? {
+              bidAskSpreadPct: legInspection.worstSpreadPct,
+              avgLotVolume: raw.legs[0]?.strike
+                ? strikes.find((r) => r.strike === raw.legs[0].strike)?.[
+                    raw.legs[0].type === "CE" ? "ce" : "pe"
+                  ].volume
+                : undefined,
+              dataTimestamp: effectiveQuoteTs ?? undefined,
+              simulated: Boolean(chain.isSimulated),
+              stale: isDataStale,
+            }
+          : undefined,
+      performance:
+        context?.realizedPerformance && context.realizedPerformance.available
+          ? {
+              winRatePct: context.realizedPerformance.winRatePct,
+              profitFactor: context.realizedPerformance.profitFactor,
+              sampleSignalsCount: context.realizedPerformance.sampleSignalsCount,
+            }
+          : undefined,
+      session: context?.session,
     });
 
-    // Hard Risk Gate Checks (Phase 8: "Never override hard risk controls because an AI model has a high score")
+    // Hard Risk Gate Checks (Never overridden by high score)
     const riskGateChecks: Array<{ name: string; passed: boolean; message: string }> = [];
 
-    // Gate 1: Staleness Check
+    // Gate 1: Data Freshness & Quote Validity
+    const quotesOk = legInspection.validQuotes && debitPositive && !legInspection.crossedMarket;
+    if (!quotesOk) quoteIntegrityFailureCount++;
     riskGateChecks.push({
-      name: "Data Freshness",
-      passed: !isDataStale,
-      message: isDataStale
-        ? `Option quotes are ${Math.round(chainAgeSec)}s old (limit: ${cfg.maxAllowedStalenessSec}s)`
-        : "Market quotes verified live within threshold",
+      name: "Quote Integrity & Data Freshness",
+      passed: !isDataStale && quotesOk,
+      message: !quotesOk
+        ? legInspection.errorReason || "Invalid leg premium, IV, or negative spread debit"
+        : `Market quotes verified within threshold (${quoteAgeSec}s old)`,
     });
 
     // Gate 2: Expiry Day Theta Trap Check
@@ -510,18 +902,40 @@ export function rankTradeCandidates(
         : "Expiry decay profile within acceptable bounds",
     });
 
-    // Gate 3: Spread / Liquidity Check
-    const spreadPct = 0.45;
-    const passesSpread = spreadPct <= cfg.maxBidAskSpreadPct;
+    // Gate 3: Real Bid-Ask Spread & Two-Sided Liquidity Check
+    const requireTwoSided = cfg.requireTwoSidedQuotes !== false;
+    const spreadPct = legInspection.worstSpreadPct;
+    const passesSpread =
+      spreadPct !== null
+        ? spreadPct <= cfg.maxBidAskSpreadPct
+        : !requireTwoSided;
+    if (!passesSpread) spreadGateFailureCount++;
     riskGateChecks.push({
       name: "Liquidity & Bid-Ask Spread",
       passed: passesSpread,
-      message: passesSpread
-        ? `Spread at ${spreadPct}% satisfies execution standard (< ${cfg.maxBidAskSpreadPct}%)`
-        : `Spread at ${spreadPct}% exceeds safety threshold`,
+      message:
+        spreadPct === null
+          ? requireTwoSided
+            ? "Two-sided bid/ask quote unavailable; liquidity cannot be verified"
+            : "Two-sided quote missing (permissive override)"
+          : passesSpread
+            ? `Spread at ${spreadPct}% satisfies execution standard (<= ${cfg.maxBidAskSpreadPct}%)`
+            : `Spread at ${spreadPct}% exceeds safety threshold (${cfg.maxBidAskSpreadPct}%)`,
     });
 
-    // Gate 4: Directional Regime Suitability
+    // Gate 4: Risk Budget & Capital Affordability
+    if (!passesBudget) budgetGateFailureCount++;
+    riskGateChecks.push({
+      name: "Capital & Risk Budget",
+      passed: passesBudget,
+      message: passesBudget
+        ? `1-${effectiveLots} lot risk ₹${maxRiskAmount.toFixed(0)} fits ₹${maxRiskBudget.toFixed(0)} (${cfg.maxRiskPerTradePct}% of ₹${cfg.accountCapital})`
+        : rawLots < 1
+          ? `Single-lot SL risk (₹${riskPerLot.toFixed(0)}) exceeds max risk budget (₹${maxRiskBudget.toFixed(0)})`
+          : `Debit required (₹${singleLotCost.toFixed(0)}) exceeds capital constraints`,
+    });
+
+    // Gate 5: Directional Regime Suitability
     let regimeAligned = true;
     if (regime.regime === "TRENDING_BULLISH" && raw.direction === "BEARISH") regimeAligned = false;
     if (regime.regime === "TRENDING_BEARISH" && raw.direction === "BULLISH") regimeAligned = false;
@@ -539,27 +953,28 @@ export function rankTradeCandidates(
         : `Strategy conflicts with current ${regime.label} regime`,
     });
 
-    // Gate 5: Quality Score Minimum
-    const scorePassed = scoreResult.overallScore >= cfg.minCompositeScoreThreshold;
+    // Gate 6: Quality Score Minimum & 7-Factor Risk Gate Alignment
+    const scorePassed =
+      scoreResult.overallScore >= cfg.minCompositeScoreThreshold && scoreResult.allHardRiskPassed;
     riskGateChecks.push({
-      name: "Minimum Score Quality Gate",
+      name: "Minimum Score & Hard Risk Gate",
       passed: scorePassed,
       message: scorePassed
-        ? `AI Confluence Score ${scoreResult.overallScore}/100 exceeds threshold (${cfg.minCompositeScoreThreshold})`
-        : `Score ${scoreResult.overallScore}/100 below minimum required confidence (${cfg.minCompositeScoreThreshold})`,
+        ? `Confluence Score ${scoreResult.overallScore}/100 and hard data/risk checks passed`
+        : !scoreResult.allHardRiskPassed
+          ? `Blocked by hard scoring risk gate: ${scoreResult.riskChecks
+              .filter((r) => !r.passed && r.severity !== "INFO")
+              .map((r) => r.id)
+              .join(", ")}`
+          : `Score ${scoreResult.overallScore}/100 below minimum threshold (${cfg.minCompositeScoreThreshold})`,
     });
 
     const allGatesPassed = riskGateChecks.every((c) => c.passed);
 
-    // Calibrated probability of profit from normal CDF of delta or win rate
-    const calibratedPop = Math.min(
-      75,
-      Math.max(35, Math.round(50 + (raw.direction === "BULLISH" ? 1 : -1) * (changePct * 5))),
-    );
-
-    // Expected Net P&L across scenarios
-    const expectedNetPnl = +(
-      scenarioSim.scenarios.reduce((acc, s) => acc + s.netPnl, 0) / scenarioSim.scenarios.length
+    // Non-probabilistic unweighted stress-test mean (never claim this is statistical Expected Net P&L)
+    const scenarioMeanNetPnl = +(
+      scenarioSim.scenarios.reduce((acc, s) => acc + s.netPnl, 0) /
+      Math.max(1, scenarioSim.scenarios.length)
     ).toFixed(2);
 
     const isGlobal =
@@ -571,44 +986,46 @@ export function rankTradeCandidates(
       (instrument || "").toUpperCase().includes("DOW");
     const curSymbol = isGlobal ? "$" : "₹";
 
+    const empiricalSuppressionReason =
+      "No out-of-sample calibrated option-return model or realized signal ledger is attached; calibrated PoP and statistical expected EV are suppressed.";
+
     const supportingEvidence: string[] = [
-      `${regime.label}: Price action confirms ${raw.direction.toLowerCase()} momentum`,
-      `Expected net P&L after ${isGlobal ? "$1.50 execution fee" : "₹20 brokerage & STT"}: ${curSymbol}${expectedNetPnl}`,
-      `Risk:Reward of 1:${riskReward} with capped 20% max stop-loss`,
-      `PCR at ${chain.pcr.toFixed(2)} supports strike open interest positioning`,
+      `${regime.label}: Indicator structure aligns with ${raw.direction.toLowerCase()} bias`,
+      `Hypothetical stress mean across equal-weighted shocks (non-probabilistic, net of est. fees): ${curSymbol}${scenarioMeanNetPnl}`,
+      `Risk:Reward target 1:${riskReward} with capped 20% premium stop-loss`,
+      `PCR at ${chain.pcr.toFixed(2)} and ${spreadPct !== null ? `bid/ask spread ${spreadPct}%` : "liquidity check"}`,
     ];
 
     const opposingRisks: string[] = [
       `Theta decay costs ${curSymbol}${Math.abs(scenarioSim.aggregateGreeks.netThetaPerDay)}/day on position carry`,
-      `Implied Volatility crush could shave ~${curSymbol}${scenarioSim.aggregateGreeks.netVegaPerPoint * 3} if market settles`,
-      `Stop-loss is not guaranteed during gap openings or sudden macroeconomic headlines`,
+      `Implied Volatility crush could shave ~${curSymbol}${(Math.abs(scenarioSim.aggregateGreeks.netVegaPerPoint) * 3).toFixed(2)} per 3% IV drop`,
+      `Empirical win probability & EV are unverified offline; stop-loss is not guaranteed across gaps`,
     ];
 
     const invalidationTriggers: string[] = [
-      `Spot moves beyond stop-loss level (underlying reverses > 0.8%)`,
-      `${isGlobal ? "CBOE VIX" : "India VIX"} or ATM IV collapses > 3.0% suddenly`,
-      `Change of regime to ${regime.regime === "TRENDING_BULLISH" ? "TRENDING_BEARISH" : "TRENDING_BULLISH"} on 15M timeframe`,
+      `Spot moves beyond stop-loss level (option falls to ${curSymbol}${stopLoss.toFixed(2)})`,
+      `${isGlobal ? "CBOE VIX" : "India VIX"} or ATM IV contracts sharply`,
+      `Regime shifts against ${raw.direction} on 5M/15M closes`,
     ];
 
-    const dataCoveragePct =
-      scoreResult.dataQuality === "LIVE_VERIFIED"
-        ? 100
-        : scoreResult.dataQuality === "PARTIAL_INPUTS"
-          ? 75
-          : scoreResult.dataQuality === "STALE"
-            ? 50
-            : 25;
+    const dataCoveragePct = Math.round(scoreResult.dataCoverage * 100);
+    const enrichedLegs: CandidateLeg[] = raw.candidateLegs.map((l, idx) => ({
+      ...l,
+      bid: legInspection.legDetails[idx]?.bid ?? null,
+      ask: legInspection.legDetails[idx]?.ask ?? null,
+      spreadPct: legInspection.legDetails[idx]?.spreadPct ?? null,
+    }));
 
     evaluatedCandidates.push({
-      id: `candidate-${raw.strategy.toLowerCase()}-${Date.now()}`,
-      rank: 1, // Will be sorted below
+      id: `candidate-${raw.strategy.toLowerCase()}-${nowMs}`,
+      rank: 1,
       instrument,
       expiry: chain.expiryDate,
       strategy: raw.strategy,
       direction: raw.direction,
       title: raw.title,
       summary: raw.summary,
-      legs: raw.candidateLegs,
+      legs: enrichedLegs,
       entryPremium: netPremium,
       recommendedLots,
       totalDebitRequired,
@@ -619,8 +1036,13 @@ export function rankTradeCandidates(
       stopLoss,
       trailingSlStep: trailingStep,
       riskRewardRatio: riskReward,
-      expectedNetPnl,
-      calibratedPopPct: calibratedPop,
+      scenarioMeanNetPnl,
+      expectedNetPnl: null,
+      calibratedPopPct: null,
+      isPopCalibrated: false,
+      empiricalClaimsSuppressed: true,
+      empiricalSuppressionReason,
+      spreadPct,
       compositeScore: scoreResult.overallScore,
       dataCoveragePct,
       aggregateGreeks: scenarioSim.aggregateGreeks,
@@ -631,27 +1053,26 @@ export function rankTradeCandidates(
         passed: allGatesPassed,
         checks: riskGateChecks,
       },
+      dataProvenance: provenance,
       scenarioSimulation: scenarioSim,
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
     });
   }
 
-  // 5. Filter for candidates passing Hard Risk Gates, then rank by Risk-Adjusted Expectancy
+  // 5. Filter for candidates passing Hard Risk Gates, then rank by stress-scenario ratio + score
   const passingCandidates = evaluatedCandidates
     .filter((c) => c.riskGateChecks.passed)
     .sort((a, b) => {
-      // Risk-adjusted expectancy: Net Expected Return / Max Risk Amount
-      const scoreA = a.expectedNetPnl / Math.max(1, a.maxRiskAmount) + a.compositeScore / 100;
-      const scoreB = b.expectedNetPnl / Math.max(1, b.maxRiskAmount) + b.compositeScore / 100;
+      const scoreA = a.scenarioMeanNetPnl / Math.max(1, a.maxRiskAmount) + a.compositeScore / 100;
+      const scoreB = b.scenarioMeanNetPnl / Math.max(1, b.maxRiskAmount) + b.compositeScore / 100;
       return scoreB - scoreA;
     });
 
-  // Assign ranks
   passingCandidates.forEach((c, idx) => {
     c.rank = idx + 1;
   });
 
-  // 6. Check for NO TRADE Condition (Phase 7 Critical Requirement)
+  // 6. Check for NO TRADE Condition
   let noTradeDecision: NoTradeDecision | null = null;
 
   if (
@@ -662,23 +1083,39 @@ export function rankTradeCandidates(
     let reasonCode: NoTradeDecision["reasonCode"] = "LOW_EDGE_CONFLUENCE";
     let headline = "NO TRADE RECOMMENDED: RISK THRESHOLDS NOT MET";
     let summary =
-      "Algorithmic trade filters indicate unfavorable risk-to-reward ratio. All candidate options setups failed one or more hard risk gates.";
+      "All candidate options setups failed one or more hard risk gates (spread, risk budget, regime alignment, or score threshold).";
 
-    if (regime.regime === "EVENT_DRIVEN") {
+    if (regime.regime === "INSUFFICIENT_DATA") {
+      reasonCode = "DATA_STALE_OR_INSUFFICIENT";
+      headline = "NO TRADE RECOMMENDED: INSUFFICIENT MARKET INPUTS";
+      summary = regime.description;
+    } else if (regime.regime === "EVENT_DRIVEN") {
       reasonCode = "HIGH_EVENT_RISK";
       headline = "NO TRADE RECOMMENDED: EVENT-DRIVEN MARKET RISK";
       summary =
-        "Major macroeconomic announcement / geopolitical development imminent. Elevated IV crush risk makes directional long options hazardous.";
-    } else if (regime.regime === "RANGE_BOUND") {
-      reasonCode = "RANGE_BOUND_CHOP";
-      headline = "NO TRADE RECOMMENDED: RANGE-BOUND MARKET CHOP";
-      summary =
-        "Underlying spot is oscillating around VWAP without clear directional edge. Entering long premium trades incurs severe theta decay without payoff.";
+        "Major macroeconomic announcement / geopolitical development active. Elevated IV crush risk makes directional long options hazardous.";
+    } else if (quoteIntegrityFailureCount === rawCandidates.length) {
+      reasonCode = "DATA_STALE_OR_INSUFFICIENT";
+      headline = "NO TRADE RECOMMENDED: INVALID OPTION QUOTES";
+      summary = "Leg premiums, IVs, or crossed bid/ask markets failed contract validation.";
+    } else if (spreadGateFailureCount === rawCandidates.length) {
+      reasonCode = "EXCESSIVE_SPREAD";
+      headline = "NO TRADE RECOMMENDED: BID-ASK SPREAD / LIQUIDITY FAILURE";
+      summary = `Bid-ask spread exceeds ${cfg.maxBidAskSpreadPct}% limit or two-sided quotes are unavailable.`;
     } else if (isExpiryAfternoon) {
       reasonCode = "EXPIRY_THETA_DECAY_TRAP";
       headline = "NO TRADE RECOMMENDED: EXPIRY AFTERNOON THETA TRAP";
       summary =
-        "Post-14:00 IST expiry gamma and rapid theta decay risk makes new option purchases statistically disadvantageous.";
+        "Post-14:00 IST expiry gamma and rapid theta decay risk makes naked long option purchases disadvantageous.";
+    } else if (budgetGateFailureCount === rawCandidates.length) {
+      reasonCode = "RISK_BUDGET_EXCEEDED";
+      headline = "NO TRADE RECOMMENDED: EXCEEDS CAPITAL / RISK BUDGET";
+      summary = `Every candidate structure requires more single-lot stop-loss risk than ${cfg.maxRiskPerTradePct}% of ₹${cfg.accountCapital} allows.`;
+    } else if (regime.regime === "RANGE_BOUND") {
+      reasonCode = "RANGE_BOUND_CHOP";
+      headline = "NO TRADE RECOMMENDED: RANGE-BOUND MARKET CHOP";
+      summary =
+        "Underlying spot is oscillating without clear directional edge; long options face uncompensated theta decay.";
     }
 
     noTradeDecision = {
@@ -689,17 +1126,17 @@ export function rankTradeCandidates(
       evidence: [
         `Market Regime: ${regime.label} (${regime.description})`,
         `Risk gate evaluations: ${passingCandidates.length} of ${rawCandidates.length} candidate setups passed safety criteria`,
-        `Capital Preservation: Standing aside prevents drawdown during negative edge regimes`,
+        `Data provenance: ${provenance.provider} · ${provenance.freshnessStatus} · Quote age ${provenance.quoteAgeSec ?? "N/A"}s`,
       ],
       marketRegime: regime.label,
       capitalPreservationMessage:
-        "Protecting your trading capital is the primary rule of quantitative trading. Successful traders wait patiently for high-probability setups.",
+        "Standing aside preserves capital whenever data freshness, spread limits, risk budgets, or market regime criteria fail.",
       reevaluationTriggers: [
-        "Wait for spot price to break decisively above EMA 9 / VWAP with volume expansion",
-        "Wait for event uncertainty to clear and IV to normalize",
-        "Re-evaluate on next 15-minute candle close",
+        "Wait for spot trend alignment across EMA9 / EMA21 / VWAP with tight two-sided spreads",
+        "Wait for high-impact event uncertainty to settle",
+        "Adjust capital/risk budget or wait for lower-premium defined-risk spreads",
       ],
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
     };
   }
 
@@ -711,6 +1148,7 @@ export function rankTradeCandidates(
     topRecommendation: noTradeDecision ? null : (passingCandidates[0] ?? null),
     noTradeDecision,
     riskConstraints: cfg,
-    evaluatedAt: new Date().toISOString(),
+    dataProvenance: provenance,
+    evaluatedAt: nowIso,
   };
 }

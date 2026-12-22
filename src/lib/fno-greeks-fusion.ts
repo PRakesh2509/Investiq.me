@@ -11,6 +11,7 @@
  */
 
 import { calculateGreeks } from "./greeks-service.ts";
+import type { FreshnessStatus } from "./provider-utils.ts";
 import {
   formatPlainTextTradeMessage,
   formatTelegramTradeHtml,
@@ -165,6 +166,14 @@ export interface AnalyzeCombinedInput {
   netGexProxy?: number | null;
   gammaFlip?: number | null;
   isMarketOpen: boolean;
+  /** Session phase label (e.g. NORMAL_SESSION, CLOSED, HOLIDAY, WEEKEND). */
+  sessionPhase?: string;
+  /** Upstream freshness status for fail-closed gating. */
+  freshnessStatus?: FreshnessStatus;
+  /** True when the quote/chain was returned from stale cache fallback. */
+  isStale?: boolean;
+  /** True only for synthetic/simulated feeds (always blocked for trade generation). */
+  isSimulated?: boolean;
   currencySymbol?: string;
   terminalUrl?: string;
   timestampIst?: string;
@@ -189,9 +198,7 @@ function resolveSideGreeks(
   optionType: "CE" | "PE",
   r: number,
   q: number,
-): { delta: number; gamma: number; theta: number; vega: number; iv: number } {
-  const ivPct = side.iv > 0 ? side.iv : 14.5;
-  const ivDec = Math.max(0.04, Math.min(2.5, ivPct / 100));
+): { delta: number; gamma: number; theta: number; vega: number; iv: number; valid: boolean } {
   const hasProviderGreeks =
     typeof side.delta === "number" &&
     Number.isFinite(side.delta) &&
@@ -199,6 +206,7 @@ function resolveSideGreeks(
     Number.isFinite(side.theta) &&
     (Math.abs(side.delta) > 0.0001 || Math.abs(side.theta) > 0.0001);
 
+  const ivPct = side.iv > 0 ? side.iv : 0;
   if (hasProviderGreeks) {
     return {
       delta: side.delta as number,
@@ -206,9 +214,15 @@ function resolveSideGreeks(
       theta: side.theta as number,
       vega: typeof side.vega === "number" && Number.isFinite(side.vega) ? side.vega : 0,
       iv: ivPct,
+      valid: ivPct > 0 || Math.abs(side.delta as number) > 0,
     };
   }
 
+  if (ivPct <= 0) {
+    return { delta: 0, gamma: 0, theta: 0, vega: 0, iv: 0, valid: false };
+  }
+
+  const ivDec = Math.max(0.04, Math.min(2.5, ivPct / 100));
   const calc = calculateGreeks({
     spot,
     strike,
@@ -225,6 +239,7 @@ function resolveSideGreeks(
     theta: calc.theta,
     vega: calc.vega,
     iv: ivPct,
+    valid: true,
   };
 }
 
@@ -251,7 +266,7 @@ export function findOiWalls(
   let totalPutOiChg = 0;
   let atmStrike = fallbackSpot;
   let atmDiff = Infinity;
-  let atmIv = 14.5;
+  let atmIv = 0;
 
   for (const row of strikes) {
     const cOi = row.call.oi ?? 0;
@@ -370,6 +385,10 @@ export function scoreStrikesForDirection(params: {
       riskFreeRate,
       dividendYield,
     );
+    if (!gk.valid) {
+      rejectedReasons.push(`${row.strike} ${direction} rejected (missing valid IV/Greeks)`);
+      continue;
+    }
     const absDelta = Math.abs(gk.delta);
     const absTheta = Math.abs(gk.theta);
     const dailyThetaPct = side.ltp > 0 ? +((absTheta / side.ltp) * 100).toFixed(2) : 0;
@@ -597,9 +616,21 @@ export function analyzeCombinedFnoAndGreeks(input: AnalyzeCombinedInput): Combin
 
   let noTradeReason = "";
   let waitForTrigger = "";
-  if (!hasChain) {
+  if (input.isSimulated) {
+    noTradeReason = "Simulated option data cannot generate live trade setups.";
+    waitForTrigger = "Connect an authorized live Upstox Market Data API feed.";
+  } else if (!hasChain) {
     noTradeReason = "Live Upstox Spot & Option Chain data are required before generating any trade.";
     waitForTrigger = "Connect Upstox Market Data API in Admin Panel -> API Keys.";
+  } else if (input.isStale || input.freshnessStatus === "STALE") {
+    noTradeReason = "Option chain or spot quote is stale. Stale data is blocked from issuing live trades.";
+    waitForTrigger = "Wait for fresh real-time Upstox quote & option chain synchronization.";
+  } else if (input.freshnessStatus === "DELAYED") {
+    noTradeReason = "Market feed is delayed (>90s lag). Delayed quotes cannot authorize live intraday F&O setups.";
+    waitForTrigger = "Switch to or restore real-time streaming quotes before evaluating entries.";
+  } else if (!input.isMarketOpen || input.freshnessStatus === "MARKET_CLOSED") {
+    noTradeReason = `Market session is closed (${input.sessionPhase ?? "OUTSIDE_HOURS"}). Fresh intraday trade setups are disabled.`;
+    waitForTrigger = "Stand aside until the regular exchange market session opens.";
   } else if (!technicalsOk) {
     noTradeReason = "Waiting for enough live price candles to confirm EMA & Supertrend direction.";
     waitForTrigger = `Monitor ${input.symbolTag} until 5m/1m candles confirm clear trend.`;

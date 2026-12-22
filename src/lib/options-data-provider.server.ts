@@ -134,6 +134,8 @@ export interface NormalizedOptionChain {
   isSimulated?: boolean;
   /** Machine-readable source: "upstox" | "custom_rest" | "cboe-delayed" | "baseline-model" | "unavailable" | "*-cache". */
   dataSource?: string;
+  /** True when the upstream feed explicitly served a stale cached snapshot. */
+  stale?: boolean;
   /** True when no provider answered and nothing was generated: rows is empty. */
   unavailable?: boolean;
 }
@@ -451,6 +453,7 @@ interface AssembleArgs {
   now: number;
   notes: string[];
   isSimulated: boolean;
+  stale?: boolean;
 }
 
 function assembleChain(a: AssembleArgs): NormalizedOptionChain | null {
@@ -524,6 +527,7 @@ function assembleChain(a: AssembleArgs): NormalizedOptionChain | null {
     dataQualityNotes: a.notes,
     isSimulated: a.isSimulated,
     dataSource: a.dataSource,
+    stale: Boolean(a.stale || a.freshnessStatus === "STALE"),
   };
 }
 
@@ -603,6 +607,17 @@ async function tryUpstoxChain(
       },
     }));
     const marketOpen = isMarketOpenAt(new Date(now), false);
+    const rawGeneratedAt = pos(raw.generatedAt);
+    const freshnessStatus: FreshnessStatus = raw.stale
+      ? marketOpen
+        ? "STALE"
+        : "MARKET_CLOSED"
+      : classifyFreshness({
+          asOfMs: rawGeneratedAt,
+          nowMs: now,
+          marketOpen,
+          feed: "realtime",
+        });
     const chain = assembleChain({
       symbol: cleanSym,
       spot: pos(raw.spot) ?? pos(spotHint) ?? 0,
@@ -611,23 +626,17 @@ async function tryUpstoxChain(
       rows: parsedRows,
       provider: "Upstox API",
       dataSource: raw.stale ? "upstox-cache" : "upstox",
-      freshnessStatus: raw.stale
-        ? marketOpen
-          ? "STALE"
-          : "MARKET_CLOSED"
-        : classifyFreshness({
-            asOfMs: raw.generatedAt || now,
-            nowMs: now,
-            marketOpen,
-            feed: "realtime",
-          }),
-      providerTimestamp: raw.generatedAt || now,
+      freshnessStatus,
+      providerTimestamp: rawGeneratedAt ?? 0,
       now,
       notes: [
         "Streamed via authorized Upstox v2/v3 Option Chain API",
+        ...(raw.stale ? ["Upstream returned cached option chain snapshot (STALE)."] : []),
+        ...(!rawGeneratedAt ? ["Provider timestamp missing; freshness treated as STALE fail-closed."] : []),
         "InvestIQ calculates independent BSM-Dividend / Black-76 Greeks & IV validation over market inputs",
       ],
       isSimulated: false,
+      stale: Boolean(raw.stale || freshnessStatus === "STALE"),
     });
     if (!chain) failures.push("Upstox API: option chain had no usable rows or spot.");
     return chain;
@@ -675,6 +684,12 @@ async function tryCustomRestChain(
       expiry?: string;
       availableExpiries?: string[];
       rows?: ParsedChainRow[];
+      timestampMs?: number;
+      generatedAt?: number;
+      asOfMs?: number;
+      timestamp?: string | number;
+      stale?: boolean;
+      delayed?: boolean;
     };
     const rows = Array.isArray(j.rows) ? j.rows : [];
     const targetExpiry = j.expiry || expiry || "";
@@ -685,6 +700,23 @@ async function tryCustomRestChain(
     }
     recordMarketDataTick(cleanSym);
     const marketOpen = isMarketOpenAt(new Date(now), false);
+    const parsedTsCandidate =
+      pos(j.timestampMs) ??
+      pos(j.generatedAt) ??
+      pos(j.asOfMs) ??
+      (typeof j.timestamp === "string" && Number.isFinite(Date.parse(j.timestamp))
+        ? Date.parse(j.timestamp)
+        : pos(Number(j.timestamp)));
+    const freshnessStatus: FreshnessStatus = j.stale
+      ? marketOpen
+        ? "STALE"
+        : "MARKET_CLOSED"
+      : classifyFreshness({
+          asOfMs: parsedTsCandidate,
+          nowMs: now,
+          marketOpen,
+          feed: j.delayed ? "delayed" : "realtime",
+        });
     return assembleChain({
       symbol: cleanSym,
       spot,
@@ -693,11 +725,17 @@ async function tryCustomRestChain(
       rows,
       provider: "Authorized Market Feed",
       dataSource: "custom_rest",
-      freshnessStatus: classifyFreshness({ asOfMs: now, nowMs: now, marketOpen, feed: "realtime" }),
-      providerTimestamp: now,
+      freshnessStatus,
+      providerTimestamp: parsedTsCandidate ?? 0,
       now,
-      notes: ["Streamed via Authorized External Market Data Feed"],
+      notes: [
+        "Streamed via Authorized External Market Data Feed",
+        ...(parsedTsCandidate
+          ? []
+          : ["External relay omitted quote timestamp; freshness marked STALE fail-closed."]),
+      ],
       isSimulated: false,
+      stale: Boolean(j.stale || freshnessStatus === "STALE"),
     });
   } catch (e) {
     const msg = safeErrorMessage(e, "Custom Market Feed request failed");
@@ -781,8 +819,14 @@ async function tryGlobal(
       if ((o.leg.oi ?? 0) >= (row[side].oi ?? -1)) row[side] = o.leg;
       byStrike.set(o.strike, row);
     }
-    const asOf = parsed.timestampMs ?? now;
+    const asOf = pos(parsed.timestampMs);
     const marketOpen = isMarketOpenAt(new Date(now), true);
+    const freshnessStatus = classifyFreshness({
+      asOfMs: asOf,
+      nowMs: now,
+      marketOpen,
+      feed: "delayed",
+    });
     return assembleChain({
       symbol: cleanSym,
       spot: parsed.spot,
@@ -791,14 +835,15 @@ async function tryGlobal(
       rows: [...byStrike.values()],
       provider: "CBOE / CME Global",
       dataSource: "cboe-delayed",
-      freshnessStatus: classifyFreshness({ asOfMs: asOf, nowMs: now, marketOpen, feed: "delayed" }),
-      providerTimestamp: asOf,
+      freshnessStatus,
+      providerTimestamp: asOf ?? 0,
       now,
       notes: [
         "CBOE delayed quotes (about 15 minutes behind); not a real-time feed",
         "Greeks and IV are CBOE-supplied",
       ],
       isSimulated: false,
+      stale: freshnessStatus === "STALE",
     });
   } catch (e) {
     failures.push(`Global feed: ${safeErrorMessage(e, "request failed")}`);
@@ -835,9 +880,10 @@ function unavailableChain(
     rows: [],
     strikes: [],
     provider: "Internal Baseline",
-    providerTimestamp: now,
+    providerTimestamp: 0,
     retrievedAt: now,
     freshnessStatus: "STALE",
+    stale: true,
     dataQualityNotes: [
       `No live option-chain data is available for ${symbol}; nothing was substituted.`,
       ...failures,

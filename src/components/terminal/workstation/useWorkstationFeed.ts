@@ -27,6 +27,7 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [intelligence, setIntelligence] = useState<FnoIntelligenceData | null>(null);
+  const [intelligenceError, setIntelligenceError] = useState<string | null>(null);
 
   const [bars, setBars] = useState<WorkstationBar[]>([]);
   const [barsFlags, setBarsFlags] = useState<DataQualityFlags | null>(null);
@@ -42,7 +43,7 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
       inst: string,
       spot: number,
       changePct: number,
-      dir: "CALL" | "PUT",
+      dir: "CALL" | "PUT" | "NEUTRAL",
       forceRefresh?: boolean,
     ) => {
       try {
@@ -55,9 +56,18 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
             forceRefresh,
           },
         });
-        if (res && activeInstrument.current === inst) setIntelligence(res);
+        if (res && activeInstrument.current === inst) {
+          setIntelligence(res);
+          setIntelligenceError(null);
+        }
       } catch (e) {
-        console.warn("Could not load F&O intelligence:", e);
+        if (activeInstrument.current === inst) {
+          setIntelligenceError(
+            e instanceof Error && e.message
+              ? e.message
+              : "Could not load F&O intelligence & candidate rankings.",
+          );
+        }
       }
     },
     [fetchIntelligence],
@@ -72,22 +82,33 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
         if (res?.ok) {
           setData(res as WorkstationData);
           setError(null);
-          setUpdatedAt(Date.now());
-          // Reflect the latest server price on the open candle (server data only).
-          setBars((prev) => {
-            if (!prev.length) return prev;
-            const last = prev[prev.length - 1];
-            return [
-              ...prev.slice(0, -1),
-              {
-                ...last,
-                high: Math.max(last.high, res.spotPrice),
-                low: Math.min(last.low, res.spotPrice),
-                close: res.spotPrice,
-              },
-            ];
-          });
-          const callOrPut: "CALL" | "PUT" = res.direction.includes("CALL") ? "CALL" : "PUT";
+          setUpdatedAt(res.asOf && res.asOf > 0 ? res.asOf : Date.now());
+          // Only patch the open bar when quote is positive, live, and during an open market session.
+          if (
+            res.spotPrice > 0 &&
+            res.isMarketOpen &&
+            res.freshnessStatus === "LIVE" &&
+            !res.isSimulated
+          ) {
+            setBars((prev) => {
+              if (!prev.length) return prev;
+              const last = prev[prev.length - 1];
+              return [
+                ...prev.slice(0, -1),
+                {
+                  ...last,
+                  high: Math.max(last.high, res.spotPrice),
+                  low: Math.min(last.low, res.spotPrice),
+                  close: res.spotPrice,
+                },
+              ];
+            });
+          }
+          const callOrPut: "CALL" | "PUT" | "NEUTRAL" = res.direction.includes("CALL")
+            ? "CALL"
+            : res.direction.includes("PUT")
+              ? "PUT"
+              : "NEUTRAL";
           void loadIntelligence(inst, res.spotPrice, res.changePct, callOrPut, forceRefresh);
         } else {
           setError("Live market data is unavailable right now.");
@@ -137,6 +158,7 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
     setError(null);
     setUpdatedAt(null);
     setIntelligence(null);
+    setIntelligenceError(null);
     void loadData(instrument);
     const id = setInterval(() => void loadData(instrument), REFRESH_INTERVAL_MS);
     return () => clearInterval(id);
@@ -153,6 +175,7 @@ export function useWorkstationFeed(instrument: string, tf: TF) {
     updatedAt,
     isRefreshing,
     intelligence,
+    intelligenceError,
     bars,
     barsFlags,
     barsLoading,

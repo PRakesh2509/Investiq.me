@@ -43,11 +43,15 @@ test("runStrategyBacktestValidation compares all 4 model baselines", () => {
   assert.ok(report.comparativeInsight.unifiedAlphaConclusion.length > 0);
 });
 
-test("static reference backtest is labelled simulated and never reported as realised performance", () => {
+test("static reference backtest is labelled simulated, illustrative, and never reported as realised performance", () => {
   const report = runStrategyBacktestValidation("NIFTY 50", 250);
   assert.equal(report.isSimulated, true);
+  assert.equal(report.isIllustrative, true);
+  assert.equal(report.benchmarkKind, "STATIC_REFERENCE_MODEL_ONLY");
   assert.equal(report.dataSource, "STATIC_REFERENCE_MODEL");
-  assert.ok(report.disclaimer.length > 0);
+  assert.match(report.disclaimer, /illustrative/i);
+  assert.match(report.comparativeInsight.greeksAlphaImprovement, /illustrative/i);
+  assert.match(report.comparativeInsight.unifiedAlphaConclusion, /illustrative/i);
 
   const realised = getRealizedStrategyPerformance("NIFTY 50");
   assert.equal(realised.available, false);

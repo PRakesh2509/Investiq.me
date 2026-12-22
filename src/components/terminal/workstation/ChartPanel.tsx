@@ -152,6 +152,8 @@ export function ChartPanel(props: {
           {TIMEFRAMES.map((t) => (
             <button
               key={t}
+              type="button"
+              aria-pressed={tf === t}
               onClick={() => setTf(t)}
               className={`rounded-lg px-2.5 py-1 text-[11px] font-mono font-medium transition ${
                 tf === t
@@ -165,6 +167,8 @@ export function ChartPanel(props: {
           {/* Candlestick / Line Toggle (Requirement 12) */}
           <div className="ml-2 flex rounded-lg border border-border bg-background/50 p-0.5">
             <button
+              type="button"
+              aria-pressed={chartType === "CANDLES"}
               onClick={() => setChartType("CANDLES")}
               className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase transition ${
                 chartType === "CANDLES"
@@ -175,6 +179,8 @@ export function ChartPanel(props: {
               CANDLES
             </button>
             <button
+              type="button"
+              aria-pressed={chartType === "LINE"}
               onClick={() => setChartType("LINE")}
               className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase transition ${
                 chartType === "LINE"
@@ -191,6 +197,8 @@ export function ChartPanel(props: {
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="font-mono text-[10px] text-muted-foreground">INDICATORS:</span>
           <button
+            type="button"
+            aria-pressed={toggles.ema9}
             onClick={() => setToggles((p) => ({ ...p, ema9: !p.ema9 }))}
             className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
               toggles.ema9
@@ -201,6 +209,8 @@ export function ChartPanel(props: {
             EMA 9
           </button>
           <button
+            type="button"
+            aria-pressed={toggles.ema21}
             onClick={() => setToggles((p) => ({ ...p, ema21: !p.ema21 }))}
             className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
               toggles.ema21
@@ -211,6 +221,8 @@ export function ChartPanel(props: {
             EMA 21
           </button>
           <button
+            type="button"
+            aria-pressed={toggles.vwap}
             onClick={() => setToggles((p) => ({ ...p, vwap: !p.vwap }))}
             className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
               toggles.vwap
@@ -221,6 +233,8 @@ export function ChartPanel(props: {
             VWAP
           </button>
           <button
+            type="button"
+            aria-pressed={toggles.supertrend}
             onClick={() => setToggles((p) => ({ ...p, supertrend: !p.supertrend }))}
             className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
               toggles.supertrend
@@ -231,6 +245,8 @@ export function ChartPanel(props: {
             SUPERTREND
           </button>
           <button
+            type="button"
+            aria-pressed={toggles.volume}
             onClick={() => setToggles((p) => ({ ...p, volume: !p.volume }))}
             className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
               toggles.volume
@@ -247,6 +263,8 @@ export function ChartPanel(props: {
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px]">
         <div className="flex items-center gap-2">
           <button
+            type="button"
+            aria-pressed={setupActive}
             onClick={() => setSetupActive((p) => !p)}
             className={`rounded border px-2 py-0.5 font-mono font-bold text-[10px] transition ${
               setupActive
@@ -335,16 +353,31 @@ export function ChartPanel(props: {
           </>
         )}
 
-        {/* Interactive Setup Overlay (Requirements 15, 16, 26) */}
+        {/* Interactive Setup Overlay (only shows active setup when direction !== NO TRADE) */}
         <div className="pointer-events-none absolute top-3 right-3 z-10 rounded-xl border border-border bg-background/90 p-3 text-[11px] font-mono shadow-elegant backdrop-blur">
           <div className="flex items-center justify-between gap-4 border-b border-border pb-1.5">
             <div className="flex items-center gap-1.5 text-primary font-bold">
-              <span className="h-2 w-2 rounded-full bg-primary" />
-              {data.direction.includes("CALL") ? "LONG SETUP" : "SHORT SETUP"} (1:1.50 R:R)
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  data.direction === "NO TRADE" ? "bg-amber-400" : "bg-primary"
+                }`}
+              />
+              {data.direction === "NO TRADE"
+                ? "NO TRADE · STAND ASIDE"
+                : data.direction.includes("CALL")
+                  ? "LONG SETUP (1:1.50 R:R)"
+                  : "SHORT SETUP (1:1.50 R:R)"}
             </div>
-            <div className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
-              ACTIVE · TP1: {curSymbol}
-              {data.tp1.toFixed(2)}
+            <div
+              className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                data.direction !== "NO TRADE" && data.tp1 > 0
+                  ? "bg-emerald-500/20 text-emerald-400"
+                  : "bg-amber-500/15 text-amber-300"
+              }`}
+            >
+              {data.direction !== "NO TRADE" && data.tp1 > 0
+                ? `ACTIVE · TP1: ${curSymbol}${data.tp1.toFixed(2)}`
+                : "BLOCKED / WAIT"}
             </div>
           </div>
 
@@ -352,25 +385,31 @@ export function ChartPanel(props: {
             <div>
               Risk (-SL):{" "}
               <strong className="text-rose-400">
-                -{curSymbol}
-                {maxLoss.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}
+                {data.direction !== "NO TRADE" && data.recommendedPremium > 0
+                  ? `-${curSymbol}${maxLoss.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}`
+                  : "—"}
               </strong>
             </div>
             <div>
               Reward (+TP2):{" "}
               <strong className="text-emerald-400">
-                +{curSymbol}
-                {tp2Profit.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}
+                {data.direction !== "NO TRADE" && data.recommendedPremium > 0
+                  ? `+${curSymbol}${tp2Profit.toLocaleString(curSymbol === "$" ? "en-US" : "en-IN")}`
+                  : "—"}
               </strong>
             </div>
             <div>
-              Entry Spot: <strong className="text-foreground">{data.spotEntry.toFixed(2)}</strong>
+              Spot:{" "}
+              <strong className="text-foreground">
+                {data.spotPrice > 0 ? data.spotPrice.toFixed(2) : "—"}
+              </strong>
             </div>
             <div>
               Stop Loss:{" "}
               <strong className="text-rose-400">
-                {curSymbol}
-                {data.stopLoss.toFixed(2)}
+                {data.direction !== "NO TRADE" && data.stopLoss > 0
+                  ? `${curSymbol}${data.stopLoss.toFixed(2)}`
+                  : "—"}
               </strong>
             </div>
           </div>

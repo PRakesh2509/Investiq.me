@@ -8,8 +8,11 @@ export function InstrumentTabs({
   setInstrument: (v: string) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/60 px-4 py-2.5 text-xs backdrop-blur shadow-sm">
-      <div className="flex flex-wrap items-center gap-2">
+    <nav
+      aria-label="F&O Instrument Selector"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/60 px-4 py-2.5 text-xs backdrop-blur shadow-sm"
+    >
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="NSE F&O Instruments">
         <span className="font-mono text-[11px] font-bold uppercase text-muted-foreground">
           NSE F&amp;O:
         </span>
@@ -17,6 +20,7 @@ export function InstrumentTabs({
           <button
             key={t}
             type="button"
+            aria-pressed={instrument === t}
             onClick={() => setInstrument(t)}
             className={`rounded-lg px-3 py-1 font-medium transition ${
               instrument === t
@@ -29,7 +33,11 @@ export function InstrumentTabs({
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 sm:border-t-0 sm:pt-0">
+      <div
+        className="flex flex-wrap items-center gap-2 border-t border-border pt-2 sm:border-t-0 sm:pt-0"
+        role="group"
+        aria-label="Global TradingView Instruments"
+      >
         <span className="font-mono text-[11px] font-bold uppercase text-cyan-400">
           GLOBAL (TRADINGVIEW LIVE):
         </span>
@@ -37,6 +45,7 @@ export function InstrumentTabs({
           <button
             key={t}
             type="button"
+            aria-pressed={instrument === t}
             onClick={() => setInstrument(t)}
             className={`rounded-lg px-3 py-1 font-medium transition ${
               instrument === t
@@ -48,6 +57,6 @@ export function InstrumentTabs({
           </button>
         ))}
       </div>
-    </div>
+    </nav>
   );
 }

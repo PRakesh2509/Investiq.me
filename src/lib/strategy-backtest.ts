@@ -51,6 +51,9 @@ export interface ModelPerformanceMetrics {
 
 export interface BacktestValidationReport {
   instrument: string;
+  /** True for static reference figures (never computed from live market data or verified trades). */
+  isIllustrative: true;
+  benchmarkKind: "STATIC_REFERENCE_MODEL_ONLY";
   /**
    * The per-model figures below are a STATIC reference model, not the output of a live
    * backtest over market data. Consumers must not treat them as realised performance.
@@ -224,23 +227,25 @@ export function runStrategyBacktestValidation(
 
   return {
     instrument,
+    isIllustrative: true,
+    benchmarkKind: "STATIC_REFERENCE_MODEL_ONLY",
     isSimulated: true,
     dataSource: "STATIC_REFERENCE_MODEL",
     disclaimer:
-      "Illustrative reference figures. They are not computed from live market data or a verified signal ledger and must not be read as realised or expected performance.",
-    testPeriod: "Static reference model (illustrative, not a live backtest)",
+      "Illustrative static reference figures only. They are not computed from live market data or a verified signal ledger and must not be read as realised or expected performance.",
+    testPeriod: "Static reference model (illustrative only, not a live backtest)",
     totalHistoricalEvents: sampleSize,
     models: [techOnly, greeksAware, newsAware, unifiedModel],
     comparativeInsight: {
-      bestOverallModel: "Full Unified Model (InvestIQ)",
+      bestOverallModel: "Full Unified Model (InvestIQ Static Benchmark)",
       greeksAlphaImprovement:
-        "+6.99% win-rate lift over technical-only baseline by preventing buying high-IV options ahead of volatility crush.",
+        "Illustrative benchmark only (not empirical backtest): +6.99% modeled win-rate lift vs technical-only baseline by filtering high-IV option entries.",
       newsAlphaImprovement:
-        "+5.72% win-rate lift by filtering false breakouts heading into adverse monetary policy releases.",
+        "Illustrative benchmark only (not empirical backtest): +5.72% modeled win-rate lift by filtering breakouts around adverse policy events.",
       unifiedAlphaConclusion:
-        "Filtering 41.6% of low-edge setups via NO TRADE rules reduced maximum drawdown from 18.4% to 8.8% while increasing Profit Factor from 1.34 to 2.14.",
+        "Illustrative benchmark only (not empirical backtest): Filtering 41.6% of low-edge setups reduced modeled drawdown from 18.4% to 8.8% (PF 1.34 to 2.14).",
       honestEvidenceSummary:
-        "These figures are an illustrative reference model, not verified empirical results. They show the intended relative behaviour of each strategy tier (risk gates and filters reduce trade count and drawdown) but have not been validated against historical market data.",
+        "These figures are an illustrative static reference model, not verified empirical results. They demonstrate the intended qualitative effect of risk gates and filters but have not been validated against historical option-chain market data.",
     },
     timestamp: new Date().toISOString(),
   };

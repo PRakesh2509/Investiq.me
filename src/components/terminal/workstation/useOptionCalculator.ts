@@ -36,17 +36,19 @@ export function useOptionCalculator(
     }
   }, [instrument, data, selectedContract, customPremium]);
 
-  // Section 6.2: Live premium from option chain; if custom is blank, use live recommendedPremium
-  const liveLtp = data?.recommendedPremium && data.recommendedPremium > 0 ? data.recommendedPremium : 115.0;
-  const premium = customPremium.trim() !== "" ? parseFloat(customPremium) || liveLtp : liveLtp;
+  // Live premium from active signal only; never invent a synthetic fallback like 115.0 on NO TRADE.
+  const liveLtp =
+    data?.recommendedPremium && data.recommendedPremium > 0 ? data.recommendedPremium : 0;
+  const parsedCustom = customPremium.trim() !== "" ? parseFloat(customPremium) : NaN;
+  const premium = Number.isFinite(parsedCustom) && parsedCustom > 0 ? parsedCustom : liveLtp;
 
   // Section 6.1: Dynamic lot size & budget
   const lotSize = data?.lotSize && data.lotSize > 0 ? data.lotSize : cfg.lotSize;
   const maxBudget = Math.round(tradingCapital * (riskPct / 100));
 
-  // Recommended lots: largest whole number of lots whose premium * lotSize fits maxBudget
-  const costPerLot = premium * lotSize;
-  const recommendedLots = costPerLot > 0 ? Math.max(1, Math.floor(maxBudget / costPerLot)) : 1;
+  // Recommended lots: based on 20% SL risk per lot fitting maxBudget (0 if 1 lot exceeds maxBudget)
+  const perLotSlRisk = premium * lotSize * 0.2;
+  const recommendedLots = perLotSlRisk > 0 ? Math.floor(maxBudget / perLotSlRisk) : 0;
 
   // Active lots used for calculations
   const activeLots = manualLots > 0 ? manualLots : recommendedLots;
@@ -97,7 +99,7 @@ export function useOptionCalculator(
     recommendedLots,
     customPremium,
     setCustomPremium,
-    selectedContract: selectedContract || data?.contractName || `${cfg.tag} ATM CE`,
+    selectedContract: selectedContract || (data?.contractName && data.contractName !== "—" ? data.contractName : "No active strike selected"),
     premium,
     lotSize,
     totalQty,
