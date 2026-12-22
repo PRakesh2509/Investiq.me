@@ -15,6 +15,8 @@ type AlertResponse = {
   categories?: string[];
   topPick?: string | null;
   setups?: unknown[];
+  premarketScore?: number | null;
+  classification?: string;
 };
 
 interface AlertAction {
@@ -37,9 +39,9 @@ const ALERT_ACTIONS: AlertAction[] = [
   {
     label: "Send Pre-market now",
     endpoint: "/api/public/hooks/premarket-alert",
-    body: (chatIds) => ({ chatIds }),
+    body: (chatIds) => ({ chatIds, force: true }),
     success: (j, chatIds) =>
-      `Pre-market alert sent — ${j.gainers} gainers to ${j.delivered ?? chatIds.length} chat(s)`,
+      `Pre-market prediction sent (${j.classification ?? "Analysis"}${j.premarketScore != null ? ` ${j.premarketScore}` : ""}) to ${j.delivered ?? chatIds.length} chat(s)`,
     failPrefix: "Alert failed",
   },
   {
@@ -200,8 +202,7 @@ export function TelegramSection() {
         toast.success(
           `F&O alert sent for ${fnoSymbol} — ${j.trades ?? 1} trade card(s) delivered to ${sentCount} chat(s)`,
         );
-      }
-      else toast.error(`F&O alert failed: ${j.error ?? "unknown"}`);
+      } else toast.error(`F&O alert failed: ${j.error ?? "unknown"}`);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -370,7 +371,7 @@ export function TelegramSection() {
           <Toggle
             checked={settings.notifyPreMarket}
             onChange={(v) => updateSettings({ notifyPreMarket: v })}
-            label="Pre-market top-gainers alert (9:00 AM IST · Mon–Fri)"
+            label="Pre-market prediction &amp; analysis (9:00 AM IST, before 9:15 open · Mon–Fri)"
           />
           <Toggle
             checked={settings.notifyPostMarket}

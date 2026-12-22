@@ -7,6 +7,7 @@ import {
   evaluateOpeningObservation,
   evaluatePostObservationOpportunities,
   evaluatePremarketBacktest,
+  formatPremarketTelegramHtml,
   resolvePremarketSchedule,
   type IndexQuotePoint,
   type NseBreadthSnapshot,
@@ -462,5 +463,101 @@ describe("Post-09:45 opportunity gate & historical evaluation", () => {
     assert.equal(bt.bearishPrecisionPct, 100);
     assert.equal(bt.performanceByEventTag[0]?.eventTag, "FOMC Rate Reaction");
     assert.equal(bt.statisticallySignificant, false);
+  });
+});
+
+describe("formatPremarketTelegramHtml", () => {
+  it("renders full pre-market outlook, VIX damper, escaping HTML safely under 4096 chars", () => {
+    const schedule = resolvePremarketSchedule({
+      istDateStr: "2026-12-23",
+      istTimeStr: "09:00:05",
+      dayOfWeek: 3,
+      minutesSinceMidnightIst: 9 * 60,
+      isHoliday: false,
+    });
+    const gift = makeQuote({
+      id: "GIFT_NIFTY",
+      name: "GIFT NIFTY 50 Futures",
+      region: "GIFT_NIFTY",
+      price: 25620,
+      changePct: 0.75,
+    });
+    const asia = [
+      makeQuote({ id: "NIKKEI_225", name: "Nikkei 225", region: "ASIA", changePct: 0.9 }),
+      makeQuote({ id: "HANG_SENG", name: "Hang Seng", region: "ASIA", changePct: 0.4 }),
+    ];
+    const us = [
+      makeQuote({
+        id: "SP500",
+        name: "S&P 500",
+        region: "US",
+        changePct: 0.65,
+        freshnessStatus: "LAST_CLOSE",
+      }),
+      makeQuote({
+        id: "NASDAQ",
+        name: "NASDAQ Composite",
+        region: "US",
+        changePct: 0.85,
+        freshnessStatus: "LAST_CLOSE",
+      }),
+    ];
+    const vix = makeQuote({
+      id: "INDIA_VIX",
+      name: "India VIX",
+      region: "VOLATILITY",
+      price: 13.4,
+      changePct: -1.8,
+    });
+    const breadth = makeBreadth({ advances: 37, declines: 13, sessionType: "PRE_OPEN" });
+    const sentiment = computePremarketSentiment({
+      giftNifty: gift,
+      asianIndices: asia,
+      usIndices: us,
+      indiaVix: vix,
+      nseBreadth: breadth,
+    });
+
+    const html = formatPremarketTelegramHtml(
+      {
+        schedule,
+        globalMarkets: {
+          giftNifty: gift,
+          asianIndices: asia,
+          usIndices: us,
+          usSessionText: "US Closed",
+        },
+        indianMarkets: {
+          nifty: makeQuote({ id: "NIFTY", name: "NIFTY 50", region: "INDIA", price: 25465 }),
+          bankNifty: makeQuote({
+            id: "BANKNIFTY",
+            name: "BANK NIFTY",
+            region: "INDIA",
+            price: 53100,
+          }),
+          indiaVix: vix,
+        },
+        breadth,
+        sentiment,
+        overnightEvents: [
+          {
+            headline: "Fed signals steady policy <Q4> & Brent oil cools",
+            category: "Central Banks",
+            source: "Reuters & Wire",
+            timestampIso: "2026-12-23T02:00:00Z",
+            exposure: "HIGH",
+          },
+        ],
+      },
+      [{ symbol: "INFY", name: "Infosys", sector: "IT", price: 1890, changePct: 2.35 }],
+    );
+
+    assert.ok(html.length > 200 && html.length < 4096);
+    assert.match(html, /Pre-Market Prediction/);
+    assert.match(html, /Gift Nifty/);
+    assert.match(html, /India VIX \(Risk Filter\)/);
+    assert.match(html, /Expected Opening Bias/);
+    assert.match(html, /&lt;Q4&gt; &amp; Brent/);
+    assert.match(html, /<code>INFY<\/code>/);
   });
 });

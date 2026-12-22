@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   Activity,
   AlertTriangle,
@@ -11,6 +12,7 @@ import {
   History,
   Lock,
   RefreshCw,
+  Send,
   ShieldAlert,
   Sparkles,
   TrendingDown,
@@ -367,6 +369,7 @@ function OpportunityCard({ item }: { item: TradingOpportunityCandidate }) {
 export function PreMarketIntelligencePanel() {
   const [activeTab, setActiveTab] = useState<"overview" | "opportunities" | "backtest">("overview");
   const [forceNonce, setForceNonce] = useState(0);
+  const [sendingTelegram, setSendingTelegram] = useState(false);
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["premarket-intelligence", forceNonce],
@@ -378,6 +381,38 @@ export function PreMarketIntelligencePanel() {
   const handleRefresh = () => {
     setForceNonce((n) => n + 1);
     void refetch();
+  };
+
+  const handleSendTelegram = async () => {
+    setSendingTelegram(true);
+    try {
+      const res = await fetch("/api/public/hooks/premarket-alert", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        delivered?: number;
+        classification?: string;
+        premarketScore?: number | null;
+        error?: string;
+      };
+      if (res.ok && json.ok) {
+        toast.success(
+          `Pre-Market Prediction sent to ${json.delivered ?? 1} Telegram chat(s) (${json.classification ?? "Outlook"}${json.premarketScore != null ? ` ${json.premarketScore}` : ""})`,
+        );
+      } else if (res.status === 401 || res.status === 403) {
+        toast.error("Admin sign-in required to broadcast, or send /premarket in the Telegram bot.");
+      } else {
+        toast.error(json.error ?? `Telegram dispatch failed (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Telegram dispatch failed");
+    } finally {
+      setSendingTelegram(false);
+    }
   };
 
   if (isLoading) {
@@ -487,6 +522,16 @@ export function PreMarketIntelligencePanel() {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={handleSendTelegram}
+            disabled={sendingTelegram}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 cursor-pointer disabled:opacity-60"
+            title="Auto-sends daily before 09:15 AM IST (at 09:00 AM IST); click to send now"
+          >
+            <Send className="h-3.5 w-3.5" />
+            {sendingTelegram ? "Sending…" : "Telegram Alert"}
+          </button>
           <button
             type="button"
             onClick={handleRefresh}

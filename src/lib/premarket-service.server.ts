@@ -9,7 +9,9 @@
  * - Cloud Vault + Optional Supabase persistence & Backtesting evaluation
  */
 
+import { appUrl } from "./app-url.ts";
 import { readVaultJson, writeVaultJson } from "./cloud-vault.server.ts";
+import { NIFTY_UNIVERSE, sectorOf } from "./nifty-universe.ts";
 import { getWorkerGeekScore } from "./quant-worker.server.ts";
 import { fnoMarketDataService } from "./services/fnoMarketDataService.ts";
 import { optionsGreeksDataService } from "./services/optionsGreeksDataService.ts";
@@ -23,6 +25,7 @@ import {
   evaluateOpeningObservation,
   evaluatePostObservationOpportunities,
   evaluatePremarketBacktest,
+  formatPremarketTelegramHtml,
   resolvePremarketSchedule,
   type IndexQuotePoint,
   type LiveOpportunityRawInput,
@@ -34,6 +37,7 @@ import {
   type PremarketDailyRecord,
   type PremarketScheduleState,
   type PremarketSentimentResult,
+  type PremarketTelegramGainer,
   type TradingOpportunityCandidate,
 } from "./premarket-engine.ts";
 import {
@@ -44,7 +48,11 @@ import {
   fetchOvernightEventsAdapter,
 } from "./premarket-adapters.server.ts";
 
+import { getBotToken, resolveChatIds as resolveTgChatIds, sendToMany } from "./telegram.server.ts";
+import { fetchUpstoxQuotes } from "./upstox.server.ts";
+
 const VAULT_HISTORY_PATH = "vault/premarket-history.json";
+const VAULT_TG_SENT_PATH = "vault/premarket-telegram-sent.json";
 const MAX_HISTORY_DAYS = 250;
 
 export interface PremarketIntelligenceSnapshot {
@@ -87,6 +95,7 @@ const snapshotCache = new TtlSingleFlightCache<PremarketIntelligenceSnapshot>({
 
 const memoryHistoryCache: PremarketDailyRecord[] = [];
 const automatedMilestonesMemory = new Set<string>();
+const sentTelegramDatesMemory = new Set<string>();
 
 function extractIstParts(now: Date) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -656,5 +665,238 @@ export async function runAutomatedPremarketPhase(): Promise<{
     istTimeStr: schedule.istTimeStr,
     score: sentiment.score,
     classification: sentiment.classification,
+  };
+}
+
+async function wasPremarketTelegramSentToday(istDateStr: string): Promise<boolean> {
+  if (sentTelegramDatesMemory.has(istDateStr)) return true;
+
+  const vault = await readVaultJson<{ dates?: string[] }>(VAULT_TG_SENT_PATH);
+  if (vault.found && Array.isArray(vault.data?.dates) && vault.data.dates.includes(istDateStr)) {
+    sentTelegramDatesMemory.add(istDateStr);
+    return true;
+  }
+
+  try {
+    const { tryGetServiceClient } = await import("../integrations/supabase/client.server.ts");
+    const sb = tryGetServiceClient() as unknown as LoosePremarketSb | null;
+    if (sb) {
+      const { data, error } = await sb
+        .from("premarket_execution_logs")
+        .select("date_ist")
+        .order("executed_at", { ascending: false })
+        .limit(10);
+      if (!error && Array.isArray(data)) {
+        const hit = data.some(
+          (row) =>
+            row.date_ist === istDateStr &&
+            (row as unknown as { milestone?: string }).milestone === "TELEGRAM_PREMARKET_0900",
+        );
+        if (hit) {
+          sentTelegramDatesMemory.add(istDateStr);
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Non-blocking dedupe check
+  }
+
+  return false;
+}
+
+async function markPremarketTelegramSentToday(
+  istDateStr: string,
+  score: number | null,
+  classification: string,
+): Promise<void> {
+  sentTelegramDatesMemory.add(istDateStr);
+
+  const vault = await readVaultJson<{ dates?: string[] }>(VAULT_TG_SENT_PATH);
+  const existing = Array.isArray(vault.data?.dates) ? vault.data.dates : [];
+  const nextDates = Array.from(new Set([istDateStr, ...existing])).slice(0, 60);
+  await writeVaultJson(VAULT_TG_SENT_PATH, {
+    updatedAt: new Date().toISOString(),
+    dates: nextDates,
+  }).catch(() => false);
+
+  try {
+    const { tryGetServiceClient } = await import("../integrations/supabase/client.server.ts");
+    const sb = tryGetServiceClient() as unknown as {
+      from: (t: string) => { insert: (r: Record<string, unknown>) => PromiseLike<unknown> };
+    } | null;
+    if (sb) {
+      await sb.from("premarket_execution_logs").insert({
+        date_ist: istDateStr,
+        milestone: "TELEGRAM_PREMARKET_0900",
+        score,
+        classification,
+        status: "SENT",
+        notes: "Dispatched before 09:15 IST",
+      });
+    }
+  } catch {
+    // Non-blocking telemetry log
+  }
+}
+
+async function fetchTopPreviousCloseGainers(limit = 5): Promise<PremarketTelegramGainer[]> {
+  try {
+    const raw = await fetchUpstoxQuotes(NIFTY_UNIVERSE.map((s) => s.symbol));
+    const list: PremarketTelegramGainer[] = [];
+    NIFTY_UNIVERSE.forEach((meta, idx) => {
+      const q = raw[idx];
+      if (!q || !Number.isFinite(q.price) || q.price <= 0 || !Number.isFinite(q.changePct)) {
+        return;
+      }
+      if (q.changePct > 0) {
+        list.push({
+          symbol: meta.symbol,
+          name: meta.name,
+          sector: sectorOf(meta.symbol),
+          price: q.price,
+          changePct: q.changePct,
+        });
+      }
+    });
+    return list.sort((a, b) => b.changePct - a.changePct).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+export interface SendPremarketTelegramResult {
+  ok: boolean;
+  sent: number;
+  skipped: number;
+  delivered: number;
+  recipients: number;
+  gainers: number;
+  istDateStr: string;
+  istTimeStr: string;
+  premarketScore: number | null;
+  classification: string;
+  expectedDirection: string;
+  confidence: number;
+  reason?: string;
+  errors: string[];
+}
+
+/**
+ * Send full Pre-Market Prediction & Analysis (Gift Nifty, Asia, US, VIX, NSE Breadth,
+ * Composite Sentiment Score & Top Movers) via Telegram.
+ * Automated scheduled calls only send on NSE trading days BEFORE 09:15 IST and dedupe daily.
+ */
+export async function sendPremarketTelegramAlert(options?: {
+  force?: boolean;
+  chatIds?: string[];
+}): Promise<SendPremarketTelegramResult> {
+  const force = Boolean(options?.force);
+  const snapshot = await getPremarketIntelligenceOverview(true);
+  const { schedule, sentiment } = snapshot;
+
+  if (!force && !schedule.isTradingDay) {
+    return {
+      ok: true,
+      sent: 0,
+      skipped: 1,
+      delivered: 0,
+      recipients: 0,
+      gainers: 0,
+      istDateStr: schedule.istDateStr,
+      istTimeStr: schedule.istTimeStr,
+      premarketScore: sentiment.score,
+      classification: sentiment.classification,
+      expectedDirection: sentiment.expectedDirection,
+      confidence: sentiment.confidence,
+      reason: `Pre-market Telegram alert skipped (${schedule.phaseLabel})`,
+      errors: [],
+    };
+  }
+
+  if (!force && schedule.minutesSinceMidnightIst >= 9 * 60 + 15) {
+    return {
+      ok: true,
+      sent: 0,
+      skipped: 1,
+      delivered: 0,
+      recipients: 0,
+      gainers: 0,
+      istDateStr: schedule.istDateStr,
+      istTimeStr: schedule.istTimeStr,
+      premarketScore: sentiment.score,
+      classification: sentiment.classification,
+      expectedDirection: sentiment.expectedDirection,
+      confidence: sentiment.confidence,
+      reason: `Skipped automated pre-market Telegram because IST clock (${schedule.istTimeStr}) is already >= 09:15 IST`,
+      errors: [],
+    };
+  }
+
+  if (!force && (await wasPremarketTelegramSentToday(schedule.istDateStr))) {
+    return {
+      ok: true,
+      sent: 0,
+      skipped: 1,
+      delivered: 0,
+      recipients: 0,
+      gainers: 0,
+      istDateStr: schedule.istDateStr,
+      istTimeStr: schedule.istTimeStr,
+      premarketScore: sentiment.score,
+      classification: sentiment.classification,
+      expectedDirection: sentiment.expectedDirection,
+      confidence: sentiment.confidence,
+      reason: `Pre-market Telegram analysis already sent today (${schedule.istDateStr})`,
+      errors: [],
+    };
+  }
+
+  const token = getBotToken();
+  if (!token) {
+    return {
+      ok: false,
+      sent: 0,
+      skipped: 0,
+      delivered: 0,
+      recipients: 0,
+      gainers: 0,
+      istDateStr: schedule.istDateStr,
+      istTimeStr: schedule.istTimeStr,
+      premarketScore: sentiment.score,
+      classification: sentiment.classification,
+      expectedDirection: sentiment.expectedDirection,
+      confidence: sentiment.confidence,
+      errors: ["TELEGRAM_BOT_TOKEN not configured"],
+    };
+  }
+
+  const chatIds = resolveTgChatIds(options?.chatIds);
+  const topGainers = await fetchTopPreviousCloseGainers(5);
+  const html = formatPremarketTelegramHtml(snapshot, topGainers, appUrl("/desktop"));
+  const res = await sendToMany(token, chatIds, html, { delayMs: 150 });
+
+  if (res.delivered > 0 && !force) {
+    await markPremarketTelegramSentToday(
+      schedule.istDateStr,
+      sentiment.score,
+      sentiment.classification,
+    );
+  }
+
+  return {
+    ok: res.errors.length === 0 || res.delivered > 0,
+    sent: res.delivered,
+    skipped: 0,
+    delivered: res.delivered,
+    recipients: chatIds.length,
+    gainers: topGainers.length,
+    istDateStr: schedule.istDateStr,
+    istTimeStr: schedule.istTimeStr,
+    premarketScore: sentiment.score,
+    classification: sentiment.classification,
+    expectedDirection: sentiment.expectedDirection,
+    confidence: sentiment.confidence,
+    errors: res.errors,
   };
 }

@@ -345,27 +345,20 @@ export async function fetchNseBreadthAndSectors(schedule: PremarketScheduleState
 
   // Pre-compute sector breakdown & fallback Nifty-50 breadth from Upstox constituent quotes
   const universeSymbols = NIFTY_UNIVERSE.map((s) => s.symbol);
-  const upstoxQuotes = await fetchUpstoxQuotes(universeSymbols).catch(
-    () => ({}) as Record<string, { price?: number; prevClose?: number; timestamp?: string }>,
-  );
-  const validUniverse = NIFTY_UNIVERSE.map((meta) => {
-    const q = (
-      upstoxQuotes as Record<
-        string,
-        { price?: number; prevClose?: number; timestamp?: string } | undefined
-      >
-    )[meta.symbol];
+  const upstoxQuotes = await fetchUpstoxQuotes(universeSymbols).catch(() => []);
+  const validUniverse = NIFTY_UNIVERSE.map((meta, idx) => {
+    const q = upstoxQuotes[idx];
     if (
       !q ||
       !Number.isFinite(q.price) ||
-      (q.price ?? 0) <= 0 ||
+      q.price <= 0 ||
       !Number.isFinite(q.prevClose) ||
-      (q.prevClose ?? 0) <= 0
+      q.prevClose <= 0
     ) {
       return null;
     }
-    const chgPct = ((q.price! - q.prevClose!) / q.prevClose!) * 100;
-    return { meta, chgPct, ts: q.timestamp };
+    const chgPct = ((q.price - q.prevClose) / q.prevClose) * 100;
+    return { meta, chgPct, ts: q.timestampMs };
   }).filter((x): x is NonNullable<typeof x> => x !== null);
 
   if (validUniverse.length > 0) {

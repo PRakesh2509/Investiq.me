@@ -1614,3 +1614,176 @@ export function evaluatePremarketBacktest(
     })),
   };
 }
+
+export interface PremarketTelegramGainer {
+  symbol: string;
+  name: string;
+  sector?: string;
+  price: number;
+  changePct: number;
+}
+
+export interface PremarketTelegramInput {
+  schedule: PremarketScheduleState;
+  globalMarkets: {
+    giftNifty: IndexQuotePoint;
+    asianIndices: IndexQuotePoint[];
+    usIndices: IndexQuotePoint[];
+    usSessionText: string;
+  };
+  indianMarkets: {
+    nifty: IndexQuotePoint;
+    bankNifty: IndexQuotePoint;
+    indiaVix: IndexQuotePoint;
+  };
+  breadth: NseBreadthSnapshot;
+  sentiment: PremarketSentimentResult;
+  overnightEvents?: OvernightGlobalEvent[];
+}
+
+function escapeTgHtml(v: unknown): string {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtSignedTgPct(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "Unavailable";
+  return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+}
+
+function fmtTgPts(v: number | null | undefined, dp = 1): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  return v.toLocaleString("en-IN", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+}
+
+/**
+ * Pure Telegram HTML formatter for Pre-Market Intelligence Prediction & Analysis
+ * (dispatched daily before 09:15 IST and via /premarket command).
+ */
+export function formatPremarketTelegramHtml(
+  snapshot: PremarketTelegramInput,
+  topGainers: PremarketTelegramGainer[] = [],
+  dashboardUrl = "https://www.investiqq.me/desktop",
+): string {
+  const { schedule, globalMarkets, indianMarkets, breadth, sentiment, overnightEvents } = snapshot;
+
+  const dirEmoji =
+    sentiment.score === null
+      ? "⚪"
+      : sentiment.score >= 60
+        ? "🟢🟢"
+        : sentiment.score >= 25
+          ? "🟢"
+          : sentiment.score <= -60
+            ? "🔴🔴"
+            : sentiment.score <= -25
+              ? "🔴"
+              : "🟡";
+
+  const scoreStr =
+    sentiment.score !== null
+      ? `${sentiment.score >= 0 ? "+" : ""}${sentiment.score.toFixed(1)} / 100`
+      : "Unavailable";
+
+  const gift = globalMarkets.giftNifty;
+  const giftLine =
+    gift.status === "OK" && gift.price !== null
+      ? `${fmtTgPts(gift.price, 1)} (<b>${fmtSignedTgPct(gift.changePct)}</b>)`
+      : "Unavailable";
+
+  const validAsia = globalMarkets.asianIndices.filter(
+    (x) => x.status === "OK" && x.changePct !== null,
+  );
+  const asiaLine =
+    validAsia.length > 0
+      ? validAsia
+          .slice(0, 3)
+          .map((x) => `${escapeTgHtml(x.name.split(" ")[0])} ${fmtSignedTgPct(x.changePct)}`)
+          .join(" · ")
+      : "Unavailable";
+
+  const validUs = globalMarkets.usIndices.filter(
+    (x) => (x.status === "OK" || x.freshnessStatus === "LAST_CLOSE") && x.changePct !== null,
+  );
+  const usLine =
+    validUs.length > 0
+      ? validUs
+          .filter((x) => x.id !== "NASDAQ_100")
+          .slice(0, 3)
+          .map(
+            (x) =>
+              `${escapeTgHtml(x.name.replace(" Industrial", ""))} <b>${fmtSignedTgPct(x.changePct)}</b>`,
+          )
+          .join(" · ")
+      : "Unavailable";
+
+  const vix = indianMarkets.indiaVix;
+  const vixLine =
+    vix.status === "OK" && vix.price !== null
+      ? `<b>${vix.price.toFixed(2)}</b> (${fmtSignedTgPct(vix.changePct)}) · <b>${sentiment.volatilityRegime}</b> · ${sentiment.volatilityDampener.toFixed(2)}x risk damper`
+      : `Unavailable (${sentiment.volatilityDampener.toFixed(2)}x conservative damper)`;
+
+  const breadthLine =
+    breadth.status === "OK" && breadth.advances !== null && breadth.declines !== null
+      ? `<b>${breadth.advances}</b> Adv / <b>${breadth.declines}</b> Dec (A/D ${escapeTgHtml(breadth.advanceDeclineRatioDisplay)}, ${escapeTgHtml(breadth.sessionType.replace(/_/g, " "))})`
+      : escapeTgHtml(breadth.note ?? "Awaiting NSE 09:08 IST pre-open equilibrium");
+
+  const lines: string[] = [
+    `🌅 <b>InvestIQ — Pre-Market Prediction &amp; Analysis</b>`,
+    `<i>${escapeTgHtml(schedule.istDateStr)} · ${escapeTgHtml(schedule.istTimeStr)} IST · ${escapeTgHtml(schedule.phaseLabel)}</i>`,
+    ``,
+    `${dirEmoji} <b>OUTLOOK: ${escapeTgHtml(sentiment.classification.toUpperCase())} (${escapeTgHtml(scoreStr)})</b>`,
+    `• Expected Opening Bias: <b>${escapeTgHtml(sentiment.expectedDirection.replace(/_/g, " "))}</b>`,
+    `• Evidence Confidence: <b>${sentiment.confidence}%</b> · Coverage: <b>${sentiment.dataCoveragePct}%</b>`,
+    ``,
+    `🌍 <b>GLOBAL &amp; DOMESTIC DRIVERS</b>`,
+    `• <b>Gift Nifty</b>: ${giftLine}`,
+    `• <b>Asian Markets</b>: ${asiaLine}`,
+    `• <b>US Close</b>: ${usLine}`,
+    `• <b>India VIX (Risk Filter)</b>: ${vixLine}`,
+    `• <b>NSE Breadth</b>: ${breadthLine}`,
+  ];
+
+  if (sentiment.supportingReasons.length > 0) {
+    lines.push(``, `✅ <b>SUPPORTING CUES</b>`);
+    for (const r of sentiment.supportingReasons.slice(0, 3)) {
+      lines.push(`• ${escapeTgHtml(r)}`);
+    }
+  }
+
+  if (sentiment.conflictingSignals.length > 0) {
+    lines.push(``, `⚠️ <b>RISKS &amp; CONFLICTS</b>`);
+    for (const c of sentiment.conflictingSignals.slice(0, 3)) {
+      lines.push(`• ${escapeTgHtml(c)}`);
+    }
+  }
+
+  const keyEvents = (overnightEvents ?? []).slice(0, 2);
+  if (keyEvents.length > 0) {
+    lines.push(``, `📰 <b>OVERNIGHT CATALYSTS</b>`);
+    for (const ev of keyEvents) {
+      lines.push(`• ${escapeTgHtml(ev.headline)} <i>(${escapeTgHtml(ev.source)})</i>`);
+    }
+  }
+
+  if (topGainers.length > 0) {
+    lines.push(``, `🚀 <b>TOP PREVIOUS-CLOSE MOVERS</b>`);
+    topGainers.slice(0, 5).forEach((g, idx) => {
+      const sign = g.changePct >= 0 ? "+" : "";
+      lines.push(
+        `${idx + 1}. <code>${escapeTgHtml(g.symbol)}</code> ₹${fmtTgPts(g.price, 2)} (<b>${sign}${g.changePct.toFixed(2)}%</b>)${g.sector ? ` · ${escapeTgHtml(g.sector)}` : ""}`,
+      );
+    });
+  }
+
+  lines.push(
+    ``,
+    `⏱ <i>Opening Volatility Window: 09:15–09:45 IST (no blind pre-9:45 F&amp;O chase). Live dashboard:</i> ${escapeTgHtml(dashboardUrl)}`,
+    `<i>Research bias only (not guaranteed / not investment advice).</i>`,
+  );
+
+  return lines.join("\n");
+}

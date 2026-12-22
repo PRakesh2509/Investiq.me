@@ -18,6 +18,8 @@ import {
   sendMessage as tgSend,
 } from "@/lib/telegram.server";
 import { getWorkerGeekView } from "@/lib/quant-worker.server";
+import { formatPremarketTelegramHtml } from "@/lib/premarket-engine";
+import { getPremarketIntelligenceOverview } from "@/lib/premarket-service.server";
 import { formatTelegramTradeHtml } from "@/lib/trade-message-formatter";
 import {
   fetchUpstoxDailyCloses,
@@ -181,7 +183,10 @@ function fmt(n: number, digits = 2) {
 async function handleSearch(token: string, chatId: number, input: string) {
   let symbol = resolveSymbol(input.slice(0, 40));
   let safeSymbol = escapeHtml(symbol);
-  let [q, closes] = await Promise.all([fetchUpstoxQuote(symbol), fetchUpstoxDailyCloses(symbol, 90)]);
+  let [q, closes] = await Promise.all([
+    fetchUpstoxQuote(symbol),
+    fetchUpstoxDailyCloses(symbol, 90),
+  ]);
 
   // If quote not found, try stripping exchange suffix
   if (!q || !q.price) {
@@ -351,11 +356,8 @@ async function handleFno(token: string, chatId: number, symbolArg?: string) {
       }
     }
 
-    const {
-      fetchUpstoxUiExpiries,
-      fetchUpstoxUiOptionChain,
-      resolveUpstoxUnderlyingKey,
-    } = await import("@/lib/upstox-chain-adapter.server.ts");
+    const { fetchUpstoxUiExpiries, fetchUpstoxUiOptionChain, resolveUpstoxUnderlyingKey } =
+      await import("@/lib/upstox-chain-adapter.server.ts");
     const { generatePremiumTrades, sendFnoAlerts } = await import("@/lib/ai-trades.server.ts");
 
     const target = resolveUpstoxUnderlyingKey(sym);
@@ -378,10 +380,31 @@ async function handleFno(token: string, chatId: number, symbolArg?: string) {
   }
 }
 
+async function handlePremarket(token: string, chatId: number) {
+  await sendMessage(
+    token,
+    chatId,
+    `🌅 <i>Analyzing Pre-Market Global, VIX &amp; Gift Nifty cues...</i>`,
+  );
+  try {
+    const snapshot = await getPremarketIntelligenceOverview(false);
+    const html = formatPremarketTelegramHtml(snapshot, [], appUrl("/desktop"));
+    await sendMessage(token, chatId, html);
+  } catch (err: any) {
+    console.error("[telegram-bot] handlePremarket failed:", err.message);
+    await sendMessage(
+      token,
+      chatId,
+      `⚠️ Pre-market intelligence error: ${escapeHtml(err.message)}`,
+    );
+  }
+}
+
 async function handleHelp(token: string, chatId: number) {
   const help = [
     "🤖 <b>InvestIQ Bot Commands</b>",
     "",
+    "<code>/premarket</code> — pre-market prediction, Gift Nifty, US, VIX &amp; opening bias",
     "<code>/fno</code> — best Grade A+ F&O setup with InvestIQ Proprietary Greeks",
     "<code>/fno banknifty</code> — Bank Nifty F&O setup",
     "<code>/search INFY</code> — full stock analysis",
@@ -527,11 +550,16 @@ export const Route = defineApiRoute("/api/public/hooks/telegram-bot")({
         try {
           const lower = text.toLowerCase();
           if (lower === "/start" || lower === "/help") await handleHelp(token, chatId);
-          else if (lower.startsWith("/fno") || lower.startsWith("/trades") || lower.startsWith("/besttrades")) {
+          else if (lower.startsWith("/premarket") || lower === "/morning")
+            await handlePremarket(token, chatId);
+          else if (
+            lower.startsWith("/fno") ||
+            lower.startsWith("/trades") ||
+            lower.startsWith("/besttrades")
+          ) {
             const arg = text.replace(/^\/(fno|trades|besttrades)/i, "").trim();
             await handleFno(token, chatId, arg);
-          }
-          else if (lower === "/gainers") await handleGainersLosers(token, chatId, "gainers");
+          } else if (lower === "/gainers") await handleGainersLosers(token, chatId, "gainers");
           else if (lower === "/losers") await handleGainersLosers(token, chatId, "losers");
           else if (lower === "/sectors") await handleSectors(token, chatId);
           else if (lower === "/ipos") await handleIpos(token, chatId);
