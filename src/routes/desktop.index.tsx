@@ -6,6 +6,7 @@ import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
 
 import { getIndianStockQuotes } from "@/lib/indian-stocks.functions";
 import { useRecentViewed } from "@/lib/recent-viewed";
+import { PreMarketIntelligencePanel } from "@/components/PreMarketIntelligencePanel";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -423,16 +424,16 @@ export default function DesktopDashboard() {
                     key={s.sector}
                     onClick={() => setSelectedSector(s.sector)}
                     className={`group flex items-center justify-between gap-3 sm:gap-6 px-4 py-3.5 sm:px-5 transition-all cursor-pointer ${
-                      isActive
-                        ? "bg-primary/10 border-l-4 border-l-primary"
-                        : "hover:bg-accent/40"
+                      isActive ? "bg-primary/10 border-l-4 border-l-primary" : "hover:bg-accent/40"
                     }`}
                   >
                     {/* Sector Name */}
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <span
                         className={`font-semibold text-xs sm:text-sm md:text-base truncate transition-colors ${
-                          isActive ? "text-primary font-bold" : "text-foreground group-hover:text-primary"
+                          isActive
+                            ? "text-primary font-bold"
+                            : "text-foreground group-hover:text-primary"
                         }`}
                       >
                         {s.sector}
@@ -500,9 +501,7 @@ export default function DesktopDashboard() {
 
             {/* Helper footer */}
             <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
-              <span>
-                Click any sector row to display its top 5 stocks below
-              </span>
+              <span>Click any sector row to display its top 5 stocks below</span>
               {sectors.length > 5 && (
                 <button
                   type="button"
@@ -604,6 +603,9 @@ export default function DesktopDashboard() {
           </div>
         )}
       </div>
+
+      {/* Pre-Market Intelligence & Opening Strategy Engine */}
+      <PreMarketIntelligencePanel />
 
       {/* News */}
       <div className="rounded-2xl border border-border bg-surface/60 p-5">

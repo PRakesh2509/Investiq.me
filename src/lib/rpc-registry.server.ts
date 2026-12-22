@@ -10,6 +10,7 @@ import * as m9 from "./rpc/listed-ipos.server.ts";
 import * as m10 from "./rpc/sheets.server.ts";
 import * as m11 from "./rpc/terminal-workstation.server.ts";
 import * as m12 from "./rpc/terminal.server.ts";
+import * as m13 from "./rpc/premarket.server.ts";
 import type { ServerFnExecutable } from "./server-fn.server.ts";
 
 export const RPC_REGISTRY: Record<string, ServerFnExecutable<any, any>> = {
@@ -37,4 +38,6 @@ export const RPC_REGISTRY: Record<string, ServerFnExecutable<any, any>> = {
   "terminal-workstation/getTerminalBars": m11.getTerminalBars,
   "terminal-workstation/getGlobalTradingViewBoard": m11.getGlobalTradingViewBoard,
   "terminal/getBars": m12.getBars,
+  "premarket/getPremarketOverview": m13.getPremarketOverview,
+  "premarket/getPremarketHistory": m13.getPremarketHistory,
 };

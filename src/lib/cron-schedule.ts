@@ -49,6 +49,7 @@ export const CRON_JOBS: readonly CronJob[] = [
       `${HOOK_BASE}/ai-trade-alert`,
       `${HOOK_BASE}/rsi-alert`,
       `${HOOK_BASE}/postmarket-alert`,
+      `${HOOK_BASE}/premarket-intelligence`,
     ],
   },
   {
