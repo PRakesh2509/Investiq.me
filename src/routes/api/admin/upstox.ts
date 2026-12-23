@@ -1,6 +1,11 @@
 import { defineApiRoute } from "../../../lib/api-route.ts";
-import { adminJson, requireAdmin, requireAdminMutation } from "../../../lib/admin-session.server.ts";
 import {
+  adminJson,
+  requireAdmin,
+  requireAdminMutation,
+} from "../../../lib/admin-session.server.ts";
+import {
+  buildUpstoxVaultCookieHeader,
   disconnectUpstoxAccount,
   ensureUpstoxCredentialsLoaded,
   getUnifiedUpstoxStatus,
@@ -47,11 +52,16 @@ export const Route = defineApiRoute("/api/admin/upstox")({
 
         if (body.action === "disconnect") {
           const status = await disconnectUpstoxAccount();
-          return adminJson({
-            ok: true,
-            message: "Upstox Market Data API disconnected and credentials cleared.",
-            ...status,
-          });
+          const setCookie = await buildUpstoxVaultCookieHeader({ request });
+          return adminJson(
+            {
+              ok: true,
+              message: "Upstox Market Data API disconnected and credentials cleared.",
+              ...status,
+            },
+            200,
+            setCookie ? { "Set-Cookie": setCookie } : undefined,
+          );
         }
 
         if (body.action === "request_approval") {
@@ -77,9 +87,9 @@ export const Route = defineApiRoute("/api/admin/upstox")({
           typeof body.apiSecret === "string" ? body.apiSecret.trim() : existing?.apiSecret;
         const apiKeyChanged = Boolean(
           existing?.apiKey &&
-            typeof body.apiKey === "string" &&
-            body.apiKey.trim() &&
-            body.apiKey.trim() !== existing.apiKey,
+          typeof body.apiKey === "string" &&
+          body.apiKey.trim() &&
+          body.apiKey.trim() !== existing.apiKey,
         );
         const accessToken =
           typeof body.accessToken === "string"
@@ -88,13 +98,16 @@ export const Route = defineApiRoute("/api/admin/upstox")({
               ? ""
               : existing?.accessToken;
 
+        const persistToStore = body.action !== "test";
         const res = await verifyAndSaveUpstoxCredentials({
           apiKey,
           apiSecret,
           accessToken,
-          persistToStore: body.action !== "test",
+          persistToStore,
         });
 
+        const setCookie =
+          persistToStore && res.ok ? await buildUpstoxVaultCookieHeader({ request }) : null;
         return adminJson(
           {
             ok: res.ok,
@@ -103,6 +116,7 @@ export const Route = defineApiRoute("/api/admin/upstox")({
             ...res.status,
           },
           res.ok ? 200 : 400,
+          setCookie ? { "Set-Cookie": setCookie } : undefined,
         );
       },
 
@@ -112,11 +126,16 @@ export const Route = defineApiRoute("/api/admin/upstox")({
         if (denied) return denied;
 
         const status = await disconnectUpstoxAccount();
-        return adminJson({
-          ok: true,
-          message: "Upstox Market Data API credentials removed cleanly.",
-          ...status,
-        });
+        const setCookie = await buildUpstoxVaultCookieHeader({ request });
+        return adminJson(
+          {
+            ok: true,
+            message: "Upstox Market Data API credentials removed cleanly.",
+            ...status,
+          },
+          200,
+          setCookie ? { "Set-Cookie": setCookie } : undefined,
+        );
       },
     },
   },

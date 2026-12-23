@@ -33,7 +33,14 @@ interface UpstoxStatusPayload {
   minutesRemaining: number;
   expiringSoon: boolean;
   lastError: string | null;
-  persistedSource?: "database" | "cloud_vault" | "local_store" | "env" | "runtime" | "none";
+  persistedSource?:
+    | "database"
+    | "cloud_vault"
+    | "encrypted_session_vault"
+    | "local_store"
+    | "env"
+    | "runtime"
+    | "none";
   personalDataAccess: "BLOCKED_BY_ALLOWLIST";
   message?: string;
   error?: string;
@@ -324,8 +331,9 @@ export function UpstoxConnectionPanel() {
           <div className="space-y-1">
             <div>{status.lastError}</div>
             <div className="text-[11px] text-muted-foreground">
-              OAuth Redirect URL: <code className="text-foreground">{originHint}/api/upstox/callback</code>{" "}
-              · Notifier URL: <code className="text-foreground">{originHint}/api/upstox/notifier</code>
+              OAuth Redirect URL:{" "}
+              <code className="text-foreground">{originHint}/api/upstox/callback</code> · Notifier
+              URL: <code className="text-foreground">{originHint}/api/upstox/notifier</code>
             </div>
           </div>
         </div>
@@ -335,8 +343,7 @@ export function UpstoxConnectionPanel() {
       <div className="grid gap-3 md:grid-cols-3 text-xs">
         <div className="md:col-span-1">
           <label className="block font-medium text-muted-foreground mb-1">
-            Upstox Analytics / Access Token{" "}
-            {status?.maskedToken ? `(${status.maskedToken})` : ""}
+            Upstox Analytics / Access Token {status?.maskedToken ? `(${status.maskedToken})` : ""}
           </label>
           <input
             type="password"
@@ -367,7 +374,9 @@ export function UpstoxConnectionPanel() {
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder={
-              status?.maskedApiKey ? "Saved on server — enter only to replace" : "Upstox API Key / Client ID"
+              status?.maskedApiKey
+                ? "Saved on server — enter only to replace"
+                : "Upstox API Key / Client ID"
             }
             className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
           />
@@ -466,11 +475,13 @@ export function UpstoxConnectionPanel() {
               ? "Encrypted Cloud Vault"
               : status?.persistedSource === "database"
                 ? "Encrypted Database"
-                : status?.persistedSource === "env"
-                  ? "Server Env"
-                  : status?.persistedSource === "local_store"
-                    ? "Local Backend Store"
-                    : "Server Backend"}
+                : status?.persistedSource === "encrypted_session_vault"
+                  ? "Encrypted Browser Vault (Persistent across F&O / Stocks)"
+                  : status?.persistedSource === "env"
+                    ? "Server Env"
+                    : status?.persistedSource === "local_store"
+                      ? "Local Backend Store"
+                      : "Server Backend"}
           </strong>
         </span>
       </div>

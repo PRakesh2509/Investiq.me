@@ -35,6 +35,7 @@ export function createRpcFn<F>(rpcId: string): RpcFromServer<F> {
 
     const res = await fetch(`/_rpc/${rpcId}`, {
       method: "POST",
+      credentials: "same-origin",
       headers,
       body: JSON.stringify(opts?.data ?? null),
       signal: opts?.signal,

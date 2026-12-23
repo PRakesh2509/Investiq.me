@@ -3,6 +3,7 @@ import "./lib/error-capture";
 import { defineHandler } from "nitro/h3";
 import type { ApiRouteDefinition, HttpMethod } from "./lib/api-route";
 import { RPC_REGISTRY } from "./lib/rpc-registry.server";
+import { runWithRpcRequest } from "./lib/rpc-context.server";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
@@ -177,31 +178,33 @@ async function handleRpcRequest(request: Request, pathname: string): Promise<Res
 }
 
 export async function handleServerRequest(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const pathname = url.pathname;
+  return runWithRpcRequest(request, async () => {
+    const url = new URL(request.url);
+    const pathname = url.pathname;
 
-  try {
-    if (pathname.startsWith("/_rpc/")) {
-      return await handleRpcRequest(request, pathname);
+    try {
+      if (pathname.startsWith("/_rpc/")) {
+        return await handleRpcRequest(request, pathname);
+      }
+      if (pathname.startsWith("/api/")) {
+        return await handleApiRequest(request, pathname);
+      }
+      return new Response(renderErrorPage(), {
+        status: 404,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    } catch (error) {
+      console.error(consumeLastCapturedError() ?? error);
+      if (pathname.startsWith("/api/") || pathname.startsWith("/_rpc/")) {
+        const message = error instanceof Error ? error.message : "Internal server error";
+        return Response.json({ ok: false, error: message }, { status: 500 });
+      }
+      return new Response(renderErrorPage(), {
+        status: 500,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
     }
-    if (pathname.startsWith("/api/")) {
-      return await handleApiRequest(request, pathname);
-    }
-    return new Response(renderErrorPage(), {
-      status: 404,
-      headers: { "content-type": "text/html; charset=utf-8" },
-    });
-  } catch (error) {
-    console.error(consumeLastCapturedError() ?? error);
-    if (pathname.startsWith("/api/") || pathname.startsWith("/_rpc/")) {
-      const message = error instanceof Error ? error.message : "Internal server error";
-      return Response.json({ ok: false, error: message }, { status: 500 });
-    }
-    return new Response(renderErrorPage(), {
-      status: 500,
-      headers: { "content-type": "text/html; charset=utf-8" },
-    });
-  }
+  });
 }
 
 export default defineHandler((event) => {

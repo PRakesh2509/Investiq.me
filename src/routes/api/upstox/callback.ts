@@ -1,6 +1,9 @@
 import { defineApiRoute } from "../../../lib/api-route.ts";
 import { constantTimeEqual } from "../../../lib/cron-auth.server.ts";
-import { exchangeUpstoxAuthCode } from "../../../lib/upstox-token-store.server.ts";
+import {
+  buildUpstoxVaultCookieHeader,
+  exchangeUpstoxAuthCode,
+} from "../../../lib/upstox-token-store.server.ts";
 import { resolveUpstoxRedirectUri } from "./login.ts";
 
 function readStateCookie(request: Request): string {
@@ -21,7 +24,11 @@ export const Route = defineApiRoute("/api/upstox/callback")({
         const url = new URL(request.url);
         const code = (url.searchParams.get("code") || "").trim();
         const state = (url.searchParams.get("state") || "").trim();
-        const errParam = (url.searchParams.get("error_description") || url.searchParams.get("error") || "").trim();
+        const errParam = (
+          url.searchParams.get("error_description") ||
+          url.searchParams.get("error") ||
+          ""
+        ).trim();
 
         const adminBase = `${url.origin}/desktop/admin`;
         if (errParam) {
@@ -57,18 +64,26 @@ export const Route = defineApiRoute("/api/upstox/callback")({
 
         const redirectUri = resolveUpstoxRedirectUri(request);
         const res = await exchangeUpstoxAuthCode(code, redirectUri);
-        const clearCookie = `investiq_upstox_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
         const target = res.ok
           ? `${adminBase}?upstox=connected`
           : `${adminBase}?upstox_error=${encodeURIComponent(res.message.slice(0, 180))}`;
 
+        const headers = new Headers({
+          Location: target,
+          "cache-control": "no-store",
+        });
+        headers.append(
+          "Set-Cookie",
+          "investiq_upstox_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+        );
+        if (res.ok) {
+          const vaultCookie = await buildUpstoxVaultCookieHeader({ request });
+          if (vaultCookie) headers.append("Set-Cookie", vaultCookie);
+        }
+
         return new Response(null, {
           status: 302,
-          headers: {
-            Location: target,
-            "Set-Cookie": clearCookie,
-            "cache-control": "no-store",
-          },
+          headers,
         });
       },
     },

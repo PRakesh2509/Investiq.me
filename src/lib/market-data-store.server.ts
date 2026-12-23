@@ -33,7 +33,14 @@ export interface MarketDataProviderStoreState {
   lastErrorAt: string | null;
   disconnected: boolean;
   generation: number;
-  persistedSource: "database" | "cloud_vault" | "local_store" | "env" | "runtime" | "none";
+  persistedSource:
+    | "database"
+    | "cloud_vault"
+    | "encrypted_session_vault"
+    | "local_store"
+    | "env"
+    | "runtime"
+    | "none";
   updatedAt: string | null;
   lastDbLoadedAt: number;
 }
@@ -53,7 +60,14 @@ export interface MarketDataProviderStatus {
   lastTickSymbol: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
-  persistedSource: "database" | "cloud_vault" | "local_store" | "env" | "runtime" | "none";
+  persistedSource:
+    | "database"
+    | "cloud_vault"
+    | "encrypted_session_vault"
+    | "local_store"
+    | "env"
+    | "runtime"
+    | "none";
   generation: number;
   capabilities: {
     liveQuotes: boolean;
@@ -68,8 +82,8 @@ export type MarketDataReconnectListener = (info: {
   reason: string;
 }) => void | Promise<void>;
 
-const DB_CACHE_TTL_MS = 10_000;
-const DISCONNECTED_MD_CACHE_TTL_MS = 1_500;
+const DB_CACHE_TTL_MS = 300_000;
+const DISCONNECTED_MD_CACHE_TTL_MS = 300_000;
 const BROKER_CREDENTIALS_TABLE = "broker_credentials";
 const g = globalThis as unknown as {
   __MARKET_DATA_PROVIDER_STORE__?: MarketDataProviderStoreState;
@@ -128,7 +142,9 @@ export function maskSecret(raw: string | null | undefined): string | null {
 }
 
 export function sanitizeProviderUrl(rawUrl: string | undefined | null): string {
-  const s = String(rawUrl || "").trim().replace(/\/+$/, "");
+  const s = String(rawUrl || "")
+    .trim()
+    .replace(/\/+$/, "");
   if (!s) return "";
   try {
     const u = new URL(s);
@@ -166,7 +182,9 @@ function getLocalMdStorePath(pathMod: typeof import("node:path")): string {
 }
 
 function normalizeProviderKind(raw: string | undefined | null): MarketDataProviderKind {
-  const s = String(raw || "").trim().toLowerCase();
+  const s = String(raw || "")
+    .trim()
+    .toLowerCase();
   if (s === "upstox") return "upstox";
   if (s === "custom_rest" || s === "custom" || s === "truedata") return "custom_rest";
   return "none";
@@ -377,11 +395,7 @@ function seedMdFromEnv(): void {
     store.persistedSource = "env";
     return;
   }
-  const tok = (
-    readEnv("UPSTOX_ANALYTICS_TOKEN") ||
-    readEnv("UPSTOX_ACCESS_TOKEN") ||
-    ""
-  ).trim();
+  const tok = (readEnv("UPSTOX_ANALYTICS_TOKEN") || readEnv("UPSTOX_ACCESS_TOKEN") || "").trim();
   if (tok || envKind === "upstox") {
     store.provider = "upstox";
     if (tok) store.accessToken = tok;
@@ -404,14 +418,16 @@ export async function ensureMarketDataProviderLoaded(
   return store;
 }
 
-export function setRuntimeMarketDataProvider(config: {
-  provider: MarketDataProviderKind;
-  accessToken?: string;
-  apiKey?: string;
-  baseUrl?: string;
-  providerLabel?: string;
-  validatedAt?: string | null;
-} | null): void {
+export function setRuntimeMarketDataProvider(
+  config: {
+    provider: MarketDataProviderKind;
+    accessToken?: string;
+    apiKey?: string;
+    baseUrl?: string;
+    providerLabel?: string;
+    validatedAt?: string | null;
+  } | null,
+): void {
   const store = getMarketDataStoreState();
   const nowIso = new Date().toISOString();
   if (!config || config.provider === "none") {
@@ -482,7 +498,11 @@ export async function saveMarketDataProviderConfig(params: {
 
   for (const fn of getListeners()) {
     try {
-      await fn({ provider: store.provider, generation: store.generation, reason: "provider_saved" });
+      await fn({
+        provider: store.provider,
+        generation: store.generation,
+        reason: "provider_saved",
+      });
     } catch {
       /* ignore listener errors */
     }

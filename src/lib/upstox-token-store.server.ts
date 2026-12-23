@@ -14,12 +14,16 @@
 import { tryGetServiceClient } from "../integrations/supabase/client.server.ts";
 import { readEnv } from "./api-auth.server.ts";
 import { readVaultJson, writeVaultJson } from "./cloud-vault.server.ts";
+import { getRpcRequest } from "./rpc-context.server.ts";
 import { assertAllowedUpstoxEndpoint } from "./upstox-allowlist.ts";
 import type { BrokerAuthStatusCode } from "./workstation-config.ts";
 
 const UPSTOX_VAULT_KEY = "vault/upstox-credentials.json";
-const CONNECTED_CACHE_TTL_MS = 15_000;
-const DISCONNECTED_CACHE_TTL_MS = 1_500;
+export const UPSTOX_VAULT_COOKIE_NAME = "iq_upstox_vault";
+const DEFAULT_UPSTOX_COOKIE_SEED =
+  "2dfbadd662ef8d856b7a2ba3ca2cd8500c130bb118cd624893cbfb33c0eb3f1a";
+const CONNECTED_CACHE_TTL_MS = 300_000;
+const DISCONNECTED_CACHE_TTL_MS = 60_000;
 
 export type UpstoxAuthStatus =
   | "DISCONNECTED"
@@ -37,6 +41,7 @@ export type UpstoxAuthMode =
 export type UpstoxPersistedSource =
   | "database"
   | "cloud_vault"
+  | "encrypted_session_vault"
   | "local_store"
   | "env"
   | "runtime"
@@ -104,7 +109,35 @@ interface InternalUpstoxStore {
 
 const gStore = globalThis as unknown as {
   __UPSTOX_CRED_STORE__?: InternalUpstoxStore;
+  __UPSTOX_REQ_CACHE__?: WeakMap<Request, LoadedUpstoxSnapshot>;
 };
+
+function getReqCache(): WeakMap<Request, LoadedUpstoxSnapshot> {
+  if (!gStore.__UPSTOX_REQ_CACHE__) {
+    gStore.__UPSTOX_REQ_CACHE__ = new WeakMap();
+  }
+  return gStore.__UPSTOX_REQ_CACHE__;
+}
+
+function getActiveRequestSnapshot(): LoadedUpstoxSnapshot | null {
+  try {
+    const req = getRpcRequest();
+    if (!req) return null;
+    return getReqCache().get(req) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function setActiveRequestSnapshot(snap: LoadedUpstoxSnapshot): void {
+  try {
+    const req = getRpcRequest();
+    if (!req) return;
+    getReqCache().set(req, snap);
+  } catch {
+    /* ignore */
+  }
+}
 
 function emptyRecord(): UpstoxCredentialRecord {
   return {
@@ -166,9 +199,15 @@ export function extractUpstoxJwtClaims(token: string): {
   try {
     const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const json = JSON.parse(atob(padded)) as { exp?: unknown; iat?: unknown; is_extended?: unknown };
-    const rawExp = typeof json.exp === "number" && Number.isFinite(json.exp) && json.exp > 0 ? json.exp : null;
-    const rawIat = typeof json.iat === "number" && Number.isFinite(json.iat) && json.iat > 0 ? json.iat : null;
+    const json = JSON.parse(atob(padded)) as {
+      exp?: unknown;
+      iat?: unknown;
+      is_extended?: unknown;
+    };
+    const rawExp =
+      typeof json.exp === "number" && Number.isFinite(json.exp) && json.exp > 0 ? json.exp : null;
+    const rawIat =
+      typeof json.iat === "number" && Number.isFinite(json.iat) && json.iat > 0 ? json.iat : null;
     const expMs = rawExp ? (rawExp > 1e12 ? rawExp : rawExp * 1000) : null;
     const iatMs = rawIat ? (rawIat > 1e12 ? rawIat : rawIat * 1000) : null;
     const expiryIso = expMs ? new Date(expMs).toISOString() : null;
@@ -228,7 +267,10 @@ async function readLocalNodeStore(): Promise<Partial<UpstoxCredentialRecord> | n
   }
 }
 
-async function writeLocalNodeStore(rec: UpstoxCredentialRecord, disconnected: boolean): Promise<boolean> {
+async function writeLocalNodeStore(
+  rec: UpstoxCredentialRecord,
+  disconnected: boolean,
+): Promise<boolean> {
   if (!isNodeRuntime() || shouldSkipLocalSideEffects()) return false;
   try {
     const fs = await import("node:fs");
@@ -261,8 +303,45 @@ function encryptionSecretSeed(): string {
     readEnv("ADMIN_SESSION_SECRET") ||
     readEnv("SUPABASE_SERVICE_ROLE_KEY") ||
     readEnv("BLOB_READ_WRITE_TOKEN") ||
-    "investiq-upstox-store-fallback-seed"
+    DEFAULT_UPSTOX_COOKIE_SEED
   );
+}
+
+function alternateSecretSeeds(): string[] {
+  return Array.from(
+    new Set(
+      [
+        encryptionSecretSeed(),
+        DEFAULT_UPSTOX_COOKIE_SEED,
+        readEnv("ADMIN_SESSION_SECRET"),
+        readEnv("SUPABASE_SERVICE_ROLE_KEY"),
+        readEnv("BLOB_READ_WRITE_TOKEN"),
+        "investiq-upstox-store-fallback-seed",
+      ].filter((s): s is string => Boolean(s && s.length > 0)),
+    ),
+  );
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(str: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(str)) return null;
+  try {
+    const padded = str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4);
+    const bin = atob(padded);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 export async function encryptUpstoxPayload(plaintext: string): Promise<string> {
@@ -273,20 +352,170 @@ export async function encryptUpstoxPayload(plaintext: string): Promise<string> {
     key,
     new TextEncoder().encode(plaintext),
   );
-  const b64Iv = btoa(String.fromCharCode(...iv));
-  const b64Ct = btoa(String.fromCharCode(...new Uint8Array(ct)));
-  return `v1:${b64Iv}:${b64Ct}`;
+  return `v1:${toBase64Url(iv)}:${toBase64Url(new Uint8Array(ct))}`;
 }
 
 export async function decryptUpstoxPayload(ciphertext: string): Promise<string | null> {
   const parts = String(ciphertext || "").split(":");
   if (parts.length !== 3 || parts[0] !== "v1") return null;
+  for (const seed of alternateSecretSeeds()) {
+    try {
+      const ivBytes = fromBase64Url(parts[1]);
+      const ctBytes = fromBase64Url(parts[2]);
+      const iv = ivBytes ?? Uint8Array.from(atob(parts[1]), (c) => c.charCodeAt(0));
+      const ct = ctBytes ?? Uint8Array.from(atob(parts[2]), (c) => c.charCodeAt(0));
+      const key = await deriveAesKey(seed);
+      const pt = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: iv as unknown as Uint8Array<ArrayBuffer> },
+        key,
+        ct as unknown as Uint8Array<ArrayBuffer>,
+      );
+      return new TextDecoder().decode(pt);
+    } catch {
+      /* try next seed */
+    }
+  }
+  return null;
+}
+
+function readCookieValue(header: string | null | undefined, name: string): string {
+  if (!header) return "";
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return "";
+}
+
+interface CompactUpstoxCookieDoc {
+  k?: string;
+  s?: string;
+  t?: string;
+  tk?: UpstoxCredentialRecord["tokenKind"];
+  te?: string | null;
+  va?: string | null;
+  ua?: string;
+  lm?: string | null;
+  as?: UpstoxAuthStatus;
+  ss?: UpstoxCredentialRecord["subscriptionStatus"];
+  d?: boolean;
+}
+
+export async function buildUpstoxVaultCookieHeader(options?: {
+  request?: Request;
+  secure?: boolean;
+}): Promise<string | null> {
+  const activeSnap = getActiveRequestSnapshot();
+  const store = getMemStore();
+  const rec = activeSnap ? activeSnap.record : store.record;
+  const disconnected = activeSnap ? activeSnap.disconnected : store.disconnected;
+
+  const isHttps =
+    options?.secure ??
+    (() => {
+      try {
+        if (!options?.request) return true;
+        const u = new URL(options.request.url);
+        const xfProto = options.request.headers.get("x-forwarded-proto");
+        return u.protocol === "https:" || xfProto === "https";
+      } catch {
+        return true;
+      }
+    })();
+
+  if (disconnected || (!rec.accessToken && !(rec.apiKey && rec.apiSecret))) {
+    return [
+      `${UPSTOX_VAULT_COOKIE_NAME}=`,
+      "Path=/",
+      "Max-Age=0",
+      "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+      "HttpOnly",
+      "SameSite=Lax",
+      ...(isHttps ? ["Secure"] : []),
+    ].join("; ");
+  }
+
+  const doc: CompactUpstoxCookieDoc = {
+    k: rec.apiKey,
+    s: rec.apiSecret,
+    t: rec.accessToken,
+    tk: rec.tokenKind,
+    te: rec.tokenExpiry,
+    va: rec.validatedAt,
+    ua: rec.updatedAt || new Date().toISOString(),
+    lm: rec.lastMarketDataAt,
+    as: rec.authStatus,
+    ss: rec.subscriptionStatus,
+    d: false,
+  };
+  const encoded = await encryptUpstoxPayload(JSON.stringify(doc));
+  const nowMs = Date.now();
+  const expMs = rec.tokenExpiry ? Date.parse(rec.tokenExpiry) : NaN;
+  const remainingSec = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : 0;
+  // Minimum 12h for an active session cookie so market hours (09:00-16:00 IST) never drop early;
+  // 30 days if storing API key+secret awaiting OAuth; exact lifetime up to 365d for 1Y token.
+  const maxAgeSec = rec.accessToken ? Math.max(remainingSec, 12 * 3600) : 30 * 86400;
+
+  return [
+    `${UPSTOX_VAULT_COOKIE_NAME}=${encoded}`,
+    "Path=/",
+    `Max-Age=${Math.min(maxAgeSec, 365 * 86400)}`,
+    "HttpOnly",
+    "SameSite=Lax",
+    ...(isHttps ? ["Secure"] : []),
+  ].join("; ");
+}
+
+async function readUpstoxCookieSnapshot(request?: Request): Promise<LoadedUpstoxSnapshot | null> {
+  const req =
+    request ??
+    (() => {
+      try {
+        return getRpcRequest();
+      } catch {
+        return undefined;
+      }
+    })();
+  if (!req) return null;
+  const raw = readCookieValue(req.headers.get("cookie"), UPSTOX_VAULT_COOKIE_NAME);
+  if (!raw) return null;
+  const decrypted = await decryptUpstoxPayload(raw);
+  if (!decrypted) return null;
   try {
-    const iv = Uint8Array.from(atob(parts[1]), (c) => c.charCodeAt(0));
-    const ct = Uint8Array.from(atob(parts[2]), (c) => c.charCodeAt(0));
-    const key = await deriveAesKey(encryptionSecretSeed());
-    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
-    return new TextDecoder().decode(pt);
+    const parsed = JSON.parse(decrypted) as CompactUpstoxCookieDoc;
+    const updatedAt = parsed.ua || new Date().toISOString();
+    const updatedAtMs = Date.parse(updatedAt) || 0;
+    if (parsed.d) {
+      return {
+        source: "encrypted_session_vault",
+        disconnected: true,
+        updatedAtMs,
+        record: emptyRecord(),
+      };
+    }
+    const rec: UpstoxCredentialRecord = {
+      ...emptyRecord(),
+      apiKey: parsed.k || "",
+      apiSecret: parsed.s || "",
+      accessToken: parsed.t || "",
+      tokenKind: parsed.tk || "UNKNOWN",
+      tokenExpiry: parsed.te ?? null,
+      validatedAt: parsed.va ?? null,
+      updatedAt,
+      lastMarketDataAt: parsed.lm ?? null,
+      authStatus: parsed.as || (parsed.t ? "CONNECTED" : "OAUTH_REQUIRED"),
+      subscriptionStatus: parsed.ss || (parsed.t ? "ACTIVE" : "UNKNOWN"),
+      persistedSource: "encrypted_session_vault",
+    };
+    return {
+      source: "encrypted_session_vault",
+      disconnected: false,
+      updatedAtMs,
+      record: rec,
+    };
   } catch {
     return null;
   }
@@ -301,18 +530,11 @@ function sanitizeUpstoxMessage(msg: string, rec: UpstoxCredentialRecord): string
 }
 
 function hydrateFromEnv(store: InternalUpstoxStore): void {
-  const apiKey =
-    readEnv("UPSTOX_API_KEY")?.trim() ||
-    readEnv("UPSTOX_CLIENT_ID")?.trim() ||
-    "";
+  const apiKey = readEnv("UPSTOX_API_KEY")?.trim() || readEnv("UPSTOX_CLIENT_ID")?.trim() || "";
   const apiSecret =
-    readEnv("UPSTOX_API_SECRET")?.trim() ||
-    readEnv("UPSTOX_CLIENT_SECRET")?.trim() ||
-    "";
+    readEnv("UPSTOX_API_SECRET")?.trim() || readEnv("UPSTOX_CLIENT_SECRET")?.trim() || "";
   const accessToken =
-    readEnv("UPSTOX_ANALYTICS_TOKEN")?.trim() ||
-    readEnv("UPSTOX_ACCESS_TOKEN")?.trim() ||
-    "";
+    readEnv("UPSTOX_ANALYTICS_TOKEN")?.trim() || readEnv("UPSTOX_ACCESS_TOKEN")?.trim() || "";
 
   if (!apiKey && !accessToken) return;
   const rec = store.record;
@@ -369,7 +591,10 @@ async function persistRecord(
           { onConflict: "provider" },
         );
       if (error) {
-        console.warn("[upstox-token-store] supabase broker_credentials upsert failed:", error.message);
+        console.warn(
+          "[upstox-token-store] supabase broker_credentials upsert failed:",
+          error.message,
+        );
       } else {
         dbSaved = true;
       }
@@ -466,11 +691,39 @@ async function readCloudVaultUpstoxSnapshot(): Promise<LoadedUpstoxSnapshot | nu
 
 export async function ensureUpstoxCredentialsLoaded(force = false): Promise<UnifiedUpstoxStatus> {
   const store = getMemStore();
+  const cookieSnap = await readUpstoxCookieSnapshot();
   const age = Date.now() - store.loadedAt;
   const currentlyConnected =
-    !store.disconnected && Boolean(store.record.accessToken) && store.record.authStatus === "CONNECTED";
+    !store.disconnected &&
+    Boolean(store.record.accessToken) &&
+    store.record.authStatus === "CONNECTED";
   const cacheTtlMs = currentlyConnected ? CONNECTED_CACHE_TTL_MS : DISCONNECTED_CACHE_TTL_MS;
+
+  // Fast path: active request cookie already holds valid verified credentials and remote check wasn't forced
+  if (
+    !force &&
+    cookieSnap &&
+    !cookieSnap.disconnected &&
+    cookieSnap.record.accessToken &&
+    cookieSnap.record.authStatus === "CONNECTED"
+  ) {
+    setActiveRequestSnapshot(cookieSnap);
+    if (!currentlyConnected || (Date.parse(store.record.updatedAt) || 0) < cookieSnap.updatedAtMs) {
+      store.disconnected = false;
+      store.record = cookieSnap.record;
+      store.loadedAt = Date.now();
+    }
+    return getUnifiedUpstoxStatus();
+  }
+
   if (!force && store.loadedAt > 0 && age < cacheTtlMs) {
+    if (
+      cookieSnap &&
+      !cookieSnap.disconnected &&
+      (!store.record.accessToken || store.disconnected)
+    ) {
+      setActiveRequestSnapshot(cookieSnap);
+    }
     return getUnifiedUpstoxStatus();
   }
 
@@ -480,14 +733,14 @@ export async function ensureUpstoxCredentialsLoaded(force = false): Promise<Unif
   ]);
   store.loadedAt = Date.now();
 
-  const bestRemote =
-    dbSnap && vaultSnap
-      ? vaultSnap.updatedAtMs >= dbSnap.updatedAtMs
-        ? vaultSnap
-        : dbSnap
-      : vaultSnap || dbSnap;
+  const candidates = [dbSnap, vaultSnap, cookieSnap].filter(
+    (s): s is LoadedUpstoxSnapshot => s !== null,
+  );
+  candidates.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  const bestRemote = candidates[0] ?? null;
 
   if (bestRemote) {
+    setActiveRequestSnapshot(bestRemote);
     store.disconnected = bestRemote.disconnected;
     store.record = bestRemote.record;
     return getUnifiedUpstoxStatus();
@@ -543,19 +796,31 @@ async function maybeVerifyEnvTokenOnColdStart(store: InternalUpstoxStore): Promi
   await store.verifyPromise;
 }
 
-export function getUpstoxCredentialsInternal(): UpstoxCredentialRecord | null {
+function resolveEffectiveState(): {
+  disconnected: boolean;
+  record: UpstoxCredentialRecord;
+} {
+  const activeSnap = getActiveRequestSnapshot();
+  if (activeSnap) {
+    return { disconnected: activeSnap.disconnected, record: activeSnap.record };
+  }
   const store = getMemStore();
-  if (store.disconnected) return null;
-  hydrateFromEnv(store);
-  const r = store.record;
+  if (!store.disconnected) hydrateFromEnv(store);
+  return { disconnected: store.disconnected, record: store.record };
+}
+
+export function getUpstoxCredentialsInternal(): UpstoxCredentialRecord | null {
+  const eff = resolveEffectiveState();
+  if (eff.disconnected) return null;
+  const r = eff.record;
   if (!r.accessToken && !(r.apiKey && r.apiSecret)) return null;
   return r;
 }
 
 export function getUnifiedUpstoxStatus(): UnifiedUpstoxStatus {
-  const store = getMemStore();
-  if (!store.disconnected) hydrateFromEnv(store);
-  const rec = store.record;
+  const eff = resolveEffectiveState();
+  const rec = eff.record;
+  const isDisconnected = eff.disconnected;
   const now = Date.now();
   const expMs = rec.tokenExpiry ? Date.parse(rec.tokenExpiry) : NaN;
   const expired = Boolean(rec.accessToken && Number.isFinite(expMs) && now >= expMs);
@@ -569,14 +834,14 @@ export function getUnifiedUpstoxStatus(): UnifiedUpstoxStatus {
     authMode = "OAUTH_APP_KEY_SECRET";
   }
 
-  const configured = !store.disconnected && authMode !== "UNCONFIGURED";
-  const authStatus: UpstoxAuthStatus = store.disconnected
+  const configured = !isDisconnected && authMode !== "UNCONFIGURED";
+  const authStatus: UpstoxAuthStatus = isDisconnected
     ? "DISCONNECTED"
     : expired
       ? "EXPIRED"
       : rec.authStatus;
   const connected =
-    !store.disconnected && Boolean(rec.accessToken) && !expired && authStatus === "CONNECTED";
+    !isDisconnected && Boolean(rec.accessToken) && !expired && authStatus === "CONNECTED";
   const isExpired = expired || authStatus === "EXPIRED";
   const statusCode: BrokerAuthStatusCode = !configured
     ? "NOT_CONNECTED"
@@ -590,7 +855,8 @@ export function getUnifiedUpstoxStatus(): UnifiedUpstoxStatus {
             ? "CONNECTED"
             : "UNVALIDATED";
 
-  const savedAt = rec.updatedAt && rec.updatedAt !== new Date(0).toISOString() ? rec.updatedAt : null;
+  const savedAt =
+    rec.updatedAt && rec.updatedAt !== new Date(0).toISOString() ? rec.updatedAt : null;
   const hoursRemaining = +(minutesRemaining / 60).toFixed(1);
   const expiringSoon =
     connected && rec.tokenKind !== "ANALYTICS_1Y" && minutesRemaining > 0 && minutesRemaining <= 90;
@@ -656,6 +922,15 @@ export function recordUpstoxMarketDataSuccess(symbol?: string, atIso?: string): 
   store.record.subscriptionStatus = "ACTIVE";
   store.record.lastError = null;
   store.record.lastErrorAt = null;
+  const activeSnap = getActiveRequestSnapshot();
+  if (activeSnap && !activeSnap.disconnected) {
+    activeSnap.record.lastMarketDataAt = stamp;
+    if (symbol) activeSnap.record.lastTickSymbol = symbol;
+    activeSnap.record.authStatus = "CONNECTED";
+    activeSnap.record.subscriptionStatus = "ACTIVE";
+    activeSnap.record.lastError = null;
+    activeSnap.record.lastErrorAt = null;
+  }
 }
 
 export function recordUpstoxFailure(message: string, httpStatus?: number): void {
@@ -667,6 +942,12 @@ export function recordUpstoxFailure(message: string, httpStatus?: number): void 
   // Single-endpoint 403s must not disconnect the entire F&O / Stocks session.
   if (httpStatus === 401) {
     rec.authStatus = "EXPIRED";
+  }
+  const activeSnap = getActiveRequestSnapshot();
+  if (activeSnap) {
+    activeSnap.record.lastError = rec.lastError;
+    activeSnap.record.lastErrorAt = rec.lastErrorAt;
+    if (httpStatus === 401) activeSnap.record.authStatus = "EXPIRED";
   }
 }
 
@@ -680,30 +961,38 @@ export async function confirmAndHandleUpstoxAuthFailure(
   accessToken: string,
 ): Promise<boolean> {
   const store = getMemStore();
-  const sanitized = sanitizeUpstoxMessage(message, store.record);
+  const activeSnap = getActiveRequestSnapshot();
+  const targetRec = activeSnap ? activeSnap.record : store.record;
+  const sanitized = sanitizeUpstoxMessage(message, targetRec);
   const probe = await probeUpstoxMarketDataToken(accessToken);
   if (probe.ok) {
     // Token is healthy; do not drop global CONNECTED status across pages.
+    targetRec.lastError = null;
     store.record.lastError = null;
     return false;
   }
 
-  if (probe.status !== 401 && probe.status !== 403 && httpStatus === 403) {
+  // Only confirmed 401/403 from the core probe should demote an active session;
+  // network timeouts (502) or temporary upstream hiccups must not disconnect the token.
+  if (probe.status !== 401 && probe.status !== 403) {
     return false;
   }
 
-  const rec = store.record;
-  rec.lastError = sanitized;
-  rec.lastErrorAt = new Date().toISOString();
-  rec.updatedAt = rec.lastErrorAt;
-  if (probe.status === 401 || httpStatus === 401) {
-    rec.authStatus = "EXPIRED";
-  } else {
-    rec.authStatus = "AUTH_ERROR";
-    rec.subscriptionStatus = "AUTH_REQUIRED";
+  const stamp = new Date().toISOString();
+  const nextStatus: UpstoxAuthStatus = probe.status === 401 ? "EXPIRED" : "AUTH_ERROR";
+  const nextSub: UpstoxCredentialRecord["subscriptionStatus"] = "AUTH_REQUIRED";
+
+  for (const r of [store.record, activeSnap?.record].filter((x): x is UpstoxCredentialRecord =>
+    Boolean(x),
+  )) {
+    r.lastError = sanitized;
+    r.lastErrorAt = stamp;
+    r.updatedAt = stamp;
+    r.authStatus = nextStatus;
+    r.subscriptionStatus = nextSub;
   }
   store.loadedAt = Date.now();
-  await persistRecord(rec, false);
+  await persistRecord(targetRec, false);
   return true;
 }
 
@@ -721,8 +1010,10 @@ export async function probeUpstoxMarketDataToken(accessToken: string): Promise<{
   if (!tok) return { ok: false, status: 400, message: "Upstox Access Token is empty." };
 
   const probes = [
-    "https://api.upstox.com/v2/market-quote/ltp?instrument_key=" + encodeURIComponent("NSE_INDEX|Nifty 50"),
-    "https://api.upstox.com/v2/option/contract?instrument_key=" + encodeURIComponent("NSE_INDEX|Nifty 50"),
+    "https://api.upstox.com/v2/market-quote/ltp?instrument_key=" +
+      encodeURIComponent("NSE_INDEX|Nifty 50"),
+    "https://api.upstox.com/v2/option/contract?instrument_key=" +
+      encodeURIComponent("NSE_INDEX|Nifty 50"),
   ];
 
   let lastStatus = 502;
@@ -769,11 +1060,14 @@ export async function verifyAndSaveUpstoxCredentials(params: {
   persistToStore?: boolean;
 }): Promise<{ ok: boolean; status: UnifiedUpstoxStatus; message: string }> {
   const store = getMemStore();
-  const prev = store.record;
+  const prev = getActiveRequestSnapshot()?.record ?? store.record;
   const apiKey = (params.apiKey !== undefined ? params.apiKey : prev.apiKey).trim();
   const apiSecret = (params.apiSecret !== undefined ? params.apiSecret : prev.apiSecret).trim();
   const apiKeyChanged = Boolean(
-    prev.apiKey && params.apiKey !== undefined && params.apiKey.trim().length > 0 && params.apiKey.trim() !== prev.apiKey,
+    prev.apiKey &&
+    params.apiKey !== undefined &&
+    params.apiKey.trim().length > 0 &&
+    params.apiKey.trim() !== prev.apiKey,
   );
   const rawAccessToken =
     params.accessToken !== undefined
@@ -816,8 +1110,17 @@ export async function verifyAndSaveUpstoxCredentials(params: {
     store.loadedAt = nowMs;
     if (persist) {
       const savedInto = await persistRecord(nextRec, false);
-      if (savedInto) store.record.persistedSource = savedInto;
+      const effectiveSource =
+        savedInto ?? (getRpcRequest() ? "encrypted_session_vault" : "runtime");
+      nextRec.persistedSource = effectiveSource;
+      store.record.persistedSource = effectiveSource;
     }
+    setActiveRequestSnapshot({
+      source: nextRec.persistedSource || "encrypted_session_vault",
+      disconnected: false,
+      updatedAtMs: nowMs,
+      record: nextRec,
+    });
     const st = getUnifiedUpstoxStatus();
     return { ok: true, status: st, message: nextRec.lastError };
   }
@@ -839,14 +1142,24 @@ export async function verifyAndSaveUpstoxCredentials(params: {
     store.loadedAt = nowMs;
     if (persist) {
       const savedInto = await persistRecord(nextRec, false);
-      if (savedInto) store.record.persistedSource = savedInto;
+      const effectiveSource =
+        savedInto ?? (getRpcRequest() ? "encrypted_session_vault" : "runtime");
+      nextRec.persistedSource = effectiveSource;
+      store.record.persistedSource = effectiveSource;
     }
+    setActiveRequestSnapshot({
+      source: nextRec.persistedSource || "encrypted_session_vault",
+      disconnected: false,
+      updatedAtMs: nowMs,
+      record: nextRec,
+    });
     const st = getUnifiedUpstoxStatus();
     return { ok: true, status: st, message: probe.message };
   }
 
   nextRec.authStatus = probe.status === 401 ? "EXPIRED" : "AUTH_ERROR";
-  nextRec.subscriptionStatus = probe.status === 401 || probe.status === 403 ? "AUTH_REQUIRED" : "UNKNOWN";
+  nextRec.subscriptionStatus =
+    probe.status === 401 || probe.status === 403 ? "AUTH_REQUIRED" : "UNKNOWN";
   nextRec.validatedAt = null;
   nextRec.lastError = sanitizeUpstoxMessage(probe.message, nextRec);
   nextRec.lastErrorAt = nowIso;
@@ -860,7 +1173,10 @@ export async function verifyAndSaveUpstoxCredentials(params: {
   return { ok: false, status: st, message: nextRec.lastError };
 }
 
-export function generateUpstoxOAuthUrl(redirectUri: string, state: string): {
+export function generateUpstoxOAuthUrl(
+  redirectUri: string,
+  state: string,
+): {
   ok: boolean;
   url?: string;
   error?: string;
@@ -896,7 +1212,9 @@ export async function exchangeUpstoxAuthCode(
     };
   }
 
-  const tokenUrl = assertAllowedUpstoxEndpoint("https://api.upstox.com/v2/login/authorization/token");
+  const tokenUrl = assertAllowedUpstoxEndpoint(
+    "https://api.upstox.com/v2/login/authorization/token",
+  );
   const form = new URLSearchParams({
     code,
     client_id: apiKey,
@@ -991,12 +1309,19 @@ export async function requestUpstoxDailyTokenApproval(): Promise<{
 
 export async function disconnectUpstoxAccount(): Promise<UnifiedUpstoxStatus> {
   const store = getMemStore();
+  const nowMs = Date.now();
   store.disconnected = true;
   store.record = {
     ...emptyRecord(),
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(nowMs).toISOString(),
   };
-  store.loadedAt = Date.now();
+  store.loadedAt = nowMs;
+  setActiveRequestSnapshot({
+    source: "encrypted_session_vault",
+    disconnected: true,
+    updatedAtMs: nowMs,
+    record: store.record,
+  });
   await persistRecord(store.record, true);
   return getUnifiedUpstoxStatus();
 }

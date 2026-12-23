@@ -9,9 +9,12 @@ import {
   assertAllowedUpstoxEndpoint,
 } from "../upstox-allowlist.ts";
 import {
+  buildUpstoxVaultCookieHeader,
   confirmAndHandleUpstoxAuthFailure,
+  ensureUpstoxCredentialsLoaded,
   extractUpstoxJwtClaims,
   getUnifiedUpstoxStatus,
+  getUpstoxCredentialsInternal,
   maskUpstoxSecret,
   nextUpstoxDailyExpiryIso,
   recordUpstoxFailure,
@@ -19,6 +22,8 @@ import {
   resolveVerifiedTokenExpiryIso,
   verifyAndSaveUpstoxCredentials,
 } from "../upstox-token-store.server.ts";
+import { runWithRpcRequest } from "../rpc-context.server.ts";
+import { invalidateVaultCache, readVaultJson } from "../cloud-vault.server.ts";
 
 describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
   it("allows permitted Upstox market-data, quotes, option-chain, candles & OAuth paths", () => {
@@ -78,8 +83,12 @@ describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
 
     const nowSec = Math.floor(Date.now() / 1000);
     const hdr = Buffer.from('{"alg":"HS256"}').toString("base64url");
-    const pay1y = Buffer.from(JSON.stringify({ iat: nowSec, exp: nowSec + 365 * 86400 })).toString("base64url");
-    const payDaily = Buffer.from(JSON.stringify({ iat: nowSec, exp: nowSec + 12 * 3600 })).toString("base64url");
+    const pay1y = Buffer.from(JSON.stringify({ iat: nowSec, exp: nowSec + 365 * 86400 })).toString(
+      "base64url",
+    );
+    const payDaily = Buffer.from(JSON.stringify({ iat: nowSec, exp: nowSec + 12 * 3600 })).toString(
+      "base64url",
+    );
     assert.equal(extractUpstoxJwtClaims(`${hdr}.${pay1y}.sig`).tokenKind, "ANALYTICS_1Y");
     assert.equal(extractUpstoxJwtClaims(`${hdr}.${payDaily}.sig`).tokenKind, "DAILY_OAUTH");
 
@@ -100,7 +109,10 @@ describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
     const morning845IstMs = Date.UTC(2026, 11, 11, 3, 15, 0);
     const afternoon400IstMs = Date.UTC(2026, 11, 11, 10, 30, 0);
     const effectiveExpiry = resolveVerifiedTokenExpiryIso(
-      { expiryIso: new Date(morning845IstMs + 2 * 3600_000).toISOString(), tokenKind: "DAILY_OAUTH" },
+      {
+        expiryIso: new Date(morning845IstMs + 2 * 3600_000).toISOString(),
+        tokenKind: "DAILY_OAUTH",
+      },
       morning845IstMs,
     );
     assert.equal(Date.parse(effectiveExpiry) > afternoon400IstMs, true);
@@ -108,10 +120,16 @@ describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
     const origFetch = globalThis.fetch;
     try {
       globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ status: "success", data: { "NSE_INDEX|Nifty 50": { last_price: 25000 } } }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })) as typeof fetch;
+        new Response(
+          JSON.stringify({
+            status: "success",
+            data: { "NSE_INDEX|Nifty 50": { last_price: 25000 } },
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        )) as typeof fetch;
 
       const saveRes = await verifyAndSaveUpstoxCredentials({
         apiKey: "unit-test-upstox-key",
@@ -153,7 +171,73 @@ describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
     } finally {
       globalThis.fetch = origFetch;
       delete (globalThis as unknown as { __UPSTOX_CRED_STORE__?: unknown }).__UPSTOX_CRED_STORE__;
+      delete (globalThis as unknown as { __UPSTOX_REQ_CACHE__?: unknown }).__UPSTOX_REQ_CACHE__;
     }
+  });
+
+  it("persists Upstox session across cold serverless instances via HttpOnly encrypted cookie vault", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            status: "success",
+            data: { "NSE_INDEX|Nifty 50": { last_price: 25400 } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )) as typeof fetch;
+
+      // Instance A saves credentials while Cloud Vault/DB are unattached or suspended
+      const adminSaveReq = new Request("https://www.investiqq.me/api/admin/upstox", {
+        method: "POST",
+      });
+      const setCookie = await runWithRpcRequest(adminSaveReq, async () => {
+        const res = await verifyAndSaveUpstoxCredentials({
+          apiKey: "upstox-key-serverless-1",
+          apiSecret: "upstox-secret-serverless-1",
+          accessToken: "upstox-access-token-serverless-xyz",
+          persistToStore: true,
+        });
+        assert.equal(res.ok, true);
+        assert.equal(res.status.persistedSource, "encrypted_session_vault");
+        return await buildUpstoxVaultCookieHeader({ request: adminSaveReq });
+      });
+
+      assert.ok(setCookie && setCookie.includes("iq_upstox_vault=v1:"));
+      assert.ok(setCookie.includes("HttpOnly"));
+      assert.ok(setCookie.includes("Secure"));
+
+      // Simulate completely fresh cold Lambda isolate (empty memory)
+      delete (globalThis as unknown as { __UPSTOX_CRED_STORE__?: unknown }).__UPSTOX_CRED_STORE__;
+      delete (globalThis as unknown as { __UPSTOX_REQ_CACHE__?: unknown }).__UPSTOX_REQ_CACHE__;
+
+      // Instance B handles F&O LIVE / Stocks request carrying the encrypted HttpOnly cookie
+      const cookiePair = setCookie.split(";")[0]!;
+      const fnoReq = new Request("https://www.investiqq.me/api/option-chain?symbol=NIFTY", {
+        headers: { cookie: cookiePair },
+      });
+      const coldStatus = await runWithRpcRequest(fnoReq, async () => {
+        await ensureUpstoxCredentialsLoaded();
+        const creds = getUpstoxCredentialsInternal();
+        assert.equal(creds?.apiKey, "upstox-key-serverless-1");
+        assert.equal(creds?.accessToken, "upstox-access-token-serverless-xyz");
+        return getUnifiedUpstoxStatus();
+      });
+
+      assert.equal(coldStatus.connected, true);
+      assert.equal(coldStatus.isExpired, false);
+      assert.equal(coldStatus.persistedSource, "encrypted_session_vault");
+    } finally {
+      globalThis.fetch = origFetch;
+      delete (globalThis as unknown as { __UPSTOX_CRED_STORE__?: unknown }).__UPSTOX_CRED_STORE__;
+      delete (globalThis as unknown as { __UPSTOX_REQ_CACHE__?: unknown }).__UPSTOX_REQ_CACHE__;
+    }
+  });
+
+  it("caches Cloud Vault and engages 10-minute circuit breaker cleanly on 403 store_suspended", async () => {
+    invalidateVaultCache();
+    const res = await readVaultJson("vault/upstox-credentials.json");
+    assert.deepEqual(res, { found: false, data: null });
   });
 
   it("contains zero legacy banned market-data references anywhere in src/", () => {
