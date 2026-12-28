@@ -12,12 +12,12 @@ import {
 } from "@/lib/api-auth.server";
 import { adminJson, requireAdmin, requireAdminMutation } from "@/lib/admin-session.server";
 
-const SCOPES: KeyScope[] = ["nse", "global"];
+const SCOPES: KeyScope[] = ["nse", "global", "premarket"];
 const STORAGE_UNAVAILABLE =
   "API key storage is not configured on the server (set BLOB_READ_WRITE_TOKEN or SUPABASE_SERVICE_ROLE_KEY).";
 
 function parseScope(value: unknown): KeyScope | null {
-  return value === "nse" || value === "global" ? value : null;
+  return value === "nse" || value === "global" || value === "premarket" ? value : null;
 }
 
 export const Route = defineApiRoute("/api/admin/keys")({
@@ -49,6 +49,7 @@ export const Route = defineApiRoute("/api/admin/keys")({
         return adminJson({
           nse: view("nse"),
           global: view("global"),
+          premarket: view("premarket"),
           storageConfigured: isPersistentKeyStoreConfigured(),
         });
       },
@@ -65,7 +66,12 @@ export const Route = defineApiRoute("/api/admin/keys")({
           return adminJson({ ok: false, error: "Invalid JSON body." }, 400);
         }
         const scope = parseScope(body?.scope);
-        if (!scope) return adminJson({ ok: false, error: "scope must be 'nse' or 'global'." }, 400);
+        if (!scope) {
+          return adminJson(
+            { ok: false, error: "scope must be 'nse', 'global', or 'premarket'." },
+            400,
+          );
+        }
 
         const key = typeof body?.key === "string" ? body.key.trim() : "";
         if (!key.startsWith(KEY_PREFIX[scope])) {
@@ -97,13 +103,18 @@ export const Route = defineApiRoute("/api/admin/keys")({
         return adminJson({ ok: true, createdAt });
       },
 
-      /** DELETE ?scope=nse|global: revoke the stored key. */
+      /** DELETE ?scope=nse|global|premarket: revoke the stored key. */
       DELETE: async ({ request }) => {
         const denied = await requireAdminMutation(request);
         if (denied) return denied;
 
         const scope = parseScope(new URL(request.url).searchParams.get("scope"));
-        if (!scope) return adminJson({ ok: false, error: "scope must be 'nse' or 'global'." }, 400);
+        if (!scope) {
+          return adminJson(
+            { ok: false, error: "scope must be 'nse', 'global', or 'premarket'." },
+            400,
+          );
+        }
 
         if (!isPersistentKeyStoreConfigured()) {
           return adminJson({ ok: false, error: STORAGE_UNAVAILABLE }, 503);

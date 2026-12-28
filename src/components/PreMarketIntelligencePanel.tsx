@@ -24,6 +24,7 @@ import type {
   TradingOpportunityCandidate,
 } from "@/lib/premarket-engine";
 import type { PremarketIntelligenceSnapshot } from "@/lib/premarket.functions";
+import { PreMarketBriefView } from "@/components/PreMarketBriefView";
 
 async function fetchPremarketSnapshot(
   forceRefresh = false,
@@ -367,7 +368,9 @@ function OpportunityCard({ item }: { item: TradingOpportunityCandidate }) {
 }
 
 export function PreMarketIntelligencePanel() {
-  const [activeTab, setActiveTab] = useState<"overview" | "opportunities" | "backtest">("overview");
+  const [activeTab, setActiveTab] = useState<"brief" | "overview" | "opportunities" | "backtest">(
+    "brief",
+  );
   const [forceNonce, setForceNonce] = useState(0);
   const [sendingTelegram, setSendingTelegram] = useState(false);
 
@@ -414,6 +417,61 @@ export function PreMarketIntelligencePanel() {
       setSendingTelegram(false);
     }
   };
+
+  if (activeTab === "brief" && (isLoading || error || !data)) {
+    return (
+      <section className="rounded-2xl border border-border bg-surface/60 p-5 space-y-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-border/70 pb-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Sparkles className="h-4 w-4 text-primary" />
+              <h2 className="font-display text-lg font-semibold">
+                Pre-Market Intelligence &amp; 5-Index Directional Brief
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              09:00–09:14 AM IST schedule · NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCPNIFTY
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-lg border border-border bg-background/70 p-0.5 text-xs">
+              {(
+                [
+                  { id: "brief", label: "5-Index Brief" },
+                  { id: "overview", label: "Overview & Gauge" },
+                  { id: "opportunities", label: "Post-9:45 Strategy" },
+                  { id: "backtest", label: "History" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
+                    activeTab === tab.id
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={handleSendTelegram}
+              disabled={sendingTelegram}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 cursor-pointer disabled:opacity-60"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {sendingTelegram ? "Sending…" : "Telegram Alert"}
+            </button>
+          </div>
+        </div>
+        <PreMarketBriefView />
+      </section>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -503,6 +561,7 @@ export function PreMarketIntelligencePanel() {
           <div className="flex rounded-lg border border-border bg-background/70 p-0.5 text-xs">
             {(
               [
+                { id: "brief", label: "5-Index Brief" },
                 { id: "overview", label: "Overview & Gauge" },
                 { id: "opportunities", label: "Post-9:45 Strategy" },
                 { id: "backtest", label: `History (${backtest.evaluatedDays})` },
@@ -556,6 +615,8 @@ export function PreMarketIntelligencePanel() {
           </div>
         </div>
       )}
+
+      {activeTab === "brief" && <PreMarketBriefView />}
 
       {activeTab === "overview" && (
         <>

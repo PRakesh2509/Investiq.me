@@ -6,6 +6,7 @@ import { maskApiKey } from "./admin-constants";
 export type LiveActionType =
   | "NSE_FNO"
   | "GLOBAL"
+  | "PREMARKET_BRIEF"
   | "TRADE_ORDER"
   | "DISPATCH_NIFTY"
   | "DISPATCH_BANKNIFTY"
@@ -61,6 +62,14 @@ const TEST_SPECS: Record<LiveActionType, TestSpec> = {
     label: "GET /api/v1/global/signals?instrument=S%26P%20500",
     okMessage: "GLOBAL API Key & US Market Analysis fetched!",
     failMessage: "GLOBAL API Key test failed",
+  },
+  PREMARKET_BRIEF: {
+    scope: "premarket",
+    method: "GET",
+    path: "/api/v1/premarket/brief",
+    label: "GET /api/v1/premarket/brief (5-Index Pre-Market Brief - 3rd Key)",
+    okMessage: "Pre-Market API Key & 5-Index Directional Brief fetched!",
+    failMessage: "Pre-Market API Key test failed",
   },
   TRADE_ORDER: {
     scope: "nse",
@@ -168,11 +177,16 @@ export function useApiKeyTester() {
 
   const runLiveTest = async (type: LiveActionType) => {
     const spec = TEST_SPECS[type];
-    const key = spec.scope === "nse" ? settings.nseFnoApiKey : settings.globalApiKey;
+    const key =
+      spec.scope === "nse"
+        ? settings.nseFnoApiKey
+        : spec.scope === "premarket"
+          ? settings.premarketApiKey
+          : settings.globalApiKey;
     if (!key) {
-      toast.error(
-        `No ${spec.scope === "nse" ? "NSE F&O" : "Global"} key in this session — rotate the key or use an existing one first`,
-      );
+      const label =
+        spec.scope === "nse" ? "NSE F&O" : spec.scope === "premarket" ? "Pre-Market" : "Global";
+      toast.error(`No ${label} key in this session — rotate the key or use an existing one first`);
       return;
     }
     setTestingEndpoint(type);

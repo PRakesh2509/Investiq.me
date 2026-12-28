@@ -9,7 +9,10 @@ import {
   parseList,
   resolveCorsOrigin,
   sha256Hex,
+  validateGlobalKey,
+  validateNseFnoKey,
   validateOutboundUrl,
+  validatePremarketKey,
 } from "../api-auth.server.ts";
 import {
   createRateLimiter,
@@ -87,6 +90,39 @@ describe("key comparison", () => {
     } finally {
       delete process.env.NSE_FNO_API_KEY;
       delete process.env.GLOBAL_API_KEY;
+    }
+  });
+
+  test("premarket API key scope is strictly isolated from nse and global keys", async () => {
+    process.env.NSE_FNO_API_KEY = "iq_nse_fno_isolated_nse_key_value_0123456789";
+    process.env.GLOBAL_API_KEY = "iq_global_isolated_global_key_value_0123456789";
+    process.env.PREMARKET_API_KEY = "iq_premarket_isolated_brief_key_value_0123456789";
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    try {
+      assert.equal(
+        await validatePremarketKey("iq_premarket_isolated_brief_key_value_0123456789"),
+        true,
+      );
+      assert.equal(
+        await validatePremarketKey("iq_nse_fno_isolated_nse_key_value_0123456789"),
+        false,
+      );
+      assert.equal(
+        await validatePremarketKey("iq_global_isolated_global_key_value_0123456789"),
+        false,
+      );
+      assert.equal(
+        await validateNseFnoKey("iq_premarket_isolated_brief_key_value_0123456789"),
+        false,
+      );
+      assert.equal(
+        await validateGlobalKey("iq_premarket_isolated_brief_key_value_0123456789"),
+        false,
+      );
+    } finally {
+      delete process.env.NSE_FNO_API_KEY;
+      delete process.env.GLOBAL_API_KEY;
+      delete process.env.PREMARKET_API_KEY;
     }
   });
 

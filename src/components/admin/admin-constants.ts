@@ -1,10 +1,7 @@
 import type { KeyScope } from "@/context/AdminContext";
 
 // Permanent Telegram chat IDs — do not remove. Always included in outbound alerts.
-export const PERMANENT_CHAT_IDS = [
-  "7350570004",
-  "6799336293",
-] as const;
+export const PERMANENT_CHAT_IDS = ["7350570004", "6799336293"] as const;
 
 export const DEFAULT_LOVABLE_ENDPOINT =
   "https://637793ac-c049-46b9-aed4-edaff2e3ea91.lovableproject.com/api/public/investiq/trades";
@@ -12,6 +9,7 @@ export const DEFAULT_LOVABLE_ENDPOINT =
 export const API_KEY_PREFIX: Record<KeyScope, string> = {
   nse: "iq_nse_fno_",
   global: "iq_global_",
+  premarket: "iq_premarket_",
 };
 
 /** Cryptographically secure API key: `<prefix>` + 32 random bytes as hex. */

@@ -5,6 +5,7 @@ import { useAdmin, type KeyScope } from "@/context/AdminContext";
 export const SCOPE_LABEL: Record<KeyScope, string> = {
   nse: "NSE F&O",
   global: "Global",
+  premarket: "Pre-Market",
 };
 
 /**
@@ -13,7 +14,11 @@ export const SCOPE_LABEL: Record<KeyScope, string> = {
  */
 export function useKeyActions() {
   const { keyStatus, rotateKey, revokeKey } = useAdmin();
-  const [fresh, setFresh] = useState<Record<KeyScope, string | null>>({ nse: null, global: null });
+  const [fresh, setFresh] = useState<Record<KeyScope, string | null>>({
+    nse: null,
+    global: null,
+    premarket: null,
+  });
   const [busy, setBusy] = useState<KeyScope | null>(null);
 
   const rotate = async (scope: KeyScope) => {

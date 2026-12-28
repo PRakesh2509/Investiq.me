@@ -26,11 +26,12 @@ import {
 
 const API_KEYS_VAULT_KEY = "vault/api-keys.json";
 
-export type KeyScope = "nse" | "global";
+export type KeyScope = "nse" | "global" | "premarket";
 
 export const KEY_PREFIX: Record<KeyScope, string> = {
   nse: "iq_nse_fno_",
   global: "iq_global_",
+  premarket: "iq_premarket_",
 };
 
 export const MIN_MANAGED_KEY_LENGTH = 40;
@@ -38,6 +39,7 @@ export const MIN_MANAGED_KEY_LENGTH = 40;
 const KEY_ENV: Record<KeyScope, string> = {
   nse: "NSE_FNO_API_KEY",
   global: "GLOBAL_API_KEY",
+  premarket: "PREMARKET_API_KEY",
 };
 
 /** Throttle for the best-effort `last_used_at` write. */
@@ -115,11 +117,7 @@ const CANONICAL_APP_ORIGINS = [
 ];
 
 export function getAllowedOrigins(): string[] {
-  const list = [
-    getAppBaseUrl(),
-    ...CANONICAL_APP_ORIGINS,
-    ...parseList(readEnv("ALLOWED_ORIGINS")),
-  ]
+  const list = [getAppBaseUrl(), ...CANONICAL_APP_ORIGINS, ...parseList(readEnv("ALLOWED_ORIGINS"))]
     .map(normalizeOrigin)
     .filter(Boolean);
   return Array.from(new Set(list));
@@ -362,7 +360,10 @@ export async function checkKeyScopes(
   key: string,
   scopes: KeyScope[],
 ): Promise<Record<KeyScope, boolean>> {
-  const result: Record<KeyScope, boolean> = { nse: false, global: false };
+  const result = {
+    ...(scopes.includes("nse") || scopes.includes("global") ? { nse: false, global: false } : {}),
+    ...(scopes.includes("premarket") ? { premarket: false } : {}),
+  } as Record<KeyScope, boolean>;
   if (!key) return result;
 
   const needDb: KeyScope[] = [];
@@ -386,11 +387,15 @@ export async function checkKeyScopes(
 }
 
 export async function validateNseFnoKey(key: string): Promise<boolean> {
-  return (await checkKeyScopes(key, ["nse"])).nse;
+  return Boolean((await checkKeyScopes(key, ["nse"])).nse);
 }
 
 export async function validateGlobalKey(key: string): Promise<boolean> {
-  return (await checkKeyScopes(key, ["global"])).global;
+  return Boolean((await checkKeyScopes(key, ["global"])).global);
+}
+
+export async function validatePremarketKey(key: string): Promise<boolean> {
+  return Boolean((await checkKeyScopes(key, ["premarket"])).premarket);
 }
 
 /** Validate against both scopes with a single storage round-trip. */

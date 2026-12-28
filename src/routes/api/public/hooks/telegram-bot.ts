@@ -18,8 +18,8 @@ import {
   sendMessage as tgSend,
 } from "@/lib/telegram.server";
 import { getWorkerGeekView } from "@/lib/quant-worker.server";
-import { formatPremarketTelegramHtml } from "@/lib/premarket-engine";
-import { getPremarketIntelligenceOverview } from "@/lib/premarket-service.server";
+import { formatPreMarketBriefTelegramHtml } from "@/lib/premarket-brief-engine";
+import { getPreMarketFiveIndexBrief } from "@/lib/premarket-brief.server";
 import { formatTelegramTradeHtml } from "@/lib/trade-message-formatter";
 import {
   fetchUpstoxDailyCloses,
@@ -384,19 +384,15 @@ async function handlePremarket(token: string, chatId: number) {
   await sendMessage(
     token,
     chatId,
-    `🌅 <i>Analyzing Pre-Market Global, VIX &amp; Gift Nifty cues...</i>`,
+    `🌅 <i>Generating 5-Index Pre-Market Brief (NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCPNIFTY)...</i>`,
   );
   try {
-    const snapshot = await getPremarketIntelligenceOverview(false);
-    const html = formatPremarketTelegramHtml(snapshot, [], appUrl("/desktop"));
+    const brief = await getPreMarketFiveIndexBrief(false);
+    const html = formatPreMarketBriefTelegramHtml(brief);
     await sendMessage(token, chatId, html);
   } catch (err: any) {
     console.error("[telegram-bot] handlePremarket failed:", err.message);
-    await sendMessage(
-      token,
-      chatId,
-      `⚠️ Pre-market intelligence error: ${escapeHtml(err.message)}`,
-    );
+    await sendMessage(token, chatId, `⚠️ Pre-market brief unavailable: ${escapeHtml(err.message)}`);
   }
 }
 

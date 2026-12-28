@@ -23,8 +23,9 @@ const HOOK_BASE = "/api/public/hooks";
 
 export const CRON_JOBS: readonly CronJob[] = [
   {
-    cron: "30 3 * * 1-5",
-    description: "Pre-market top-gainers alert - 09:00 IST, Mon-Fri",
+    cron: "30,40 3 * * 1-5",
+    description:
+      "Pre-market 5-index brief & Telegram alert - 09:00 & 09:10 AM IST, Mon-Fri (separate from 09:15-15:30 signals)",
     hooks: [`${HOOK_BASE}/premarket-alert`],
   },
   {

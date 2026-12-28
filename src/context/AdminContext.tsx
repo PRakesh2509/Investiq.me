@@ -20,7 +20,7 @@ import {
 /* Types                                                                      */
 /* -------------------------------------------------------------------------- */
 
-export type KeyScope = "nse" | "global";
+export type KeyScope = "nse" | "global" | "premarket";
 
 /** Metadata about a registered API key. The server never returns the plaintext key. */
 export interface KeyInfo {
@@ -32,6 +32,7 @@ export interface KeyInfo {
 export interface KeyStatusMap {
   nse: KeyInfo;
   global: KeyInfo;
+  premarket: KeyInfo;
   storageConfigured?: boolean;
 }
 
@@ -60,6 +61,8 @@ export interface AdminSettings {
   nseFnoApiKey: string;
   /** Secret: plaintext of the key generated/pasted this session. Memory only. */
   globalApiKey: string;
+  /** Secret: plaintext of the Pre-Market key generated/pasted this session. Memory only. */
+  premarketApiKey: string;
 
   // External Paper Trading Auto-Push Webhook Configuration
   externalTradingEndpoint: string;
@@ -76,6 +79,7 @@ const SECRET_FIELDS = [
   "telegramBotToken",
   "nseFnoApiKey",
   "globalApiKey",
+  "premarketApiKey",
 ] as const;
 
 const defaultSettings: AdminSettings = {
@@ -98,13 +102,18 @@ const defaultSettings: AdminSettings = {
   colPrice: "A",
   nseFnoApiKey: "",
   globalApiKey: "",
+  premarketApiKey: "",
   externalTradingEndpoint: DEFAULT_LOVABLE_ENDPOINT,
   autoPushTradesEnabled: true,
   autoPushIntervalSeconds: 30,
 };
 
 const emptyKeyInfo: KeyInfo = { configured: false, createdAt: null, lastUsedAt: null };
-const emptyKeyStatus: KeyStatusMap = { nse: emptyKeyInfo, global: emptyKeyInfo };
+const emptyKeyStatus: KeyStatusMap = {
+  nse: emptyKeyInfo,
+  global: emptyKeyInfo,
+  premarket: emptyKeyInfo,
+};
 
 function stripSecrets(s: AdminSettings): Partial<AdminSettings> {
   const copy: Partial<AdminSettings> = { ...s };
@@ -173,6 +182,8 @@ interface AdminCtx {
   setNseFnoApiKey: (key: string) => void;
   rotateGlobalApiKey: () => string;
   setGlobalApiKey: (key: string) => void;
+  rotatePremarketApiKey: () => string;
+  setPremarketApiKey: (key: string) => void;
 }
 
 const Ctx = createContext<AdminCtx | null>(null);
@@ -181,9 +192,10 @@ async function adminFetch(input: string, init?: RequestInit): Promise<Response> 
   return fetch(input, { credentials: "same-origin", ...init });
 }
 
-const KEY_FIELD: Record<KeyScope, "nseFnoApiKey" | "globalApiKey"> = {
+const KEY_FIELD: Record<KeyScope, "nseFnoApiKey" | "globalApiKey" | "premarketApiKey"> = {
   nse: "nseFnoApiKey",
   global: "globalApiKey",
+  premarket: "premarketApiKey",
 };
 
 export function AdminProvider({ children }: { children: ReactNode }) {
@@ -233,7 +245,13 @@ export function AdminProvider({ children }: { children: ReactNode }) {
   }, [settings, hydrated]);
 
   const clearSecrets = useCallback(() => {
-    setSettings((prev) => ({ ...prev, telegramBotToken: "", nseFnoApiKey: "", globalApiKey: "" }));
+    setSettings((prev) => ({
+      ...prev,
+      telegramBotToken: "",
+      nseFnoApiKey: "",
+      globalApiKey: "",
+      premarketApiKey: "",
+    }));
     setKeyStatus(emptyKeyStatus);
   }, []);
 
@@ -282,7 +300,9 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       setKeyStatus({
         nse: parseKeyInfo(src.nse),
         global: parseKeyInfo(src.global),
-        storageConfigured: typeof data.storageConfigured === "boolean" ? data.storageConfigured : undefined,
+        premarket: parseKeyInfo(src.premarket),
+        storageConfigured:
+          typeof data.storageConfigured === "boolean" ? data.storageConfigured : undefined,
       });
     } catch {
       /* leave the previous status in place */
@@ -404,7 +424,11 @@ export function AdminProvider({ children }: { children: ReactNode }) {
   );
 
   const deleteAllApiKeys = useCallback(async (): Promise<boolean> => {
-    const results = await Promise.all([revokeKey("nse"), revokeKey("global")]);
+    const results = await Promise.all([
+      revokeKey("nse"),
+      revokeKey("global"),
+      revokeKey("premarket"),
+    ]);
     return results.every(Boolean);
   }, [revokeKey]);
 
@@ -435,6 +459,19 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     [registerKey],
   );
 
+  const rotatePremarketApiKey = useCallback((): string => {
+    const key = generateApiKey("premarket");
+    void registerKey("premarket", key);
+    return key;
+  }, [registerKey]);
+
+  const setPremarketApiKey = useCallback(
+    (key: string) => {
+      void registerKey("premarket", key);
+    },
+    [registerKey],
+  );
+
   const value = useMemo<AdminCtx>(
     () => ({
       isAdmin,
@@ -456,6 +493,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       setNseFnoApiKey,
       rotateGlobalApiKey,
       setGlobalApiKey,
+      rotatePremarketApiKey,
+      setPremarketApiKey,
     }),
     [
       isAdmin,
@@ -477,6 +516,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       setNseFnoApiKey,
       rotateGlobalApiKey,
       setGlobalApiKey,
+      rotatePremarketApiKey,
+      setPremarketApiKey,
     ],
   );
 

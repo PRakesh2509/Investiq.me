@@ -33,7 +33,7 @@ test("every cron expression is unique, within Workers Free 5-trigger limit, and 
 });
 
 test("runCronHooks POSTs each hook with the secret header and survives failures", async () => {
-  const cron = "30 3 * * 1-5";
+  const cron = "30,40 3 * * 1-5";
   const seen: Array<{ url: string; method: string; secret: string | null }> = [];
   const results = await runCronHooks(cron, {
     secret: "s3cret",

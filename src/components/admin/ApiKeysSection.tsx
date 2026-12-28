@@ -45,7 +45,7 @@ export function ApiKeysSection() {
   }, [refreshUpstoxCount]);
 
   const activeCount =
-    [keyStatus.nse, keyStatus.global].filter((k) => k.configured).length +
+    [keyStatus.nse, keyStatus.global, keyStatus.premarket].filter((k) => k.configured).length +
     (serverUpstoxConnected ? 1 : 0);
 
   return (
@@ -59,13 +59,30 @@ export function ApiKeysSection() {
               {activeCount} Active Credential{activeCount === 1 ? "" : "s"}
               {serverUpstoxConfigured && !serverUpstoxConnected ? " · Upstox Key Linked" : ""}
             </span>
+            <span
+              className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                serverUpstoxConnected
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                  : serverUpstoxConfigured
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                    : "border-rose-500/40 bg-rose-500/10 text-rose-400"
+              }`}
+            >
+              Upstox Token:{" "}
+              {serverUpstoxConnected
+                ? "Active"
+                : serverUpstoxConfigured
+                  ? "Linked / Verify"
+                  : "Not Set"}
+            </span>
           </div>
           <p className="mt-1 text-xs text-muted-foreground max-w-2xl leading-relaxed">
             Manage your permanent primary <strong>Upstox Market Data API</strong> connection
             alongside dedicated REST API keys. Use <strong>Upstox Connection</strong> (market-data
             only, personal account excluded) for live NSE/BSE quotes, historical candles &amp;
-            option chains, the <strong>1st Key</strong> for NSE F&amp;O research signals, and the{" "}
-            <strong>2nd Key</strong> for Global index feeds.
+            option chains, the <strong>1st Key</strong> for NSE F&amp;O research signals, the{" "}
+            <strong>2nd Key</strong> for Global index feeds, and the <strong>3rd Key</strong>{" "}
+            exclusively for Pre-Market Brief alerts &amp; endpoints.
           </p>
           <SystemConnectionIndicators className="mt-3" />
           {keyStatus.storageConfigured === false && (
@@ -75,11 +92,12 @@ export function ApiKeysSection() {
               <code className="font-mono text-amber-100">SUPABASE_SERVICE_ROLE_KEY</code> in
               deployment env vars (or pre-configure{" "}
               <code className="font-mono text-amber-100">NSE_FNO_API_KEY</code> /{" "}
-              <code className="font-mono text-amber-100">GLOBAL_API_KEY</code>).
+              <code className="font-mono text-amber-100">GLOBAL_API_KEY</code> /{" "}
+              <code className="font-mono text-amber-100">PREMARKET_API_KEY</code>).
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => rotate("nse")}
             disabled={busy !== null}
@@ -93,6 +111,13 @@ export function ApiKeysSection() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2 text-xs font-semibold text-primary hover:bg-primary/20 transition disabled:opacity-50"
           >
             <RotateCcw className="h-3.5 w-3.5" /> Rotate Global Key
+          </button>
+          <button
+            onClick={() => rotate("premarket")}
+            disabled={busy !== null}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2 text-xs font-semibold text-primary hover:bg-primary/20 transition disabled:opacity-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Rotate Pre-Market Key
           </button>
         </div>
       </div>
@@ -151,6 +176,32 @@ export function ApiKeysSection() {
         onRotate={() => rotate("global")}
         onRevoke={() => revoke("global")}
         onDismissFresh={() => dismiss("global")}
+      />
+
+      {/* SECTION 2C: 3rd Dedicated Key - PRE-MARKET (Strictly Isolated) */}
+      <ApiKeyCard
+        scope="premarket"
+        title="Pre-Market Analysis &amp; Opening Brief Key"
+        description={
+          <>
+            Isolated REST authorization key strictly for the{" "}
+            <strong className="text-foreground">
+              09:00–09:15 AM IST 5-Index Pre-Market Directional Brief
+            </strong>{" "}
+            (NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCPNIFTY). Rejected by F&amp;O and Global
+            endpoints and vice versa.
+          </>
+        }
+        scopes="read:premarket_brief"
+        curlPath="/api/v1/premarket/brief"
+        info={keyStatus.premarket}
+        freshKey={fresh.premarket}
+        busy={busy === "premarket"}
+        testing={testingEndpoint === "PREMARKET_BRIEF"}
+        onTest={() => runLiveTest("PREMARKET_BRIEF")}
+        onRotate={() => rotate("premarket")}
+        onRevoke={() => revoke("premarket")}
+        onDismissFresh={() => dismiss("premarket")}
       />
 
       <HighProfitTradesPanel testingEndpoint={testingEndpoint} onRun={runLiveTest} />
