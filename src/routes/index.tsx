@@ -94,7 +94,13 @@ export default function LandingPage() {
     let alive = true;
     const load = async () => {
       try {
-        const res = await fetchQuotes({ data: { symbols: NIFTY_UNIVERSE.slice(0, 30).map((s) => s.symbol).join(",") } });
+        const res = await fetchQuotes({
+          data: {
+            symbols: NIFTY_UNIVERSE.slice(0, 30)
+              .map((s) => s.symbol)
+              .join(","),
+          },
+        });
         if (!alive || !res.ok) return;
         setQuotes(
           res.quotes.map((q) => ({
@@ -467,8 +473,8 @@ export default function LandingPage() {
                 },
                 {
                   icon: Sparkles,
-                  title: "IPO & mutual fund research",
-                  body: "Institutional-grade IPO notes, live NAV graphs and Telegram alerts on every event.",
+                  title: "IPO & ETF research",
+                  body: "Institutional-grade IPO notes, NSE & BSE listed ETF tracking, and Telegram alerts on every event.",
                   lead: false,
                 },
               ].map(({ icon: Icon, title, body, lead }) => (

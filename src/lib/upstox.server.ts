@@ -111,7 +111,7 @@ export function getAccessToken(): string {
   return token.trim();
 }
 
-async function upstoxGet(path: string, accessToken: string): Promise<unknown> {
+export async function upstoxGet(path: string, accessToken: string): Promise<unknown> {
   const fullUrl = `${BASE}${path}`;
   assertAllowedUpstoxEndpoint(fullUrl);
   const res = await fetchWithRetry(
@@ -904,7 +904,9 @@ export async function fetchUpstoxCandles(
     "1y": 365,
   };
   const lookbackDays = daysMap[range] ?? (isDaily ? 180 : 7);
-  const fromDate = new Date(istNow.getTime() - lookbackDays * 86_400_000).toISOString().slice(0, 10);
+  const fromDate = new Date(istNow.getTime() - lookbackDays * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
 
   let unit: "days" | "hours" | "minutes" = "minutes";
   let intervalVal = Math.max(1, Math.min(30, Math.round(intervalMinutes) || 5));

@@ -23,7 +23,7 @@
   // Keep in sync with src/lib/cron-schedule.ts (unit-tested).
   // IST = UTC+5:30:
   //   30,40 3 * * 1-5   09:00 & 09:10 IST  Pre-market 5-index brief & Telegram alerts (separate from 9:15-15:30 signals)
-  //   0 4,8 * * 1-5     09:30 & 13:30 IST  IPO checks (+ Mon 09:30 IST Mutual Fund digest)
+  //   0 4,8 * * 1-5     09:30 & 13:30 IST  IPO alerts (Mon-Fri)
   //   */10 3-10 * * 1-5 08:30-16:20 IST    stock & ETF news
   //   */15 3-11 * * 1-5 08:30-17:15 IST    F&O sniper (09:15-15:30), RSI (11:45), Post-market (16:15-16:45)
   //   */15 13-20 * * 1-5 09:30-16:00 ET    US Market TradingView Best Trades

@@ -33,8 +33,9 @@ import { Route as OptionChainRoute } from "./routes/api/option-chain";
 import { Route as PremarketOverviewRoute } from "./routes/api/premarket/overview";
 import { Route as PremarketHistoryRoute } from "./routes/api/premarket/history";
 import { Route as PremarketBriefRoute } from "./routes/api/premarket/brief";
+import { Route as EtfListRoute } from "./routes/api/etfs/list";
+import { Route as EtfDetailRoute } from "./routes/api/etfs/detail";
 import { Route as HookAiTradeAlertRoute } from "./routes/api/public/hooks/ai-trade-alert";
-import { Route as HookFundsAlertRoute } from "./routes/api/public/hooks/funds-alert";
 import { Route as HookIpoAlertRoute } from "./routes/api/public/hooks/ipo-alert";
 import { Route as HookNewsAlertRoute } from "./routes/api/public/hooks/news-alert";
 import { Route as HookPostmarketAlertRoute } from "./routes/api/public/hooks/postmarket-alert";
@@ -88,8 +89,9 @@ const ALL_API_ROUTES: ApiRouteDefinition[] = [
   PremarketOverviewRoute,
   PremarketHistoryRoute,
   PremarketBriefRoute,
+  EtfListRoute,
+  EtfDetailRoute,
   HookAiTradeAlertRoute,
-  HookFundsAlertRoute,
   HookIpoAlertRoute,
   HookNewsAlertRoute,
   HookPostmarketAlertRoute,

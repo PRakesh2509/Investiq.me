@@ -15,11 +15,8 @@ const initial = {
   marketPrice: "",
 };
 
-type Mode = "stock" | "mf";
-
 export default function AvgPriceCalculator({ open, onClose }: Props) {
   const [f, setF] = useState(initial);
-  const [mode, setMode] = useState<Mode>("stock");
 
   useEffect(() => {
     if (!open) return;
@@ -30,42 +27,23 @@ export default function AvgPriceCalculator({ open, onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const isMf = mode === "mf";
-  const L = isMf
-    ? {
-        name: "Fund Name (optional)",
-        namePh: "e.g. NIFTY 50 INDEX FUND",
-        existing: "Existing Units",
-        existingPh: "50",
-        avg: "Existing Avg NAV ₹",
-        avgPh: "175.00",
-        newQty: "New Units Buying",
-        newQtyPh: "30",
-        price: "New Purchase NAV ₹",
-        pricePh: "168.00",
-        market: "Current NAV ₹ (optional)",
-        marketPh: "176.50",
-        avgResult: "New Average NAV",
-        totalLabel: "Total Units",
-        unitSuffix: "units",
-      }
-    : {
-        name: "Share Name (optional)",
-        namePh: "e.g. RELIANCE",
-        existing: "Existing Qty",
-        existingPh: "100",
-        avg: "Current Avg ₹",
-        avgPh: "2500.00",
-        newQty: "New Qty Buying",
-        newQtyPh: "50",
-        price: "Current Price ₹",
-        pricePh: "2300.00",
-        market: "Current Market Price ₹ (optional)",
-        marketPh: "2450.00",
-        avgResult: "New Average Price",
-        totalLabel: "Total Shares",
-        unitSuffix: "shares",
-      };
+  const L = {
+    name: "Symbol / ETF Name (optional)",
+    namePh: "e.g. RELIANCE or NIFTYBEES",
+    existing: "Existing Qty",
+    existingPh: "100",
+    avg: "Current Avg ₹",
+    avgPh: "2500.00",
+    newQty: "New Qty Buying",
+    newQtyPh: "50",
+    price: "Current Price ₹",
+    pricePh: "2300.00",
+    market: "Current Market Price ₹ (optional)",
+    marketPh: "2450.00",
+    avgResult: "New Average Price",
+    totalLabel: "Total Shares / Units",
+    unitSuffix: "units",
+  };
 
   const num = (v: string) => {
     const n = parseFloat(v);
@@ -174,26 +152,6 @@ export default function AvgPriceCalculator({ open, onClose }: Props) {
           </div>
         </div>
 
-        {/* Mode tabs */}
-        <div className="flex gap-2 border-b border-border bg-surface/40 px-5 py-3">
-          {(["stock", "mf"] as Mode[]).map((m) => {
-            const active = mode === m;
-            return (
-              <button
-                key={m}
-                onClick={() => setMode(m)}
-                className={`flex-1 rounded-lg px-3 py-2 text-xs font-semibold uppercase tracking-wider transition ${
-                  active
-                    ? "bg-primary text-primary-foreground shadow-glow"
-                    : "bg-background/40 text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {m === "stock" ? "Stock Avg" : "MF Avg"}
-              </button>
-            );
-          })}
-        </div>
-
         {/* Body */}
         <div className="space-y-4 px-5 py-5">
           <Field
@@ -247,7 +205,7 @@ export default function AvgPriceCalculator({ open, onClose }: Props) {
                 <div className="flex items-baseline justify-between">
                   <span className="text-xs text-muted-foreground">{L.avgResult}</span>
                   <span className="font-display text-2xl font-bold tabular-nums text-primary">
-                    {inr(newAvg, isMf ? 4 : 2)}
+                    {inr(newAvg, 2)}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-3 border-t border-border pt-3 text-sm">
@@ -262,11 +220,8 @@ export default function AvgPriceCalculator({ open, onClose }: Props) {
                     color={netChange <= 0 ? "text-success" : "text-destructive"}
                   />
                   <Row
-                    label={isMf ? "NAV Change" : "Avg Change"}
-                    value={
-                      (newAvg - parsed.ca >= 0 ? "+" : "") +
-                      (newAvg - parsed.ca).toFixed(isMf ? 4 : 2)
-                    }
+                    label="Avg Change"
+                    value={(newAvg - parsed.ca >= 0 ? "+" : "") + (newAvg - parsed.ca).toFixed(2)}
                     color={newAvg - parsed.ca < 0 ? "text-success" : "text-destructive"}
                   />
                 </div>

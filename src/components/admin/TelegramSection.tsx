@@ -61,14 +61,6 @@ const ALERT_ACTIONS: AlertAction[] = [
     failPrefix: "Alert failed",
   },
   {
-    label: "Send Fund digest now",
-    endpoint: "/api/public/hooks/funds-alert",
-    body: (chatIds) => ({ chatIds }),
-    success: (j, chatIds) =>
-      `Fund digest sent — ${j.categories?.length ?? 0} categories, ${j.delivered ?? chatIds.length} deliveries`,
-    failPrefix: "Alert failed",
-  },
-  {
     label: "Send US Market alert now",
     endpoint: "/api/public/hooks/us-market-alert",
     body: (chatIds) => ({ force: true, chatIds }),
@@ -384,11 +376,6 @@ export function TelegramSection() {
             label="IPO alerts — only for NEW IPOs (9:30 AM &amp; 1:30 PM check · never re-sent)"
           />
           <Toggle
-            checked={settings.notifyFunds}
-            onChange={(v) => updateSettings({ notifyFunds: v })}
-            label="Mutual Fund digest — weekly, Monday 9:30 AM IST only"
-          />
-          <Toggle
             checked={settings.notifyFno}
             onChange={(v) => updateSettings({ notifyFno: v })}
             label="F&amp;O sniper trade alerts (9:15 AM – 3:30 PM IST · Mon–Fri) — Upstox Market Data live feed"
@@ -444,9 +431,8 @@ export function TelegramSection() {
         Auto-dispatch (only when Master is ON): RSI <b>11:45 AM · Mon–Fri</b> · Pre-market{" "}
         <b>9:00 AM · Mon–Fri</b> · Post-market summary/sectors/trending{" "}
         <b>4:15 / 4:30 / 4:45 PM · Mon–Fri</b> · IPO check <b>9:30 AM &amp; 1:30 PM</b> (only when a
-        NEW IPO is detected — no re-sends) · News <b>every 10 min during market hours</b> · Mutual
-        Funds <b>Monday 9:30 AM only</b> · Quarterly reports — event-based (manual/announcement
-        only).
+        NEW IPO is detected — no re-sends) · News <b>every 10 min during market hours</b> ·
+        Quarterly reports — event-based (manual/announcement only).
       </p>
     </div>
   );

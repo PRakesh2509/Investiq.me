@@ -29,10 +29,10 @@ export const CRON_JOBS: readonly CronJob[] = [
     hooks: [`${HOOK_BASE}/premarket-alert`],
   },
   {
-    // 09:30 IST & 13:30 IST Mon-Fri: ipo-alert checks new IPOs twice daily; funds-alert runs Mon 09:30 IST only.
+    // 09:30 IST & 13:30 IST Mon-Fri: ipo-alert checks new IPOs twice daily.
     cron: "0 4,8 * * 1-5",
-    description: "IPO alerts (09:30 & 13:30 IST) + Mutual Fund Monday digest (09:30 IST)",
-    hooks: [`${HOOK_BASE}/funds-alert`, `${HOOK_BASE}/ipo-alert`],
+    description: "IPO alerts (09:30 & 13:30 IST, Mon-Fri)",
+    hooks: [`${HOOK_BASE}/ipo-alert`],
   },
   {
     // 03:00-10:50 UTC = 08:30-16:20 IST (covers NSE 09:15-15:30; hook skips outside hours)

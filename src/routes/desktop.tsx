@@ -6,7 +6,7 @@ import {
   Bell,
   Search,
   CalendarClock,
-  Wallet,
+  TrendingUp,
   CandlestickChart,
   PanelLeftClose,
   PanelLeftOpen,
@@ -26,7 +26,7 @@ const nav = [
   { to: "/desktop/charts", label: "Stocks", icon: LineChart },
   { to: "/desktop/terminal", label: "F&O LIVE", icon: CandlestickChart },
   { to: "/desktop/option-chain", label: "Greeks View", icon: BarChart3 },
-  { to: "/desktop/funds", label: "Mutual Funds", icon: Wallet },
+  { to: "/desktop/etfs", label: "ETFs", icon: TrendingUp },
   { to: "/desktop/ipos", label: "IPO Tracker", icon: CalendarClock },
 ];
 

@@ -1,7 +1,6 @@
 import * as m1 from "./rpc/fno-continuous-engine.server.ts";
 import * as m2 from "./rpc/fno-engine.server.ts";
 import * as m3 from "./rpc/fno-intelligence.server.ts";
-import * as m4 from "./rpc/funds.server.ts";
 import * as m5 from "./rpc/upstox.server.ts";
 import * as m6 from "./rpc/indian-stocks.server.ts";
 import * as m7 from "./rpc/ipo-research.server.ts";
@@ -24,7 +23,6 @@ export const RPC_REGISTRY: Record<string, ServerFnExecutable<any, any>> = {
   "fno-intelligence/getRankedTradeCandidates": m3.getRankedTradeCandidates,
   "fno-intelligence/getStrategyScenarioAnalysis": m3.getStrategyScenarioAnalysis,
   "fno-intelligence/getBacktestModelValidation": m3.getBacktestModelValidation,
-  "funds/getFundData": m4.getFundData,
   "upstox/getLiveChart": m5.getLiveChart,
   "upstox/getUpstoxQuote": m5.getUpstoxQuote,
   "upstox/getUpstoxStatus": m5.getUpstoxStatus,

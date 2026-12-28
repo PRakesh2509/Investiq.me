@@ -272,7 +272,7 @@ function generateStructuredSynthesisFromFacts(
       isCrudeEasing
         ? "Crude oil softening below $115/bbl easing India's trade deficit"
         : "Domestic economic resilience",
-      "Persistent domestic mutual fund SIP monthly inflows (>₹22,000 Cr)",
+      "Persistent domestic institutional (DII) SIP monthly inflows (>₹22,000 Cr)",
       "Robust banking credit growth with historically low NPA levels",
     ],
     keyRisks: [

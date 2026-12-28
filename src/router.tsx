@@ -1,4 +1,4 @@
-import { createBrowserRouter } from "react-router";
+import { createBrowserRouter, Navigate } from "react-router";
 
 import RootLayout, { NotFoundComponent, RootErrorBoundary } from "./routes/__root";
 import LandingPage from "./routes/index";
@@ -9,8 +9,8 @@ import TerminalPage from "./routes/desktop.terminal";
 import FnoIndiaPage from "./routes/desktop.fno-india";
 import FnoUsaPage from "./routes/desktop.fno-usa";
 import OptionChainPage from "./routes/desktop.option-chain";
-import FundsPage from "./routes/desktop.funds";
-import FundDetail from "./routes/desktop.fund.$code";
+import EtfsPage, { RedirectToEtfDetail } from "./routes/desktop.etfs";
+import EtfDetailPage from "./routes/desktop.etfs.$isin";
 import IPOTracker from "./routes/desktop.ipos";
 import SectorPage from "./routes/desktop.sector.$name";
 import AdminPanel from "./routes/desktop.admin";
@@ -24,6 +24,14 @@ export const router = createBrowserRouter([
       {
         index: true,
         element: <LandingPage />,
+      },
+      {
+        path: "etfs",
+        element: <Navigate to="/desktop/etfs" replace />,
+      },
+      {
+        path: "etfs/:isin",
+        element: <RedirectToEtfDetail />,
       },
       {
         path: "desktop",
@@ -54,12 +62,20 @@ export const router = createBrowserRouter([
             element: <OptionChainPage />,
           },
           {
+            path: "etfs",
+            element: <EtfsPage />,
+          },
+          {
+            path: "etfs/:isin",
+            element: <EtfDetailPage />,
+          },
+          {
             path: "funds",
-            element: <FundsPage />,
+            element: <Navigate to="/desktop/etfs" replace />,
           },
           {
             path: "fund/:code",
-            element: <FundDetail />,
+            element: <NotFoundComponent />,
           },
           {
             path: "ipos",

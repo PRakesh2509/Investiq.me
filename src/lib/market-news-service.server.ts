@@ -100,7 +100,7 @@ export function getBaselineEvents(): VerifiedMarketEvent[] {
       category: "VOLATILITY_FLOWS",
       categoryLabel: "India VIX & F&O Positioning",
       factSummary:
-        "Index options positioning displays concentrated open interest buildup at near-the-money call and put strikes, while domestic institutional mutual funds provide systematic equity absorption.",
+        "Index options positioning displays concentrated open interest buildup at near-the-money call and put strikes, while domestic institutional funds provide systematic equity absorption.",
       potentialIndianMarketExposure: "HIGH",
       affectedSectors: ["Financials", "Heavyweight Equities"],
       affectedInstruments: ["NIFTY 50", "BANK NIFTY"],
@@ -478,7 +478,7 @@ function categorizeHeadline(
       sectors: ["Financials", "Large Caps", "Index Heavyweights"],
       instruments: ["NIFTY 50", "BANK NIFTY", "FIN NIFTY"],
       bullish:
-        "Resilient domestic mutual fund SIP inflows (>₹22,000 Cr/mo) provide continuous structural absorption.",
+        "Resilient domestic institutional (DII) SIP inflows (>₹22,000 Cr/mo) provide continuous structural absorption.",
       bearish:
         "Heavy foreign portfolio selling or elevated VIX surges can trigger rapid index gamma unwinding.",
     };

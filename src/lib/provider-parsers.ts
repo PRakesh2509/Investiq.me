@@ -459,29 +459,3 @@ export function upstoxErrorDetail(json: unknown, fallbackText: string): string {
   const detail = env.success ? (env.data.errors?.[0]?.message ?? env.data.message) : undefined;
   return (detail ?? fallbackText).slice(0, 200);
 }
-
-/* ----------------------------------------------------------------------------------------- */
-/* mfapi.in                                                                                  */
-/* ----------------------------------------------------------------------------------------- */
-
-export interface MfApiPayload {
-  meta: { scheme_name?: string; fund_house?: string };
-  data: Array<{ date: string; nav: string }>;
-}
-
-export function parseMfApi(json: unknown): MfApiPayload | null {
-  const env = z
-    .object({
-      meta: z
-        .object({ scheme_name: optStr, fund_house: optStr })
-        .passthrough()
-        .optional()
-        .catch(undefined),
-      data: z.array(
-        z.object({ date: z.string(), nav: z.union([z.string(), z.number()]).transform(String) }),
-      ),
-    })
-    .safeParse(json);
-  if (!env.success) return null;
-  return { meta: env.data.meta ?? {}, data: env.data.data };
-}
