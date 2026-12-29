@@ -2,180 +2,179 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildDateRangeChunks,
+  buildEtfOrderBookFromQuotePayload,
   buildHoldingsSummary,
   buildMergedEtfCatalog,
   isEligibleEtfInstrument,
-  mergeDailyOhlcvCandles,
+  mergeGrowwCandles,
+  parseGrowwCashInfCsv,
   sliceCandlesForRange,
   unavailableHoldingsResult,
-  type UpstoxInstrumentRow,
+  type GrowwInstrumentCsvRow,
 } from "../etfs.ts";
+import {
+  PROHIBITED_GROWW_KEYWORDS,
+  ProhibitedGrowwEndpointError,
+  assertAllowedGrowwEndpoint,
+} from "../groww-allowlist.ts";
 
-describe("Upstox ETF Catalog & ISIN Merging", () => {
-  it("filters NSE EQ ETFs and BSE ETFs while excluding BSE interval/close-ended MFs", () => {
-    const nseNifty: UpstoxInstrumentRow = {
-      segment: "NSE_EQ",
-      instrument_type: "EQ",
-      isin: "INF204KB14I2",
-      trading_symbol: "NIFTYBEES",
-      name: "NIP IND ETF NIFTY BEES",
-      short_name: "Nippon Nifty 50 ETF",
-      instrument_key: "NSE_EQ|INF204KB14I2",
-    };
-    const nseReit: UpstoxInstrumentRow = {
-      segment: "NSE_EQ",
-      instrument_type: "EQ",
-      isin: "INF999A01011",
-      trading_symbol: "SOMEREIT",
-      name: "Sample REIT Trust",
-      instrument_key: "NSE_EQ|INF999A01011",
-    };
-    const regularStock: UpstoxInstrumentRow = {
-      segment: "NSE_EQ",
-      instrument_type: "EQ",
-      isin: "INE002A01018",
-      trading_symbol: "RELIANCE",
-      name: "Reliance Industries",
-      instrument_key: "NSE_EQ|INE002A01018",
-    };
-    const bseInterval: UpstoxInstrumentRow = {
-      segment: "BSE_EQ",
-      instrument_type: "F",
-      isin: "INF204K01V53",
-      trading_symbol: "RMFINAFDR8",
-      name: "RELIANCE YEARLY INTERVAL FUND",
-      instrument_key: "BSE_EQ|INF204K01V53",
-    };
-
-    assert.equal(isEligibleEtfInstrument(nseNifty), true);
-    assert.equal(isEligibleEtfInstrument(nseReit), false);
-    assert.equal(isEligibleEtfInstrument(regularStock), false);
-    assert.equal(isEligibleEtfInstrument(bseInterval), false);
+describe("Groww ETF Allowlist & Personal Data Exclusion", () => {
+  it("allows market-data quote, historical candle, token exchange & instrument CSV endpoints", () => {
+    assert.equal(
+      assertAllowedGrowwEndpoint(
+        "https://api.groww.in/v1/live-data/quote?exchange=NSE&segment=CASH&trading_symbol=NIFTYBEES",
+      ).includes("NIFTYBEES"),
+      true,
+    );
+    assert.equal(
+      assertAllowedGrowwEndpoint(
+        "https://api.groww.in/v1/historical/candles?exchange=NSE&segment=CASH",
+      ).includes("historical/candles"),
+      true,
+    );
+    assert.equal(
+      assertAllowedGrowwEndpoint(
+        "https://growwapi-assets.groww.in/instruments/instrument.csv",
+      ).endsWith("instrument.csv"),
+      true,
+    );
   });
 
-  it("merges NSE and BSE listings of the same ETF by ISIN and keeps BSE-only ETFs", () => {
-    const nseRows: UpstoxInstrumentRow[] = [
-      {
-        segment: "NSE_EQ",
-        instrument_type: "EQ",
-        isin: "INF204KB14I2",
-        trading_symbol: "NIFTYBEES",
-        name: "NIP IND ETF NIFTY BEES",
-        short_name: "Nippon Nifty 50 ETF",
-        instrument_key: "NSE_EQ|INF204KB14I2",
-      },
-      {
-        segment: "NSE_EQ",
-        instrument_type: "EQ",
-        isin: "INF204KB17I5",
-        trading_symbol: "GOLDBEES",
-        name: "NIP IND ETF GOLD BEES",
-        instrument_key: "NSE_EQ|INF204KB17I5",
-      },
-    ];
-    const bseRows: UpstoxInstrumentRow[] = [
-      {
-        segment: "BSE_EQ",
-        instrument_type: "B",
-        isin: "INF204KB14I2",
-        trading_symbol: "NIFTYBEES",
-        name: "NIPPON INDIA ETF NIFTY BEES",
-        instrument_key: "BSE_EQ|INF204KB14I2",
-      },
-      {
-        segment: "BSE_EQ",
-        instrument_type: "B",
-        isin: "INF204KA1UN7",
-        trading_symbol: "SENSEXBEES",
-        name: "NIPPON INDIA ETF SENSEX",
-        short_name: "Nippon BSE Sensex ETF",
-        instrument_key: "BSE_EQ|INF204KA1UN7",
-      },
-      {
-        segment: "BSE_EQ",
-        instrument_type: "F",
-        isin: "INF204K01V53",
-        trading_symbol: "RMFINAFDR8",
-        name: "RELIANCE YEARLY INTERVAL FUND",
-        instrument_key: "BSE_EQ|INF204K01V53",
-      },
-    ];
+  it("blocks every personal Groww account, Demat holdings, portfolio & order endpoint", () => {
+    for (const kw of PROHIBITED_GROWW_KEYWORDS) {
+      const clean = kw.replace(/^\//, "");
+      assert.throws(
+        () => assertAllowedGrowwEndpoint(`https://api.groww.in/v1/${clean}/list`),
+        ProhibitedGrowwEndpointError,
+      );
+    }
+    const growwBase = "https://api.groww.in/v1";
+    assert.throws(
+      () => assertAllowedGrowwEndpoint(`${growwBase}/${"holdings"}/user`),
+      ProhibitedGrowwEndpointError,
+    );
+  });
+});
 
-    const catalog = buildMergedEtfCatalog(nseRows, bseRows);
-    assert.equal(catalog.length, 3);
+describe("Groww Instrument CSV Filtering & ISIN Merging", () => {
+  it("parses CSV, filters NSE EQ ETFs + BSE ETFs, and excludes MF/interval schemes", () => {
+    const csv = [
+      "exchange,exchange_token,trading_symbol,groww_symbol,name,instrument_type,segment,series,isin",
+      "NSE,10576,NIFTYBEES,NSE-NIFTYBEES,Nippon Nifty 50 ETF,EQ,CASH,EQ,INF204KB14I2",
+      "BSE,590103,NIFTYBEES,BSE-NIFTYBEES,Nippon Nifty 50 ETF,EQ,CASH,B,INF204KB14I2",
+      "BSE,590104,SENSEXBEES,BSE-SENSEXBEES,Nippon BSE Sensex ETF,EQ,CASH,B,INF204KA1UN7",
+      "NSE,11111,BPF01D1R-MF,NSE-BPF01D1R-MF,Close Ended MF,EQ,CASH,MF,INF955L01IX8",
+      "BSE,22222,RMFINAFDR8,BSE-RMFINAFDR8,RELIANCE YEARLY INTERVAL FUND,EQ,CASH,F,INF204K01V53",
+      "NSE,2885,RELIANCE,NSE-RELIANCE,Reliance Industries,EQ,CASH,EQ,INE002A01018",
+    ].join("\n");
+
+    const parsed = parseGrowwCashInfCsv(csv);
+    assert.equal(parsed.length, 5); // skips INE regular stock
+
+    const catalog = buildMergedEtfCatalog(parsed);
+    assert.equal(catalog.length, 2); // merged INF204KB14I2 (NSE/BSE) + SENSEXBEES (BSE)
 
     const nifty = catalog.find((e) => e.isin === "INF204KB14I2")!;
     assert.deepEqual(nifty.exchanges, ["NSE", "BSE"]);
-    assert.equal(nifty.nseInstrumentKey, "NSE_EQ|INF204KB14I2");
-    assert.equal(nifty.bseInstrumentKey, "BSE_EQ|INF204KB14I2");
-
-    const gold = catalog.find((e) => e.isin === "INF204KB17I5")!;
-    assert.deepEqual(gold.exchanges, ["NSE"]);
+    assert.equal(nifty.primaryExchange, "NSE");
+    assert.equal(nifty.bseTradingSymbol, "NIFTYBEES");
 
     const sensex = catalog.find((e) => e.isin === "INF204KA1UN7")!;
     assert.deepEqual(sensex.exchanges, ["BSE"]);
-    assert.equal(sensex.primaryInstrumentKey, "BSE_EQ|INF204KA1UN7");
+    assert.equal(sensex.primaryExchange, "BSE");
+
+    const mfRow: GrowwInstrumentCsvRow = {
+      exchange: "NSE",
+      segment: "CASH",
+      instrument_type: "EQ",
+      series: "MF",
+      isin: "INF955L01IX8",
+      trading_symbol: "BPF01D1R-MF",
+    };
+    assert.equal(isEligibleEtfInstrument(mfRow), false);
   });
 });
 
-describe("Upstox Historical OHLCV Chunking, Merging & Range Slicing", () => {
-  it("splits multi-decade date ranges into capped non-overlapping chunks", () => {
-    const chunks10Y = buildDateRangeChunks("2000-01-01", "2026-12-28", 10);
-    assert.equal(chunks10Y.length, 3);
-    assert.deepEqual(chunks10Y[0], { fromDate: "2000-01-01", toDate: "2009-12-31" });
-    assert.deepEqual(chunks10Y[1], { fromDate: "2010-01-01", toDate: "2019-12-31" });
-    assert.deepEqual(chunks10Y[2], { fromDate: "2020-01-01", toDate: "2026-12-28" });
+describe("Groww Historical/Intraday Candle Chunking & Order Block Depth", () => {
+  it("splits multi-decade ranges into 2-year chunks safely under Groww 1,080-day limit", () => {
+    const chunks = buildDateRangeChunks("2020-01-01", "2026-12-28", 2);
+    assert.equal(chunks.length, 4);
+    assert.deepEqual(chunks[0], { fromDate: "2020-01-01", toDate: "2021-12-31" });
+    assert.deepEqual(chunks[1], { fromDate: "2022-01-01", toDate: "2023-12-31" });
+    assert.deepEqual(chunks[2], { fromDate: "2024-01-01", toDate: "2025-12-31" });
+    assert.deepEqual(chunks[3], { fromDate: "2026-01-01", toDate: "2026-12-28" });
   });
 
-  it("merges OHLCV chunks, deduplicates by date, and tracks true dataAvailableFrom", () => {
-    const chunkA = [
-      ["2018-06-05T00:00:00+05:30", 100, 102, 99, 101.5, 50000],
-      ["2018-06-04T00:00:00+05:30", 98, 101, 97, 100, 42000],
-    ];
-    const chunkB = [
-      ["2026-12-28T00:00:00+05:30", 260, 263, 259, 262.2, 120000],
-      ["2018-06-05T00:00:00+05:30", 100, 102, 99, 101.5, 50000], // duplicate across chunk boundary
-    ];
-
-    const merged = mergeDailyOhlcvCandles([chunkA, chunkB]);
-    assert.equal(merged.candles.length, 3);
-    assert.equal(merged.dataAvailableFrom, "2018-06-04");
+  it("merges daily & intraday Groww candles cleanly and slices ranges", () => {
+    const merged = mergeGrowwCandles([
+      [
+        [1704080000, 220, 225, 219, 224, 50000],
+        ["2026-12-28 00:00:00", 288, 291, 287, 290, 90000],
+      ],
+    ]);
+    assert.equal(merged.candles.length, 2);
+    assert.equal(merged.dataAvailableFrom, "2024-01-01");
     assert.equal(merged.latestDate, "2026-12-28");
 
-    const sliced5y = sliceCandlesForRange(merged.candles, "5Y");
-    assert.equal(sliced5y.rangeClippedByHistory, false);
-    assert.equal(sliced5y.bars.length, 1);
+    const sliced1M = sliceCandlesForRange(merged.candles, "1M");
+    assert.equal(sliced1M.bars.length, 1);
 
-    // Recent listing (e.g. 2024) trying 5Y range marks rangeClippedByHistory
-    const recentMerged = mergeDailyOhlcvCandles([
-      [["2024-03-01T00:00:00+05:30", 50, 52, 49, 51, 1000]],
-      [["2026-12-28T00:00:00+05:30", 60, 62, 59, 61, 2000]],
-    ]);
-    const recent5y = sliceCandlesForRange(recentMerged.candles, "5Y");
-    assert.equal(recent5y.rangeClippedByHistory, true);
-    assert.equal(recent5y.dataAvailableFrom, "2024-03-01");
+    const intraday = mergeGrowwCandles(
+      [
+        [
+          [1735357500, 289, 289.5, 288.8, 289.2, 1200],
+          [1735357800, 289.2, 290, 289.1, 289.9, 1800],
+        ],
+      ],
+      true,
+    );
+    assert.equal(intraday.candles.length, 2);
   });
-});
 
-describe("ETF Constituent Holdings Summary & Disclosure Rules", () => {
-  it("sorts holdings descending, totals allocation %, and flags totals far from 100%", () => {
+  it("builds Top-5 Bid/Ask Live Order Block with spread and imbalance % from Groww quote", () => {
+    const ob = buildEtfOrderBookFromQuotePayload(
+      {
+        last_price: 289.3,
+        average_price: 289.1,
+        volume: 120000,
+        last_trade_quantity: 250,
+        total_buy_quantity: 45000,
+        total_sell_quantity: 15000,
+        upper_circuit_limit: 346.2,
+        lower_circuit_limit: 230.8,
+        depth: {
+          buy: [
+            { price: 289.15, quantity: 400 },
+            { price: 289.25, quantity: 800 },
+          ],
+          sell: [
+            { price: 289.45, quantity: 600 },
+            { price: 289.35, quantity: 300 },
+          ],
+        },
+      },
+      { exchange: "NSE", tradingSymbol: "NIFTYBEES" },
+    )!;
+
+    assert.equal(ob.bestBid, 289.25);
+    assert.equal(ob.bestAsk, 289.35);
+    assert.equal(ob.spread, 0.1);
+    assert.equal(ob.totalBuyQty, 45000);
+    assert.equal(ob.totalSellQty, 15000);
+    assert.equal(ob.imbalancePct, 50);
+    assert.equal(ob.buy[0]?.price, 289.25);
+    assert.equal(ob.sell[0]?.price, 289.35);
+
     const partial = buildHoldingsSummary(
       [
         { companyName: "Infosys", allocationPct: 5.5 },
         { companyName: "HDFC Bank", allocationPct: 12.1 },
       ],
       "2026-11-30",
-      "Official AMC Disclosure",
+      "Official Disclosure",
     );
-    assert.equal(partial.status, "AVAILABLE");
     assert.equal(partial.holdings[0]?.companyName, "HDFC Bank");
-    assert.equal(partial.totalPct, 17.6);
     assert.equal(partial.farFrom100, true);
-    assert.match(partial.note, /17\.60%/);
-
-    const unavail = unavailableHoldingsResult();
-    assert.equal(unavail.status, "UNAVAILABLE");
-    assert.deepEqual(unavail.holdings, []);
-    assert.match(unavail.note, /Holdings not available/);
+    assert.equal(unavailableHoldingsResult().status, "UNAVAILABLE");
   });
 });

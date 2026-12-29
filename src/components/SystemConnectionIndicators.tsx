@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 export interface SystemIndicatorsPayload {
   upstoxMarketDataApi: "CONNECTED" | "DISCONNECTED";
+  growwEtfDataApi?: "CONNECTED" | "DISCONNECTED";
   marketDataProvider: "CONNECTED" | "DISCONNECTED";
   quantEngine: "RUNNING" | "STOPPED";
   greeksEngine: "VALID" | "INVALID INPUTS";
@@ -11,6 +12,14 @@ export interface SystemIndicatorsPayload {
     authStatus?: string;
     tokenKind?: string;
     expiresAtIst?: string | null;
+    lastError?: string | null;
+  };
+  groww?: {
+    connected?: boolean;
+    configured?: boolean;
+    authStatus?: string;
+    expiresAtIst?: string | null;
+    maskedToken?: string | null;
     lastError?: string | null;
   };
   marketData?: {
@@ -54,16 +63,21 @@ export function SystemConnectionIndicators({
   useEffect(() => {
     load();
     const onUpstox = () => load();
+    const onGroww = () => load();
     const onMd = () => load();
     window.addEventListener("investiq-upstox-updated", onUpstox);
+    window.addEventListener("investiq-groww-updated", onGroww);
     window.addEventListener("investiq-market-data-updated", onMd);
     return () => {
       window.removeEventListener("investiq-upstox-updated", onUpstox);
+      window.removeEventListener("investiq-groww-updated", onGroww);
       window.removeEventListener("investiq-market-data-updated", onMd);
     };
   }, [load]);
 
   const upstoxOk = status?.upstoxMarketDataApi === "CONNECTED";
+  const growwOk = status?.growwEtfDataApi === "CONNECTED";
+  const growwConfigured = Boolean(status?.groww?.configured);
   const upstoxOauthNeeded = !upstoxOk && status?.upstox?.authStatus === "OAUTH_REQUIRED";
   const upstoxLabel = !status
     ? "CHECKING"
@@ -103,6 +117,21 @@ export function SystemConnectionIndicators({
       >
         <span className={`h-1.5 w-1.5 rounded-full ${dotCls(upstoxOk, upstoxOauthNeeded)}`} />
         UPSTOX MARKET DATA API: {upstoxLabel}
+      </span>
+
+      <span
+        title={
+          growwOk
+            ? `Groww ETF API active (Expires ${status?.groww?.expiresAtIst ?? "06:00 AM IST"})`
+            : status?.groww?.lastError ||
+              "Connect Groww Access Token in Admin Panel -> API Keys for live ETF quotes, graphs & order book"
+        }
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${pillCls(growwOk, growwConfigured && !growwOk)}`}
+      >
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${dotCls(growwOk, growwConfigured && !growwOk)}`}
+        />
+        GROWW ETF API: {status ? (growwOk ? "CONNECTED" : "DISCONNECTED") : "CHECKING"}
       </span>
 
       <span

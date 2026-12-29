@@ -1,52 +1,57 @@
 /**
- * Server ETF Engine (`etfs.server.ts`)
+ * Server ETF Engine Powered 100% by Groww Market Data API (`etfs.server.ts`)
  *
- * Data Policy (Upstox API ONLY for market data):
- * - Instrument Master: official compressed JSON (`NSE.json.gz`, `BSE.json.gz`) from `assets.upstox.com`
- * - Live Quotes: Upstox `/v2/market-quote/quotes` in controlled batches
- * - Historical Daily OHLCV: Upstox V3 (`/v3/historical-candle/:key/days/1/:to/:from` in 10-year chunks
- *   from 2000-01-01 to today IST) with V2 1-year fallback if needed
- * - Server Daily Caching: catalog, historical OHLCV, and discovered `dataAvailableFrom` dates are
- *   cached once per IST trading day (in-memory isolate + Cloud Vault metadata index when configured)
- * - Fail-Closed Auth: whenever the Upstox token is missing, expired, or rejected, returns
- *   `status: "UPSTOX_UNAVAILABLE"` cleanly on every ETF endpoint
- * - Holdings: zero placeholders/estimates — returns honest `UNAVAILABLE` state until a structured,
- *   machine-readable official NSE/AMC disclosure source is available
+ * Runs concurrently alongside Upstox (Stocks & F&O use Upstox; ETFs use Groww):
+ * - Instrument Master: Groww official `https://growwapi-assets.groww.in/instruments/instrument.csv`
+ * - Live List Quotes: Groww `/v1/live-data/ltp` & `/v1/live-data/ohlc` (batches of 50)
+ * - Live Detail Quote & Order Block (Top-5 Bid/Ask Depth): Groww `/v1/live-data/quote`
+ * - Daily Historical OHLCV: Groww `/v1/historical/candles` (`1day` in <=2y chunks back to 2000-01-01,
+ *   scanning backward from today IST & stopping once prior history empties, cached once per IST day)
+ * - Live Intraday Graph: Groww `/v1/historical/candles` (`1minute`, `5minute`, `15minute`)
+ * - Fail-Closed Auth: whenever the Groww Access Token is missing, expired (06:00 AM IST), or rejected,
+ *   every ETF endpoint returns `status: "GROWW_UNAVAILABLE"` (never mixes stale or Upstox data).
  */
 
 import { readVaultJson, writeVaultJson } from "./cloud-vault.server.ts";
 import {
   buildDateRangeChunks,
+  buildEtfOrderBookFromQuotePayload,
   buildMergedEtfCatalog,
-  mergeDailyOhlcvCandles,
+  mergeGrowwCandles,
+  parseGrowwCashInfCsv,
+  parseGrowwOhlcField,
   unavailableHoldingsResult,
+  type EtfDailyCandle,
   type EtfDetailSnapshot,
+  type EtfExchange,
   type EtfListing,
   type EtfListSnapshot,
-  type UpstoxInstrumentRow,
+  type EtfOrderBook,
 } from "./etfs.ts";
-import { assertAllowedUpstoxEndpoint } from "./upstox-allowlist.ts";
+import { assertAllowedGrowwEndpoint } from "./groww-allowlist.ts";
 import {
-  resolveUpstoxAccessToken,
-  upstoxGet,
-  UpstoxAuthError,
-  verifyUpstoxToken,
-} from "./upstox.server.ts";
-import {
-  ensureUpstoxCredentialsLoaded,
-  getUnifiedUpstoxStatus,
-} from "./upstox-token-store.server.ts";
+  confirmAndHandleGrowwAuthFailure,
+  ensureGrowwCredentialsLoaded,
+  getGrowwCredentialsInternal,
+  getUnifiedGrowwStatus,
+  probeGrowwMarketDataToken,
+  recordGrowwMarketDataSuccess,
+} from "./groww-token-store.server.ts";
 
-const NSE_INSTRUMENTS_URL =
-  "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz";
-const BSE_INSTRUMENTS_URL =
-  "https://assets.upstox.com/market-quote/instruments/exchange/BSE.json.gz";
-
-const EARLIEST_UPSTOX_DAILY_DATE = "2000-01-01";
+const GROWW_INSTRUMENT_CSV_URL = "https://growwapi-assets.groww.in/instruments/instrument.csv";
+const EARLIEST_DAILY_DATE = "2000-01-01";
 const CATALOG_CACHE_TTL_MS = 12 * 3600 * 1000;
 const QUOTES_CACHE_TTL_MS = 45 * 1000;
 const TOKEN_PROBE_TTL_MS = 120 * 1000;
-const VAULT_ETF_INDEX_PATH = "vault/etf-available-from-v1.json";
+const VAULT_ETF_INDEX_PATH = "vault/groww-etf-available-from-v1.json";
+
+class GrowwAuthError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 401) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
 
 type CatalogCacheEntry = {
   istDateStr: string;
@@ -62,47 +67,73 @@ type QuoteCacheEntry = {
   >;
 };
 
-type DetailCacheEntry = {
+type DailyHistoryCacheEntry = {
   istDateStr: string;
   cachedAtMs: number;
-  snapshot: EtfDetailSnapshot;
+  candles: EtfDailyCandle[];
+  dataAvailableFrom: string | null;
+  latestDate: string | null;
 };
 
 let catalogCache: CatalogCacheEntry | null = null;
 let quotesCache: QuoteCacheEntry | null = null;
 let lastTokenProbe: { token: string; ok: boolean; checkedAtMs: number; error?: string } | null =
   null;
-const detailDailyCache = new Map<string, DetailCacheEntry>();
+const dailyHistoryCache = new Map<string, DailyHistoryCacheEntry>();
 const discoveredFromByIsin = new Map<string, string>();
 let vaultIndexLoaded = false;
 
-function getIstDateStr(now = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
-  const map: Record<string, string> = {};
-  for (const p of parts) map[p.type] = p.value;
-  return `${map.year ?? "2026"}-${map.month ?? "01"}-${map.day ?? "01"}`;
+function getIstClock(now = new Date()): { istDateStr: string; nowIstFormatted: string } {
+  const ist = new Date(now.getTime() + 5.5 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const istDateStr = ist.toISOString().slice(0, 10);
+  const nowIstFormatted = `${istDateStr} ${pad(ist.getUTCHours())}:${pad(ist.getUTCMinutes())}:${pad(ist.getUTCSeconds())}`;
+  return { istDateStr, nowIstFormatted };
 }
 
-async function gunzipJson<T>(url: string): Promise<T> {
-  assertAllowedUpstoxEndpoint(url);
-  const res = await fetch(url, {
-    headers: { Accept: "application/json, application/gzip, */*" },
-  });
-  if (!res.ok) {
-    throw new Error(`Upstox instrument master returned HTTP ${res.status} for ${url}`);
+async function growwApiGetJson<T = Record<string, unknown>>(
+  fullUrl: string,
+  token: string,
+): Promise<T> {
+  const safeUrl = assertAllowedGrowwEndpoint(fullUrl);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch(safeUrl, {
+      headers: {
+        "x-request-id": crypto.randomUUID(),
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        "x-api-version": "1.0",
+        "x-client-id": "growwapi",
+        "x-client-platform": "growwapi-python-client",
+        "x-client-platform-version": "1.5.0",
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+
+    const json = (await res.json().catch(() => null)) as
+      | (T & {
+          status?: string;
+          payload?: T;
+          error?: { displayMessage?: string; message?: string };
+        })
+      | null;
+
+    if (!res.ok || json?.status === "FAILURE") {
+      const msg =
+        json?.error?.displayMessage || json?.error?.message || `Groww API HTTP ${res.status}`;
+      if (res.status === 401 || res.status === 403) {
+        const confirmed = await confirmAndHandleGrowwAuthFailure(res.status, msg, token);
+        if (confirmed) throw new GrowwAuthError(msg, res.status);
+        throw new Error(msg);
+      }
+      if (res.status >= 500 && attempt === 0) continue;
+      throw new Error(msg);
+    }
+
+    recordGrowwMarketDataSuccess();
+    return (json && "payload" in json && json.payload ? json.payload : json) as T;
   }
-  if (res.body && typeof DecompressionStream === "function") {
-    const decompressed = res.body.pipeThrough(new DecompressionStream("gzip"));
-    return (await new Response(decompressed).json()) as T;
-  }
-  const zlib = await import("node:zlib");
-  const buf = Buffer.from(await res.arrayBuffer());
-  return JSON.parse(zlib.gunzipSync(buf).toString("utf8")) as T;
+  throw new Error("Groww request failed");
 }
 
 async function loadVaultDiscoveredFromIndex(): Promise<void> {
@@ -135,61 +166,54 @@ async function persistDiscoveredFromDate(isin: string, dateStr: string): Promise
   }
 }
 
-/**
- * Verifies that an active, non-expired, accepted Upstox Access Token is present before any ETF fetch.
- * Never allows cached ETF pages to masquerade as live when Upstox authentication fails.
- */
-async function requireActiveUpstoxToken(
+async function requireActiveGrowwToken(
   forceProbe = false,
+  request?: Request,
 ): Promise<{ ok: true; token: string } | { ok: false; reason: string }> {
-  await ensureUpstoxCredentialsLoaded();
-  const status = getUnifiedUpstoxStatus();
-  const token = await resolveUpstoxAccessToken().catch(() => "");
+  await ensureGrowwCredentialsLoaded(false, request);
+  const status = getUnifiedGrowwStatus();
+  const creds = getGrowwCredentialsInternal();
+  const token = creds?.accessToken?.trim() || "";
 
   if (!token) {
     return {
       ok: false,
       reason:
-        "Upstox Access Token is missing or disconnected. Configure it in Admin Panel -> Upstox Connection.",
+        "Groww ETF Access Token is missing or disconnected. Paste your daily Groww Access Token in Admin Panel -> API Keys.",
     };
   }
 
-  if (status.connected === false && status.isExpired && status.tokenKind !== "ANALYTICS_1Y") {
+  if (status.isExpired) {
     return {
       ok: false,
       reason:
         status.lastError ||
-        "Upstox Access Token expired at 03:30 AM IST. Re-authenticate in Admin Panel.",
+        "Groww Access Token expired at 06:00 AM IST. Paste today's Groww Access Token in Admin Panel.",
     };
   }
 
   const nowMs = Date.now();
-  const lastValidatedMs = status.validatedAt ? Date.parse(status.validatedAt) : 0;
-  const cachedProbeValid =
+  const lastValMs = status.validatedAt ? Date.parse(status.validatedAt) : 0;
+  const cachedValid =
     !forceProbe &&
     lastTokenProbe &&
     lastTokenProbe.token === token &&
     nowMs - lastTokenProbe.checkedAtMs < TOKEN_PROBE_TTL_MS;
 
-  if (
-    !forceProbe &&
-    !cachedProbeValid &&
-    lastValidatedMs &&
-    nowMs - lastValidatedMs < TOKEN_PROBE_TTL_MS
-  ) {
-    lastTokenProbe = { token, ok: true, checkedAtMs: lastValidatedMs };
+  if (!forceProbe && !cachedValid && lastValMs && nowMs - lastValMs < TOKEN_PROBE_TTL_MS) {
+    lastTokenProbe = { token, ok: true, checkedAtMs: lastValMs };
     return { ok: true, token };
   }
 
-  if (cachedProbeValid && lastTokenProbe) {
+  if (cachedValid && lastTokenProbe) {
     return lastTokenProbe.ok
       ? { ok: true, token }
-      : { ok: false, reason: lastTokenProbe.error ?? "Upstox Access Token rejected." };
+      : { ok: false, reason: lastTokenProbe.error ?? "Groww Access Token rejected." };
   }
 
-  const probe = await verifyUpstoxToken(token);
-  if (!probe.ok && /401|403|unauthor|expired|invalid|token|rejected/i.test(probe.error ?? "")) {
-    const reason = `Upstox rejected Access Token: ${probe.error ?? "Unauthorized"}`;
+  const probe = await probeGrowwMarketDataToken(token);
+  if (!probe.ok && (probe.status === 401 || probe.status === 403)) {
+    const reason = `Groww rejected Access Token (HTTP ${probe.status}): ${probe.message}`;
     lastTokenProbe = { token, ok: false, checkedAtMs: nowMs, error: reason };
     return { ok: false, reason };
   }
@@ -198,11 +222,7 @@ async function requireActiveUpstoxToken(
   return { ok: true, token };
 }
 
-/**
- * Loads the deduplicated, ISIN-merged NSE + BSE ETF catalog from Upstox's instrument master,
- * refreshed once per IST trading day.
- */
-async function getMergedEtfCatalogForToday(
+async function getMergedGrowwEtfCatalogForToday(
   istDateStr: string,
   forceRefresh = false,
 ): Promise<EtfListing[]> {
@@ -216,62 +236,39 @@ async function getMergedEtfCatalogForToday(
   }
 
   await loadVaultDiscoveredFromIndex();
-
-  const [nseRows, bseRows] = await Promise.all([
-    gunzipJson<UpstoxInstrumentRow[]>(NSE_INSTRUMENTS_URL),
-    gunzipJson<UpstoxInstrumentRow[]>(BSE_INSTRUMENTS_URL),
-  ]);
-
-  const etfs = buildMergedEtfCatalog(nseRows, bseRows);
+  const url = assertAllowedGrowwEndpoint(GROWW_INSTRUMENT_CSV_URL);
+  const res = await fetch(url, {
+    headers: { Accept: "text/csv,*/*" },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) {
+    throw new Error(`Groww instrument CSV returned HTTP ${res.status}`);
+  }
+  const csvText = await res.text();
+  const rows = parseGrowwCashInfCsv(csvText);
+  const etfs = buildMergedEtfCatalog(rows);
   catalogCache = { istDateStr, fetchedAtMs: Date.now(), etfs };
   return etfs;
 }
 
-function parseQuoteItem(
-  item: Record<string, unknown> | undefined,
-): { lastPrice: number; prevClose: number; dayChange: number; dayChangePct: number } | null {
-  if (!item || typeof item !== "object") return null;
-  const ohlc =
-    item.ohlc && typeof item.ohlc === "object" ? (item.ohlc as Record<string, unknown>) : {};
-  const lastPriceRaw = Number(item.last_price);
-  const rawClose = Number(ohlc.close);
-  const price =
-    Number.isFinite(lastPriceRaw) && lastPriceRaw > 0
-      ? lastPriceRaw
-      : Number.isFinite(rawClose) && rawClose > 0
-        ? rawClose
-        : 0;
-  if (!(price > 0)) return null;
+const num = (v: unknown): number => {
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
 
-  const netChange =
-    typeof item.net_change === "number" && Number.isFinite(item.net_change)
-      ? item.net_change
-      : undefined;
-  const prevClose =
-    netChange !== undefined && netChange !== 0
-      ? +(price - netChange).toFixed(2)
-      : Number.isFinite(rawClose) && rawClose > 0
-        ? rawClose
-        : price;
-  const dayChange =
-    netChange !== undefined ? +netChange.toFixed(2) : +(price - prevClose).toFixed(2);
-  const dayChangePct = prevClose > 0 ? +((dayChange / prevClose) * 100).toFixed(2) : 0;
-
-  return { lastPrice: +price.toFixed(2), prevClose, dayChange, dayChangePct };
-}
-
-async function fetchBatchQuotesForKeys(
-  keys: string[],
+async function fetchBatchLtpOhlcForEtfs(
+  etfs: EtfListing[],
   token: string,
   forceRefresh = false,
 ): Promise<
   Map<string, { lastPrice: number; prevClose: number; dayChange: number; dayChangePct: number }>
 > {
+  const symKeys = etfs.map((e) => `${e.primaryExchange}_${e.primaryTradingSymbol}`);
   if (
     !forceRefresh &&
     quotesCache &&
     Date.now() - quotesCache.fetchedAtMs < QUOTES_CACHE_TTL_MS &&
-    keys.every((k) => quotesCache!.byKey.has(k))
+    symKeys.every((k) => quotesCache!.byKey.has(k))
   ) {
     return quotesCache.byKey;
   }
@@ -280,117 +277,305 @@ async function fetchBatchQuotesForKeys(
     string,
     { lastPrice: number; prevClose: number; dayChange: number; dayChangePct: number }
   >();
-  const BATCH_SIZE = 100;
+
+  // Groww supports up to 50 exchange_symbols per LTP/OHLC call
   const chunks: string[][] = [];
-  for (let i = 0; i < keys.length; i += BATCH_SIZE) {
-    chunks.push(keys.slice(i, i + BATCH_SIZE));
+  for (let i = 0; i < symKeys.length; i += 50) {
+    chunks.push(symKeys.slice(i, i + 50));
   }
 
   for (let i = 0; i < chunks.length; i += 4) {
     const wave = chunks.slice(i, i + 4);
     await Promise.all(
       wave.map(async (chunk) => {
-        const json = (await upstoxGet(
-          `/v2/market-quote/quotes?instrument_key=${encodeURIComponent(chunk.join(","))}`,
-          token,
-        )) as { data?: Record<string, Record<string, unknown>> };
-        const dataObj = json?.data ?? {};
-        const entries = Object.entries(dataObj);
+        const qs = new URLSearchParams({
+          segment: "CASH",
+          exchange_symbols: chunk.join(","),
+        });
+        const [ltpObj, ohlcObj] = await Promise.all([
+          growwApiGetJson<Record<string, unknown>>(
+            `https://api.groww.in/v1/live-data/ltp?${qs.toString()}`,
+            token,
+          ).catch((e) => {
+            if (e instanceof GrowwAuthError) throw e;
+            return {} as Record<string, unknown>;
+          }),
+          growwApiGetJson<Record<string, unknown>>(
+            `https://api.groww.in/v1/live-data/ohlc?${qs.toString()}`,
+            token,
+          ).catch((e) => {
+            if (e instanceof GrowwAuthError) throw e;
+            return {} as Record<string, unknown>;
+          }),
+        ]);
 
-        for (const reqKey of chunk) {
-          const item =
-            entries.find(([, val]) => val?.instrument_token === reqKey)?.[1] ??
-            dataObj[reqKey] ??
-            dataObj[reqKey.replace("|", ":")] ??
-            entries.find(([, val]) => {
-              const symPart = reqKey.split("|")[1]?.toUpperCase();
-              return symPart && String(val?.symbol || "").toUpperCase() === symPart;
-            })?.[1];
-          const parsed = parseQuoteItem(item);
-          if (parsed) byKey.set(reqKey, parsed);
+        for (const key of chunk) {
+          const rawLtp = ltpObj[key];
+          const ltp = num(
+            typeof rawLtp === "object" && rawLtp !== null
+              ? (rawLtp as { ltp?: unknown }).ltp
+              : rawLtp,
+          );
+          const ohlcRaw = ohlcObj[key];
+          const ohlcInner =
+            typeof ohlcRaw === "object" && ohlcRaw !== null && "ohlc" in ohlcRaw
+              ? (ohlcRaw as { ohlc?: unknown }).ohlc
+              : ohlcRaw;
+          const ohlc = parseGrowwOhlcField(ohlcInner);
+          const price = ltp > 0 ? ltp : num(ohlc.close);
+          if (!(price > 0)) continue;
+
+          const prevClose = num(ohlc.close) > 0 ? num(ohlc.close) : price;
+          const dayChange = +(price - prevClose).toFixed(2);
+          const dayChangePct = prevClose > 0 ? +((dayChange / prevClose) * 100).toFixed(2) : 0;
+          byKey.set(key, {
+            lastPrice: +price.toFixed(2),
+            prevClose,
+            dayChange,
+            dayChangePct,
+          });
         }
       }),
     );
   }
 
-  if (keys.length > 50) {
-    quotesCache = { fetchedAtMs: Date.now(), byKey };
-  }
+  quotesCache = { fetchedAtMs: Date.now(), byKey };
   return byKey;
 }
 
-async function fetchFullHistoryV3Chunked(
-  instrumentKey: string,
-  todayIst: string,
+async function fetchSingleGrowwQuoteAndOrderBook(
+  etf: EtfListing,
   token: string,
 ): Promise<{
-  candles: ReturnType<typeof mergeDailyOhlcvCandles>["candles"];
+  lastPrice: number | null;
+  prevClose: number | null;
+  dayChange: number | null;
+  dayChangePct: number | null;
+  orderBook: EtfOrderBook | null;
+}> {
+  const candidates: Array<{ exchange: EtfExchange; tradingSymbol: string }> = [
+    { exchange: etf.primaryExchange, tradingSymbol: etf.primaryTradingSymbol },
+  ];
+  if (etf.bseTradingSymbol && etf.primaryExchange !== "BSE") {
+    candidates.push({ exchange: "BSE", tradingSymbol: etf.bseTradingSymbol });
+  }
+
+  for (const c of candidates) {
+    try {
+      const qs = new URLSearchParams({
+        exchange: c.exchange,
+        segment: "CASH",
+        trading_symbol: c.tradingSymbol,
+      });
+      const payload = await growwApiGetJson<Record<string, unknown>>(
+        `https://api.groww.in/v1/live-data/quote?${qs.toString()}`,
+        token,
+      );
+      const orderBook = buildEtfOrderBookFromQuotePayload(payload, c);
+      const ohlc = parseGrowwOhlcField(payload.ohlc);
+      const lastPrice =
+        orderBook?.lastPrice ?? (ohlc.close && ohlc.close > 0 ? +ohlc.close.toFixed(2) : null);
+
+      const rawDayChg =
+        typeof payload.day_change === "number" && Number.isFinite(payload.day_change)
+          ? payload.day_change
+          : null;
+      const rawDayChgPct =
+        typeof payload.day_change_perc === "number" && Number.isFinite(payload.day_change_perc)
+          ? payload.day_change_perc
+          : null;
+      const prevClose =
+        lastPrice !== null && rawDayChg !== null
+          ? +(lastPrice - rawDayChg).toFixed(2)
+          : ohlc.close && ohlc.close > 0
+            ? ohlc.close
+            : lastPrice;
+      const dayChange =
+        rawDayChg !== null
+          ? +rawDayChg.toFixed(2)
+          : lastPrice !== null && prevClose !== null
+            ? +(lastPrice - prevClose).toFixed(2)
+            : null;
+      const dayChangePct =
+        rawDayChgPct !== null
+          ? +rawDayChgPct.toFixed(2)
+          : dayChange !== null && prevClose && prevClose > 0
+            ? +((dayChange / prevClose) * 100).toFixed(2)
+            : null;
+
+      return { lastPrice, prevClose, dayChange, dayChangePct, orderBook };
+    } catch (err) {
+      if (err instanceof GrowwAuthError) throw err;
+    }
+  }
+
+  return {
+    lastPrice: null,
+    prevClose: null,
+    dayChange: null,
+    dayChangePct: null,
+    orderBook: null,
+  };
+}
+
+async function fetchGrowwDailyHistoryChunked(
+  etf: EtfListing,
+  istDateStr: string,
+  token: string,
+): Promise<{
+  candles: EtfDailyCandle[];
   dataAvailableFrom: string | null;
   latestDate: string | null;
 }> {
-  const chunks10Y = buildDateRangeChunks(EARLIEST_UPSTOX_DAILY_DATE, todayIst, 10);
-  const v3Results = await Promise.all(
-    chunks10Y.map(async (chunk) => {
-      try {
-        const path = `/v3/historical-candle/${encodeURIComponent(instrumentKey)}/days/1/${chunk.toDate}/${chunk.fromDate}`;
-        const json = (await upstoxGet(path, token)) as { data?: { candles?: unknown[][] } };
-        return json?.data?.candles ?? [];
-      } catch (err) {
-        if (err instanceof UpstoxAuthError) throw err;
-        return [];
-      }
-    }),
-  );
+  const target = {
+    exchange: etf.primaryExchange,
+    tradingSymbol: etf.primaryTradingSymbol,
+    growwSymbol: etf.primaryGrowwSymbol,
+  };
+  // Scan backward from newest 2-year chunk cleanly within Groww 1,080-day per-request cap
+  const chunksDesc = buildDateRangeChunks(EARLIEST_DAILY_DATE, istDateStr, 2).reverse();
+  const collected: unknown[][][] = [];
+  let consecutiveEmptyBeforeData = 0;
 
-  const mergedV3 = mergeDailyOhlcvCandles(v3Results);
-  if (mergedV3.candles.length > 0) {
-    return mergedV3;
-  }
-
-  // Fallback to Upstox V2 daily candles (1-year chunks) if V3 returned empty
-  const chunks1Y = buildDateRangeChunks(EARLIEST_UPSTOX_DAILY_DATE, todayIst, 1).reverse();
-  const v2RawArrays: unknown[][][] = [];
-  for (let i = 0; i < chunks1Y.length; i += 4) {
-    const wave = chunks1Y.slice(i, i + 4);
+  for (let i = 0; i < chunksDesc.length; i += 3) {
+    const wave = chunksDesc.slice(i, i + 3);
     const waveArrays = await Promise.all(
       wave.map(async (chunk) => {
+        const startTime = `${chunk.fromDate} 09:00:00`;
+        const endTime = `${chunk.toDate} 15:35:00`;
         try {
-          const path = `/v2/historical-candle/${encodeURIComponent(instrumentKey)}/day/${chunk.toDate}/${chunk.fromDate}`;
-          const json = (await upstoxGet(path, token)) as { data?: { candles?: unknown[][] } };
-          return json?.data?.candles ?? [];
+          const qsV2 = new URLSearchParams({
+            exchange: target.exchange,
+            segment: "CASH",
+            groww_symbol: target.growwSymbol,
+            start_time: startTime,
+            end_time: endTime,
+            candle_interval: "1day",
+          });
+          const res = await growwApiGetJson<{ candles?: unknown[][] }>(
+            `https://api.groww.in/v1/historical/candles?${qsV2.toString()}`,
+            token,
+          );
+          if (Array.isArray(res?.candles) && res.candles.length > 0) {
+            return res.candles;
+          }
         } catch (err) {
-          if (err instanceof UpstoxAuthError) throw err;
+          if (err instanceof GrowwAuthError) throw err;
+        }
+
+        // Clean fallback to Groww /v1/historical/candle/range if needed
+        try {
+          const qsV1 = new URLSearchParams({
+            exchange: target.exchange,
+            segment: "CASH",
+            trading_symbol: target.tradingSymbol,
+            start_time: startTime,
+            end_time: endTime,
+            interval_in_minutes: "1440",
+          });
+          const res = await growwApiGetJson<{ candles?: unknown[][] }>(
+            `https://api.groww.in/v1/historical/candle/range?${qsV1.toString()}`,
+            token,
+          );
+          return Array.isArray(res?.candles) ? res.candles : [];
+        } catch (err) {
+          if (err instanceof GrowwAuthError) throw err;
           return [];
         }
       }),
     );
-    let anyInWave = false;
+
+    let waveHadData = false;
     for (const arr of waveArrays) {
       if (arr.length > 0) {
-        anyInWave = true;
-        v2RawArrays.push(arr);
+        waveHadData = true;
+        collected.push(arr);
       }
     }
-    // Once consecutive waves before listing return empty, stop scanning back to 2000
-    if (!anyInWave && v2RawArrays.length > 0) break;
+    if (waveHadData) {
+      consecutiveEmptyBeforeData = 0;
+    } else if (collected.length > 0) {
+      consecutiveEmptyBeforeData++;
+      if (consecutiveEmptyBeforeData >= 1) break;
+    }
   }
 
-  return mergeDailyOhlcvCandles(v2RawArrays);
+  return mergeGrowwCandles(collected, false);
+}
+
+async function fetchGrowwIntradayHistory(
+  etf: EtfListing,
+  timeframe: "live_1m" | "live_5m" | "live_15m",
+  token: string,
+): Promise<EtfDailyCandle[]> {
+  const { nowIstFormatted } = getIstClock();
+  const istStart = new Date(Date.now() - 3 * 86_400_000 + 5.5 * 3600 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  const startTime = `${istStart} 09:15:00`;
+  const candleInterval =
+    timeframe === "live_1m" ? "1minute" : timeframe === "live_5m" ? "5minute" : "15minute";
+  const intervalMins = timeframe === "live_1m" ? "1" : timeframe === "live_5m" ? "5" : "15";
+
+  try {
+    const qsV2 = new URLSearchParams({
+      exchange: etf.primaryExchange,
+      segment: "CASH",
+      groww_symbol: etf.primaryGrowwSymbol,
+      start_time: startTime,
+      end_time: nowIstFormatted,
+      candle_interval: candleInterval,
+    });
+    const res = await growwApiGetJson<{ candles?: unknown[][] }>(
+      `https://api.groww.in/v1/historical/candles?${qsV2.toString()}`,
+      token,
+    );
+    if (Array.isArray(res?.candles) && res.candles.length > 0) {
+      return mergeGrowwCandles([res.candles], true).candles;
+    }
+  } catch (err) {
+    if (err instanceof GrowwAuthError) throw err;
+  }
+
+  try {
+    const qsV1 = new URLSearchParams({
+      exchange: etf.primaryExchange,
+      segment: "CASH",
+      trading_symbol: etf.primaryTradingSymbol,
+      start_time: startTime,
+      end_time: nowIstFormatted,
+      interval_in_minutes: intervalMins,
+    });
+    const res = await growwApiGetJson<{ candles?: unknown[][] }>(
+      `https://api.groww.in/v1/historical/candle/range?${qsV1.toString()}`,
+      token,
+    );
+    if (Array.isArray(res?.candles) && res.candles.length > 0) {
+      return mergeGrowwCandles([res.candles], true).candles;
+    }
+  } catch (err) {
+    if (err instanceof GrowwAuthError) throw err;
+  }
+
+  return [];
 }
 
 /**
- * Returns the complete NSE + BSE ISIN-merged ETF catalog with live Upstox prices and any
- * already-discovered `dataAvailableFrom` dates. Fails closed if Upstox token is missing/rejected.
+ * Returns complete NSE + BSE ETF list merged by ISIN with live Groww LTP/day-change.
+ * Fails closed (`status: "GROWW_UNAVAILABLE"`) when Groww token is missing, expired, or rejected.
  */
-export async function getEtfListSnapshot(forceRefresh = false): Promise<EtfListSnapshot> {
-  const istDateStr = getIstDateStr();
-  const auth = await requireActiveUpstoxToken(forceRefresh);
+export async function getEtfListSnapshot(
+  forceRefresh = false,
+  request?: Request,
+): Promise<EtfListSnapshot> {
+  const { istDateStr } = getIstClock();
+  const auth = await requireActiveGrowwToken(forceRefresh, request);
   if (!auth.ok) {
     return {
       ok: false,
-      status: "UPSTOX_UNAVAILABLE",
+      status: "GROWW_UNAVAILABLE",
       error: auth.reason,
-      source: "Upstox API (Token Required)",
+      source: "Groww API (Token Required)",
       istDateStr,
       fetchedAtIso: new Date().toISOString(),
       totalCount: 0,
@@ -399,17 +584,16 @@ export async function getEtfListSnapshot(forceRefresh = false): Promise<EtfListS
   }
 
   try {
-    const catalog = await getMergedEtfCatalogForToday(istDateStr, forceRefresh);
-    const keys = catalog.map((e) => e.primaryInstrumentKey);
-    const quotesMap = await fetchBatchQuotesForKeys(keys, auth.token, forceRefresh);
+    const catalog = await getMergedGrowwEtfCatalogForToday(istDateStr, forceRefresh);
+    const quotesMap = await fetchBatchLtpOhlcForEtfs(catalog, auth.token, forceRefresh);
 
     const enriched: EtfListing[] = catalog.map((item) => {
       const q =
-        quotesMap.get(item.primaryInstrumentKey) ??
-        (item.bseInstrumentKey ? quotesMap.get(item.bseInstrumentKey) : undefined);
-      const cachedDetail = detailDailyCache.get(`${item.isin}:${istDateStr}`);
+        quotesMap.get(`${item.primaryExchange}_${item.primaryTradingSymbol}`) ??
+        (item.bseTradingSymbol ? quotesMap.get(`BSE_${item.bseTradingSymbol}`) : undefined);
+      const cachedHist = dailyHistoryCache.get(`${item.isin}:${istDateStr}`);
       const knownFrom =
-        cachedDetail?.snapshot.dataAvailableFrom ?? discoveredFromByIsin.get(item.isin) ?? null;
+        cachedHist?.dataAvailableFrom ?? discoveredFromByIsin.get(item.isin) ?? null;
 
       return {
         ...item,
@@ -424,14 +608,14 @@ export async function getEtfListSnapshot(forceRefresh = false): Promise<EtfListS
     return {
       ok: true,
       status: "OK",
-      source: "Upstox Official Instrument Master (NSE + BSE) & Quotes API",
+      source: "Groww Official Instrument Master (NSE + BSE) & Live Quotes API",
       istDateStr,
       fetchedAtIso: new Date().toISOString(),
       totalCount: enriched.length,
       etfs: enriched,
     };
   } catch (err) {
-    if (err instanceof UpstoxAuthError) {
+    if (err instanceof GrowwAuthError) {
       lastTokenProbe = {
         token: auth.token,
         ok: false,
@@ -440,9 +624,9 @@ export async function getEtfListSnapshot(forceRefresh = false): Promise<EtfListS
       };
       return {
         ok: false,
-        status: "UPSTOX_UNAVAILABLE",
+        status: "GROWW_UNAVAILABLE",
         error: err.message,
-        source: "Upstox API (Token Rejected)",
+        source: "Groww API (Token Rejected)",
         istDateStr,
         fetchedAtIso: new Date().toISOString(),
         totalCount: 0,
@@ -454,119 +638,122 @@ export async function getEtfListSnapshot(forceRefresh = false): Promise<EtfListS
 }
 
 /**
- * Fetches full on-demand daily OHLCV history from Upstox (chunked and cached once per IST trading day),
- * live quote header, and honest holdings status for a single ETF identified by ISIN.
+ * Fetches full Groww daily history (cached per trading day), live intraday graph (`1m`/`5m`/`15m`),
+ * and Live Order Block / Market Depth for a single ETF by ISIN or symbol.
  */
 export async function getEtfDetailSnapshot(
   rawIsin: string,
-  forceRefresh = false,
+  opts?: { forceRefresh?: boolean; timeframe?: string; request?: Request },
 ): Promise<EtfDetailSnapshot> {
-  const istDateStr = getIstDateStr();
+  const { istDateStr } = getIstClock();
   const isin = String(rawIsin ?? "")
     .trim()
     .toUpperCase();
+  const forceRefresh = Boolean(opts?.forceRefresh);
+  const tfRaw = String(opts?.timeframe ?? "").toLowerCase();
+  const intradayTimeframe: "live_1m" | "live_5m" | "live_15m" | null =
+    tfRaw === "live_1m" || tfRaw === "live_5m" || tfRaw === "live_15m" ? tfRaw : null;
 
-  const auth = await requireActiveUpstoxToken(forceRefresh);
+  const auth = await requireActiveGrowwToken(forceRefresh, opts?.request);
   if (!auth.ok) {
     return {
       ok: false,
-      status: "UPSTOX_UNAVAILABLE",
+      status: "GROWW_UNAVAILABLE",
       error: auth.reason,
-      source: "Upstox API (Token Required)",
+      source: "Groww API (Token Required)",
       istDateStr,
       cachedForDay: false,
       etf: null,
       dataAvailableFrom: null,
       latestDate: null,
       history: [],
+      intradayTimeframe,
+      intradayHistory: [],
+      orderBook: null,
       holdings: unavailableHoldingsResult(),
     };
   }
 
   try {
-    const catalog = await getMergedEtfCatalogForToday(istDateStr, false);
-    const base = catalog.find((e) => e.isin === isin || e.symbol === isin || e.altSymbol === isin);
+    const catalog = await getMergedGrowwEtfCatalogForToday(istDateStr, false);
+    const base = catalog.find(
+      (e) =>
+        e.isin === isin ||
+        e.symbol === isin ||
+        e.altSymbol === isin ||
+        e.primaryGrowwSymbol.toUpperCase() === isin,
+    );
     if (!base) {
       return {
         ok: false,
         status: "NOT_FOUND",
-        error: `No listed NSE/BSE ETF matched ISIN or symbol "${isin}".`,
-        source: "Upstox Official Instrument Master",
+        error: `No listed NSE/BSE ETF matched ISIN or symbol "${isin}" in Groww instrument master.`,
+        source: "Groww Official Instrument Master",
         istDateStr,
         cachedForDay: false,
         etf: null,
         dataAvailableFrom: null,
         latestDate: null,
         history: [],
+        intradayTimeframe,
+        intradayHistory: [],
+        orderBook: null,
         holdings: unavailableHoldingsResult(),
       };
     }
 
     const cacheKey = `${base.isin}:${istDateStr}`;
-    const existingCache = !forceRefresh ? detailDailyCache.get(cacheKey) : undefined;
-    const keysToFetch = [base.primaryInstrumentKey];
-    if (base.bseInstrumentKey && base.bseInstrumentKey !== base.primaryInstrumentKey) {
-      keysToFetch.push(base.bseInstrumentKey);
-    }
+    let dailyEntry = !forceRefresh ? dailyHistoryCache.get(cacheKey) : undefined;
+    const cachedForDay = Boolean(dailyEntry);
 
-    const liveQuotes = await fetchBatchQuotesForKeys(keysToFetch, auth.token, true);
-    const liveQ =
-      liveQuotes.get(base.primaryInstrumentKey) ??
-      (base.bseInstrumentKey ? liveQuotes.get(base.bseInstrumentKey) : undefined);
+    const [liveQuote, intradayHistory] = await Promise.all([
+      fetchSingleGrowwQuoteAndOrderBook(base, auth.token),
+      intradayTimeframe
+        ? fetchGrowwIntradayHistory(base, intradayTimeframe, auth.token)
+        : Promise.resolve([]),
+    ]);
 
-    if (existingCache) {
-      return {
-        ...existingCache.snapshot,
-        cachedForDay: true,
-        etf: {
-          ...existingCache.snapshot.etf!,
-          lastPrice: liveQ?.lastPrice ?? existingCache.snapshot.etf?.lastPrice ?? null,
-          prevClose: liveQ?.prevClose ?? existingCache.snapshot.etf?.prevClose ?? null,
-          dayChange: liveQ?.dayChange ?? existingCache.snapshot.etf?.dayChange ?? null,
-          dayChangePct: liveQ?.dayChangePct ?? existingCache.snapshot.etf?.dayChangePct ?? null,
-        },
+    if (!dailyEntry) {
+      const hist = await fetchGrowwDailyHistoryChunked(base, istDateStr, auth.token);
+      if (hist.dataAvailableFrom) {
+        await persistDiscoveredFromDate(base.isin, hist.dataAvailableFrom);
+      }
+      dailyEntry = {
+        istDateStr,
+        cachedAtMs: Date.now(),
+        candles: hist.candles,
+        dataAvailableFrom: hist.dataAvailableFrom,
+        latestDate: hist.latestDate,
       };
-    }
-
-    let hist = await fetchFullHistoryV3Chunked(base.primaryInstrumentKey, istDateStr, auth.token);
-    if (
-      hist.candles.length === 0 &&
-      base.bseInstrumentKey &&
-      base.bseInstrumentKey !== base.primaryInstrumentKey
-    ) {
-      hist = await fetchFullHistoryV3Chunked(base.bseInstrumentKey, istDateStr, auth.token);
-    }
-
-    if (hist.dataAvailableFrom) {
-      await persistDiscoveredFromDate(base.isin, hist.dataAvailableFrom);
+      dailyHistoryCache.set(cacheKey, dailyEntry);
     }
 
     const enrichedEtf: EtfListing = {
       ...base,
-      lastPrice: liveQ?.lastPrice ?? null,
-      prevClose: liveQ?.prevClose ?? null,
-      dayChange: liveQ?.dayChange ?? null,
-      dayChangePct: liveQ?.dayChangePct ?? null,
-      dataAvailableFrom: hist.dataAvailableFrom,
+      lastPrice: liveQuote.lastPrice,
+      prevClose: liveQuote.prevClose,
+      dayChange: liveQuote.dayChange,
+      dayChangePct: liveQuote.dayChangePct,
+      dataAvailableFrom: dailyEntry.dataAvailableFrom,
     };
 
-    const snapshot: EtfDetailSnapshot = {
+    return {
       ok: true,
       status: "OK",
-      source: "Upstox V3/V2 Historical Candles & Quotes API",
+      source: "Groww Market Data API (Live Quote, Depth & V2 Historical Candles)",
       istDateStr,
-      cachedForDay: false,
+      cachedForDay,
       etf: enrichedEtf,
-      dataAvailableFrom: hist.dataAvailableFrom,
-      latestDate: hist.latestDate,
-      history: hist.candles,
+      dataAvailableFrom: dailyEntry.dataAvailableFrom,
+      latestDate: dailyEntry.latestDate,
+      history: dailyEntry.candles,
+      intradayTimeframe,
+      intradayHistory,
+      orderBook: liveQuote.orderBook,
       holdings: unavailableHoldingsResult(),
     };
-
-    detailDailyCache.set(cacheKey, { istDateStr, cachedAtMs: Date.now(), snapshot });
-    return snapshot;
   } catch (err) {
-    if (err instanceof UpstoxAuthError) {
+    if (err instanceof GrowwAuthError) {
       lastTokenProbe = {
         token: auth.token,
         ok: false,
@@ -575,15 +762,18 @@ export async function getEtfDetailSnapshot(
       };
       return {
         ok: false,
-        status: "UPSTOX_UNAVAILABLE",
+        status: "GROWW_UNAVAILABLE",
         error: err.message,
-        source: "Upstox API (Token Rejected)",
+        source: "Groww API (Token Rejected)",
         istDateStr,
         cachedForDay: false,
         etf: null,
         dataAvailableFrom: null,
         latestDate: null,
         history: [],
+        intradayTimeframe,
+        intradayHistory: [],
+        orderBook: null,
         holdings: unavailableHoldingsResult(),
       };
     }

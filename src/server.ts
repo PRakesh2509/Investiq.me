@@ -8,11 +8,13 @@ import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
 import { Route as AdminUpstoxRoute } from "./routes/api/admin/upstox";
+import { Route as AdminGrowwRoute } from "./routes/api/admin/groww";
 import { Route as AdminKeysRoute } from "./routes/api/admin/keys";
 import { Route as AdminMarketDataRoute } from "./routes/api/admin/market-data";
 import { Route as AdminSessionRoute } from "./routes/api/admin/session";
 import { Route as AiTradesRoute } from "./routes/api/ai-trades";
 import { Route as UpstoxStatusRoute } from "./routes/api/upstox/status";
+import { Route as GrowwStatusRoute } from "./routes/api/groww/status";
 import { Route as UpstoxLoginRoute } from "./routes/api/upstox/login";
 import { Route as UpstoxCallbackRoute } from "./routes/api/upstox/callback";
 import { Route as UpstoxNotifierRoute } from "./routes/api/upstox/notifier";
@@ -64,11 +66,13 @@ import { Route as V1TradesOrderRoute } from "./routes/api/v1/trades/order";
 
 const ALL_API_ROUTES: ApiRouteDefinition[] = [
   AdminUpstoxRoute,
+  AdminGrowwRoute,
   AdminKeysRoute,
   AdminMarketDataRoute,
   AdminSessionRoute,
   AiTradesRoute,
   UpstoxStatusRoute,
+  GrowwStatusRoute,
   UpstoxLoginRoute,
   UpstoxCallbackRoute,
   UpstoxNotifierRoute,

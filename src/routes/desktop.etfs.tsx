@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Link, Navigate, useParams } from "react-router";
+import { Link } from "react-router";
 import {
   ArrowDown,
   ArrowDownRight,
@@ -31,6 +31,7 @@ const PAGE_SIZE = 50;
 
 async function fetchEtfsList(forceRefresh = false): Promise<EtfListSnapshot> {
   const res = await fetch(`/api/etfs/list${forceRefresh ? "?refresh=1" : ""}`, {
+    credentials: "same-origin",
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
@@ -46,14 +47,9 @@ function fmtInr(v: number | null): string {
   return `₹${v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export function RedirectToEtfDetail() {
-  const { isin = "" } = useParams<{ isin: string }>();
-  return <Navigate to={`/desktop/etfs/${encodeURIComponent(isin)}`} replace />;
-}
-
 export default function EtfsPage() {
   useEffect(() => {
-    document.title = "ETFs — InvestIQ";
+    document.title = "ETFs (Groww Live) — InvestIQ";
   }, []);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -65,8 +61,8 @@ export default function EtfsPage() {
   const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["etfs-list", forceNonce],
     queryFn: () => fetchEtfsList(forceNonce > 0),
-    refetchInterval: 60_000,
-    staleTime: 30_000,
+    refetchInterval: 30_000,
+    staleTime: 15_000,
   });
 
   const handleSort = (col: SortColumn) => {
@@ -136,7 +132,6 @@ export default function EtfsPage() {
           break;
       }
       if (cmp === 0) return a.symbol.localeCompare(b.symbol);
-      // Keep missing numeric / date values at the bottom regardless of sort direction
       if (
         (sortCol === "lastPrice" && (a.lastPrice === null || b.lastPrice === null)) ||
         (sortCol === "dayChangePct" && (a.dayChangePct === null || b.dayChangePct === null)) ||
@@ -203,14 +198,14 @@ export default function EtfsPage() {
             <TrendingUp className="h-5 w-5 text-primary" />
             <h1 className="font-display text-3xl font-semibold">Indian ETFs</h1>
             {data?.status === "OK" && (
-              <span className="rounded-full border border-primary/35 bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums">
-                {data.totalCount} Listed ETFs (NSE &amp; BSE)
+              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-400 tabular-nums">
+                {data.totalCount} Listed ETFs · Groww Live
               </span>
             )}
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            All NSE &amp; BSE Exchange-Traded Funds from Upstox Instrument Master, merged by ISIN
-            with live quotes and on-demand daily OHLCV history.
+            All NSE &amp; BSE Exchange-Traded Funds from Groww Instrument Master merged by ISIN —
+            powered by your Groww Access Token (concurrent with Upstox).
           </p>
         </div>
 
@@ -224,7 +219,7 @@ export default function EtfsPage() {
           className="inline-flex h-9 items-center gap-1.5 self-start rounded-lg border border-border bg-surface/60 px-3 text-xs font-medium hover:bg-accent cursor-pointer disabled:opacity-60"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-          Sync Upstox Quotes
+          Sync Groww Quotes
         </button>
       </div>
 
@@ -236,23 +231,23 @@ export default function EtfsPage() {
         </div>
       )}
 
-      {/* Upstox Token Missing / Rejected State (Fail-Closed) */}
-      {!isLoading && (error || data?.status === "UPSTOX_UNAVAILABLE") && (
+      {/* Fail-Closed Groww Token Missing / Rejected State */}
+      {!isLoading && (error || data?.status === "GROWW_UNAVAILABLE") && (
         <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-6 space-y-3">
           <div className="flex items-start gap-3">
             <ShieldAlert className="h-5 w-5 shrink-0 text-destructive mt-0.5" />
             <div className="space-y-1.5">
               <h2 className="font-display text-base font-semibold text-destructive">
-                Upstox Market Data Unavailable
+                Groww ETF Market Data Unavailable
               </h2>
               <p className="text-sm text-foreground/90">
                 {data?.error ??
                   (error as Error)?.message ??
-                  "Upstox access token is missing or rejected."}
+                  "Groww Access Token is missing or expired."}
               </p>
               <p className="text-xs text-muted-foreground">
-                No fallback or cached ETF list is shown while Upstox authentication is unavailable.
-                Sign in to Admin Panel -&gt; API Keys to connect a valid Upstox Access Token.
+                Paste today&apos;s Groww Access Token in Admin Panel -&gt; API Keys (valid daily
+                until 06:00 AM IST alongside your active Upstox key).
               </p>
             </div>
           </div>
@@ -261,7 +256,7 @@ export default function EtfsPage() {
               to="/desktop/admin"
               className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20"
             >
-              Open Admin Panel
+              Open Admin Panel (Connect Groww ETFs)
             </Link>
           </div>
         </div>
@@ -270,7 +265,6 @@ export default function EtfsPage() {
       {/* Main ETF List Table */}
       {!isLoading && data?.status === "OK" && (
         <div className="space-y-4">
-          {/* Search & Count Strip */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative w-full max-w-md">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -297,11 +291,10 @@ export default function EtfsPage() {
                 {searchQuery.trim() ? "matching" : "merged ISIN"} ETFs
               </span>
               <span className="hidden sm:inline">·</span>
-              <span>Source: Upstox Instrument Master ({data.istDateStr})</span>
+              <span>Source: Groww Instrument Master ({data.istDateStr})</span>
             </div>
           </div>
 
-          {/* Table */}
           <div className="overflow-x-auto rounded-2xl border border-border bg-surface/60 shadow-elegant">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border bg-surface/90">
@@ -322,7 +315,7 @@ export default function EtfsPage() {
                       colSpan={7}
                       className="px-4 py-10 text-center text-sm text-muted-foreground"
                     >
-                      No ETFs matched "{searchQuery}".
+                      No ETFs matched &quot;{searchQuery}&quot;.
                     </td>
                   </tr>
                 ) : (
@@ -396,9 +389,9 @@ export default function EtfsPage() {
                             <Link
                               to={`/desktop/etfs/${encodeURIComponent(etf.isin)}`}
                               className="text-primary/80 hover:text-primary hover:underline"
-                              title="Daily OHLCV fetched & cached on demand"
+                              title="Daily history & live graph loaded on demand from Groww"
                             >
-                              Fetch on open
+                              Open for live &amp; history
                             </Link>
                           )}
                         </td>
@@ -410,7 +403,6 @@ export default function EtfsPage() {
             </table>
           </div>
 
-          {/* Pagination Controls */}
           {totalPages > 1 && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 px-4 py-2.5 text-xs">
               <span className="text-muted-foreground tabular-nums">

@@ -19,10 +19,12 @@ import {
   ensureUpstoxCredentialsLoaded,
   getUnifiedUpstoxStatus,
 } from "./upstox-token-store.server.ts";
+import { ensureGrowwCredentialsLoaded, getUnifiedGrowwStatus } from "./groww-token-store.server.ts";
 
 export interface UnifiedSystemStatus {
   ok: true;
   upstoxMarketDataApi: "CONNECTED" | "DISCONNECTED";
+  growwEtfDataApi: "CONNECTED" | "DISCONNECTED";
   marketDataProvider: "CONNECTED" | "DISCONNECTED";
   quantEngine: "RUNNING" | "STOPPED";
   greeksEngine: "VALID" | "INVALID INPUTS";
@@ -40,6 +42,14 @@ export interface UnifiedSystemStatus {
     expiresAtIst: string | null;
     statusCode: string;
     lastMarketDataAt: string | null;
+    lastError: string | null;
+  };
+  groww: {
+    connected: boolean;
+    configured: boolean;
+    authStatus: string;
+    expiresAtIst: string | null;
+    maskedToken: string | null;
     lastError: string | null;
   };
   marketData: ReturnType<typeof getMarketDataProviderStatus>;
@@ -64,18 +74,26 @@ export async function resolveUnifiedSystemStatus(opts?: {
   probeGreeks?: boolean;
   instrument?: string;
 }): Promise<UnifiedSystemStatus> {
-  await Promise.all([ensureUpstoxCredentialsLoaded(), ensureMarketDataProviderLoaded()]);
+  await Promise.all([
+    ensureUpstoxCredentialsLoaded(),
+    ensureGrowwCredentialsLoaded(),
+    ensureMarketDataProviderLoaded(),
+  ]);
   const upstox = getUnifiedUpstoxStatus();
+  const groww = getUnifiedGrowwStatus();
   const marketData = getMarketDataProviderStatus();
 
   const upstoxMarketDataApi: "CONNECTED" | "DISCONNECTED" =
     upstox.connected && !upstox.isExpired ? "CONNECTED" : "DISCONNECTED";
+  const growwEtfDataApi: "CONNECTED" | "DISCONNECTED" =
+    groww.connected && !groww.isExpired ? "CONNECTED" : "DISCONNECTED";
   const marketDataProvider: "CONNECTED" | "DISCONNECTED" =
     marketData.connected || upstoxMarketDataApi === "CONNECTED" ? "CONNECTED" : "DISCONNECTED";
 
   let pythonReachable = false;
-  const quantUrl =
-    (readEnv("QUANT_ENGINE_URL") || readEnv("QUANT_BACKEND_URL"))?.trim().replace(/\/+$/, "");
+  const quantUrl = (readEnv("QUANT_ENGINE_URL") || readEnv("QUANT_BACKEND_URL"))
+    ?.trim()
+    .replace(/\/+$/, "");
   if (quantUrl) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 1200) : null;
@@ -144,6 +162,7 @@ export async function resolveUnifiedSystemStatus(opts?: {
   return {
     ok: true,
     upstoxMarketDataApi,
+    growwEtfDataApi,
     marketDataProvider,
     quantEngine,
     greeksEngine: greeks.status,
@@ -162,6 +181,14 @@ export async function resolveUnifiedSystemStatus(opts?: {
       statusCode: upstox.statusCode,
       lastMarketDataAt: upstox.lastMarketDataAt,
       lastError: upstox.lastError,
+    },
+    groww: {
+      connected: groww.connected,
+      configured: groww.configured,
+      authStatus: groww.authStatus,
+      expiresAtIst: groww.validUntil,
+      maskedToken: groww.maskedToken,
+      lastError: groww.lastError,
     },
     marketData,
     quant: {

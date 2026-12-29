@@ -2,9 +2,9 @@
 /**
  * CI / Pre-commit Policy Guardrail:
  * 1. Enforces ZERO Yahoo Finance hosts or modules anywhere in source/tests.
- * 2. Enforces ZERO Dhan or Groww market data provider code in active source/tests
- *    (historical append-only SQL migration files dated <= 20261203* remain untouched).
- * 3. Verifies Upstox personal-data exclusion allowlists exist cleanly in both TS & Python.
+ * 2. Enforces ZERO Dhan market data provider code in active source/tests.
+ * 3. Permits dual concurrent market-data-only providers: Upstox (Stocks/F&O) & Groww (ETFs),
+ *    while blocking any personal account, Demat holdings, portfolio, or order execution URLs.
  */
 
 import fs from "node:fs";
@@ -13,17 +13,12 @@ import path from "node:path";
 const ROOT = process.cwd();
 
 const SCAN_DIRS = ["src", "quant-engine", "scripts", ".github"];
-const ALLOWED_LEGACY_FILES = new Set([
-  "scripts/assert-upstox-policy.mjs",
-]);
+const ALLOWED_LEGACY_FILES = new Set(["scripts/assert-upstox-policy.mjs"]);
 
 const FORBIDDEN_PATTERNS = [
   { name: "Yahoo Finance URL", regex: /query[12]?\.finance\.yahoo\.com/i },
   { name: "Yahoo Python library", regex: /\byfinance\b/i },
   { name: "DhanHQ API host", regex: /api\.dhan\.co/i },
-  { name: "Groww API host", regex: /api\.groww\.in|growwapi-assets\.groww\.in/i },
-  { name: "Groww SDK package", regex: /\bgrowwapi\b/i },
-  { name: "Groww branding leak", regex: /\bgroww\b/i },
 ];
 
 const UPSTOX_PERSONAL_LEAKS = [
@@ -31,6 +26,11 @@ const UPSTOX_PERSONAL_LEAKS = [
   /api\.upstox\.com\/v\d+\/portfolio\b/i,
   /api\.upstox\.com\/v\d+\/order\b/i,
   /api\.upstox\.com\/v\d+\/charges\b/i,
+  /api\.groww\.in\/v\d+\/user\b/i,
+  /api\.groww\.in\/v\d+\/holdings\b/i,
+  /api\.groww\.in\/v\d+\/portfolio\b/i,
+  /api\.groww\.in\/v\d+\/orders\b/i,
+  /api\.groww\.in\/v\d+\/margin\b/i,
 ];
 
 const IGNORE_DIRS = new Set([

@@ -9,16 +9,16 @@ export const Route = defineApiRoute("/api/etfs/list")({
       GET: async ({ request }) => {
         try {
           const force = new URL(request.url).searchParams.get("refresh") === "1";
-          const data = await getEtfListSnapshot(force);
+          const data = await getEtfListSnapshot(force, request);
           return Response.json(data, {
-            status: data.status === "UPSTOX_UNAVAILABLE" ? 503 : 200,
+            status: data.status === "GROWW_UNAVAILABLE" ? 503 : 200,
             headers: NO_STORE,
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           console.error("[api/etfs/list]", msg);
           return Response.json(
-            { ok: false, status: "UPSTOX_UNAVAILABLE", error: msg, totalCount: 0, etfs: [] },
+            { ok: false, status: "GROWW_UNAVAILABLE", error: msg, totalCount: 0, etfs: [] },
             { status: 500, headers: NO_STORE },
           );
         }

@@ -9,8 +9,8 @@ import TerminalPage from "./routes/desktop.terminal";
 import FnoIndiaPage from "./routes/desktop.fno-india";
 import FnoUsaPage from "./routes/desktop.fno-usa";
 import OptionChainPage from "./routes/desktop.option-chain";
-import EtfsPage, { RedirectToEtfDetail } from "./routes/desktop.etfs";
-import EtfDetailPage from "./routes/desktop.etfs.$isin";
+import EtfsPage from "./routes/desktop.etfs";
+import EtfDetailPage, { RedirectToEtfDetailFromRoot } from "./routes/desktop.etfs.$isin";
 import IPOTracker from "./routes/desktop.ipos";
 import SectorPage from "./routes/desktop.sector.$name";
 import AdminPanel from "./routes/desktop.admin";
@@ -31,7 +31,7 @@ export const router = createBrowserRouter([
       },
       {
         path: "etfs/:isin",
-        element: <RedirectToEtfDetail />,
+        element: <RedirectToEtfDetailFromRoot />,
       },
       {
         path: "desktop",

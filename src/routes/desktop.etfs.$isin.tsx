@@ -8,8 +8,10 @@ import {
   type IChartApi,
   type ISeriesApi,
   type Time,
+  type UTCTimestamp,
 } from "lightweight-charts";
 import {
+  Activity,
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
@@ -21,21 +23,48 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, Navigate, useParams } from "react-router";
 import { useTheme } from "@/context/ThemeContext";
 import {
   sliceCandlesForRange,
   type EtfDailyCandle,
   type EtfDetailSnapshot,
+  type EtfOrderBook,
   type EtfRangeKey,
 } from "@/lib/etfs";
 
-const RANGES: readonly EtfRangeKey[] = ["1M", "6M", "1Y", "5Y", "Max"];
+const LIVE_RANGES: readonly EtfRangeKey[] = ["LIVE_1M", "LIVE_5M", "LIVE_15M"];
+const HIST_RANGES: readonly EtfRangeKey[] = ["1M", "6M", "1Y", "5Y", "Max"];
 
-async function fetchEtfDetail(isin: string, forceRefresh = false): Promise<EtfDetailSnapshot> {
+const RANGE_LABELS: Record<EtfRangeKey, string> = {
+  LIVE_1M: "Live 1m",
+  LIVE_5M: "Live 5m",
+  LIVE_15M: "Live 15m",
+  "1M": "1M",
+  "6M": "6M",
+  "1Y": "1Y",
+  "5Y": "5Y",
+  Max: "Max",
+};
+
+function timeframeQueryFor(range: EtfRangeKey): string | undefined {
+  if (range === "LIVE_1M") return "live_1m";
+  if (range === "LIVE_5M") return "live_5m";
+  if (range === "LIVE_15M") return "live_15m";
+  return undefined;
+}
+
+async function fetchEtfDetail(
+  isin: string,
+  range: EtfRangeKey,
+  forceRefresh = false,
+): Promise<EtfDetailSnapshot> {
   const qs = new URLSearchParams({ isin });
+  const tf = timeframeQueryFor(range);
+  if (tf) qs.set("timeframe", tf);
   if (forceRefresh) qs.set("refresh", "1");
   const res = await fetch(`/api/etfs/detail?${qs.toString()}`, {
+    credentials: "same-origin",
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
@@ -51,12 +80,30 @@ function fmtInr(v: number | null | undefined, dp = 2): string {
   return `₹${v.toLocaleString("en-IN", { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
 }
 
+function fmtIstClock(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  try {
+    return (
+      new Date(iso).toLocaleString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }) + " IST"
+    );
+  } catch {
+    return iso;
+  }
+}
+
 function EtfOhlcvChart({
   bars,
+  isIntraday,
   theme,
   onHover,
 }: {
   bars: EtfDailyCandle[];
+  isIntraday: boolean;
   theme: "light" | "dark";
   onHover: (bar: EtfDailyCandle | null) => void;
 }) {
@@ -151,6 +198,8 @@ function EtfOhlcvChart({
       },
       timeScale: {
         borderColor: isLight ? "rgba(16, 24, 38, 0.14)" : "#202830",
+        timeVisible: isIntraday,
+        secondsVisible: false,
       },
     });
     candle.applyOptions({
@@ -161,7 +210,7 @@ function EtfOhlcvChart({
       wickUpColor: isLight ? "#0b8a63" : "#2dd49e",
       wickDownColor: isLight ? "#c43636" : "#ff6b6b",
     });
-  }, [isLight]);
+  }, [isLight, isIntraday]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -169,85 +218,286 @@ function EtfOhlcvChart({
     const volume = volumeSeriesRef.current;
     if (!chart || !candle || !volume) return;
 
-    const candleData = bars.map((b) => ({
-      time: b.date as Time,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-    }));
-    const volumeData = bars.map((b) => ({
-      time: b.date as Time,
-      value: b.volume,
-      color:
-        b.close >= b.open
-          ? isLight
-            ? "rgba(11, 138, 99, 0.28)"
-            : "rgba(45, 212, 158, 0.28)"
-          : isLight
-            ? "rgba(196, 54, 54, 0.28)"
-            : "rgba(255, 107, 107, 0.28)",
-    }));
+    const IST_SHIFT_SEC = 19_800;
+    const keyMap = new Map<string | number, EtfDailyCandle>();
+
+    const candleData = bars.map((b) => {
+      const t: Time = isIntraday ? ((b.time + IST_SHIFT_SEC) as UTCTimestamp) : (b.date as Time);
+      keyMap.set(typeof t === "number" ? t : String(t), b);
+      return {
+        time: t,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      };
+    });
+
+    const volumeData = bars.map((b) => {
+      const t: Time = isIntraday ? ((b.time + IST_SHIFT_SEC) as UTCTimestamp) : (b.date as Time);
+      return {
+        time: t,
+        value: b.volume,
+        color:
+          b.close >= b.open
+            ? isLight
+              ? "rgba(11, 138, 99, 0.28)"
+              : "rgba(45, 212, 158, 0.28)"
+            : isLight
+              ? "rgba(196, 54, 54, 0.28)"
+              : "rgba(255, 107, 107, 0.28)",
+      };
+    });
 
     candle.setData(candleData);
     volume.setData(volumeData);
     chart.timeScale().fitContent();
 
-    const byDate = new Map(bars.map((b) => [b.date, b]));
     const handler = (param: { time?: Time }) => {
-      if (!param.time || typeof param.time !== "string") {
+      if (param.time === undefined) {
         onHover(null);
         return;
       }
-      onHover(byDate.get(param.time) ?? null);
+      const lookupKey = typeof param.time === "number" ? param.time : String(param.time);
+      onHover(keyMap.get(lookupKey) ?? null);
     };
     chart.subscribeCrosshairMove(handler);
     return () => {
       chart.unsubscribeCrosshairMove(handler);
     };
-  }, [bars, isLight, onHover]);
+  }, [bars, isIntraday, isLight, onHover]);
 
   return <div ref={containerRef} className="w-full h-[360px]" />;
+}
+
+function LiveOrderBlockCard({ orderBook }: { orderBook: EtfOrderBook | null }) {
+  if (!orderBook) {
+    return (
+      <div className="rounded-2xl border border-border bg-surface/60 p-5 shadow-elegant">
+        <div className="flex items-center justify-between border-b border-border/70 pb-3">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-primary" />
+            <h2 className="font-display text-base font-semibold">
+              Live Order Block &amp; Market Depth (Groww Top-5)
+            </h2>
+          </div>
+          <span className="text-xs text-muted-foreground">Depth awaiting market ticks</span>
+        </div>
+        <p className="mt-4 text-xs text-muted-foreground">
+          Order book bids/asks appear when Groww returns live market depth for this ETF.
+        </p>
+      </div>
+    );
+  }
+
+  const maxLevelQty = Math.max(
+    1,
+    ...orderBook.buy.map((b) => b.quantity),
+    ...orderBook.sell.map((s) => s.quantity),
+  );
+  const totalCombined = orderBook.totalBuyQty + orderBook.totalSellQty;
+  const buyPct = totalCombined > 0 ? (orderBook.totalBuyQty / totalCombined) * 100 : 50;
+  const sellPct = 100 - buyPct;
+  const rowsCount = Math.max(5, orderBook.buy.length, orderBook.sell.length);
+
+  return (
+    <div className="rounded-2xl border border-border bg-surface/60 p-5 space-y-4 shadow-elegant">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
+        <div className="flex items-center gap-2">
+          <Activity className="h-4 w-4 text-primary" />
+          <h2 className="font-display text-base font-semibold">
+            Live Order Block &amp; Market Depth (Groww Top-5)
+          </h2>
+          <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-400">
+            LIVE · {orderBook.exchange}
+          </span>
+        </div>
+        <div className="text-[11px] font-mono text-muted-foreground">
+          Updated {fmtIstClock(orderBook.timestampIso)}
+        </div>
+      </div>
+
+      {/* Execution & Circuit Telemetry */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
+        <div className="rounded-xl border border-border/60 bg-background/50 p-2.5">
+          <div className="text-[10px] uppercase text-muted-foreground">Best Bid / Ask</div>
+          <div className="mt-1 font-mono font-semibold tabular-nums">
+            {fmtInr(orderBook.bestBid)} / {fmtInr(orderBook.bestAsk)}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border/60 bg-background/50 p-2.5">
+          <div className="text-[10px] uppercase text-muted-foreground">Bid-Ask Spread</div>
+          <div className="mt-1 font-mono font-semibold tabular-nums">
+            {orderBook.spread !== null
+              ? `₹${orderBook.spread.toFixed(2)} (${orderBook.spreadPct?.toFixed(2) ?? "—"}%)`
+              : "—"}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border/60 bg-background/50 p-2.5">
+          <div className="text-[10px] uppercase text-muted-foreground">VWAP / Avg Price</div>
+          <div className="mt-1 font-mono font-semibold tabular-nums">
+            {fmtInr(orderBook.avgPrice)}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border/60 bg-background/50 p-2.5">
+          <div className="text-[10px] uppercase text-muted-foreground">Last Trade Qty</div>
+          <div className="mt-1 font-mono font-semibold tabular-nums">
+            {orderBook.lastTradeQty !== null ? orderBook.lastTradeQty.toLocaleString("en-IN") : "—"}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border/60 bg-background/50 p-2.5">
+          <div className="text-[10px] uppercase text-muted-foreground">Circuit Band</div>
+          <div className="mt-1 font-mono text-[11px] tabular-nums">
+            {fmtInr(orderBook.lowerCircuit)} – {fmtInr(orderBook.upperCircuit)}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border/60 bg-background/50 p-2.5">
+          <div className="text-[10px] uppercase text-muted-foreground">Volume</div>
+          <div className="mt-1 font-mono font-semibold tabular-nums">
+            {orderBook.volume !== null ? orderBook.volume.toLocaleString("en-IN") : "—"}
+          </div>
+        </div>
+      </div>
+
+      {/* Buy / Sell Imbalance Bar */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+          <span className="text-success font-semibold">
+            Buy Qty: {orderBook.totalBuyQty.toLocaleString("en-IN")} ({buyPct.toFixed(1)}%)
+          </span>
+          {orderBook.imbalancePct !== null && (
+            <span className="text-[11px] text-muted-foreground">
+              Imbalance: {orderBook.imbalancePct >= 0 ? "+" : ""}
+              {orderBook.imbalancePct.toFixed(1)}%
+            </span>
+          )}
+          <span className="text-destructive font-semibold">
+            Sell Qty: {orderBook.totalSellQty.toLocaleString("en-IN")} ({sellPct.toFixed(1)}%)
+          </span>
+        </div>
+        <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+          <div className="bg-emerald-500 transition-all" style={{ width: `${buyPct}%` }} />
+          <div className="bg-rose-500 transition-all" style={{ width: `${sellPct}%` }} />
+        </div>
+      </div>
+
+      {/* Top 5 Order Book Table */}
+      <div className="overflow-x-auto rounded-xl border border-border">
+        <table className="w-full text-xs font-mono tabular-nums">
+          <thead className="border-b border-border bg-surface/90 text-[10px] uppercase text-muted-foreground">
+            <tr>
+              <th className="px-3 py-2 text-left">Bid Qty</th>
+              <th className="px-3 py-2 text-right text-success">Bid Price</th>
+              <th className="px-3 py-2 text-left text-destructive border-l border-border">
+                Ask Price
+              </th>
+              <th className="px-3 py-2 text-right">Ask Qty</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/50">
+            {Array.from({ length: rowsCount }).map((_, idx) => {
+              const bid = orderBook.buy[idx];
+              const ask = orderBook.sell[idx];
+              const bidBarW = bid ? Math.max(4, Math.round((bid.quantity / maxLevelQty) * 100)) : 0;
+              const askBarW = ask ? Math.max(4, Math.round((ask.quantity / maxLevelQty) * 100)) : 0;
+              return (
+                <tr key={idx}>
+                  <td className="relative px-3 py-2 text-left">
+                    {bid && (
+                      <div
+                        className="pointer-events-none absolute inset-y-0 left-0 bg-emerald-500/12"
+                        style={{ width: `${bidBarW}%` }}
+                      />
+                    )}
+                    <span className="relative">
+                      {bid ? bid.quantity.toLocaleString("en-IN") : "—"}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 text-right font-semibold text-success">
+                    {bid ? fmtInr(bid.price) : "—"}
+                  </td>
+                  <td className="border-l border-border px-3 py-2 text-left font-semibold text-destructive">
+                    {ask ? fmtInr(ask.price) : "—"}
+                  </td>
+                  <td className="relative px-3 py-2 text-right">
+                    {ask && (
+                      <div
+                        className="pointer-events-none absolute inset-y-0 right-0 bg-rose-500/12"
+                        style={{ width: `${askBarW}%` }}
+                      />
+                    )}
+                    <span className="relative">
+                      {ask ? ask.quantity.toLocaleString("en-IN") : "—"}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function RedirectToEtfDetailFromRoot() {
+  const { isin = "" } = useParams<{ isin: string }>();
+  return <Navigate to={`/desktop/etfs/${encodeURIComponent(isin)}`} replace />;
 }
 
 export default function EtfDetailPage() {
   const { isin = "" } = useParams<{ isin: string }>();
   const { theme } = useTheme();
-  const [range, setRange] = useState<EtfRangeKey>("1Y");
+  const [range, setRange] = useState<EtfRangeKey>("LIVE_5M");
   const [forceNonce, setForceNonce] = useState(0);
   const [hoveredBar, setHoveredBar] = useState<EtfDailyCandle | null>(null);
 
+  const isIntraday = LIVE_RANGES.includes(range);
+
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ["etf-detail", isin.toUpperCase(), forceNonce],
-    queryFn: () => fetchEtfDetail(isin, forceNonce > 0),
+    queryKey: ["etf-detail", isin.toUpperCase(), timeframeQueryFor(range) ?? "daily", forceNonce],
+    queryFn: () => fetchEtfDetail(isin, range, forceNonce > 0),
     enabled: Boolean(isin.trim()),
-    staleTime: 10 * 60_000,
+    refetchInterval: 10_000, // Keep live quote, live graph, and live Order Block fresh
+    staleTime: 5_000,
   });
 
   useEffect(() => {
     if (data?.etf) {
-      document.title = `${data.etf.symbol} (${data.etf.isin}) — ETFs · InvestIQ`;
+      document.title = `${data.etf.symbol} (${data.etf.isin}) — Groww ETF Live · InvestIQ`;
     } else {
       document.title = "ETF Detail — InvestIQ";
     }
   }, [data?.etf]);
 
-  const sliced = useMemo(() => {
-    if (!data?.history?.length) {
-      return { bars: [], dataAvailableFrom: null, rangeClippedByHistory: false };
+  const chartSeries = useMemo(() => {
+    if (!data) {
+      return {
+        bars: [] as EtfDailyCandle[],
+        dataAvailableFrom: null,
+        rangeClippedByHistory: false,
+      };
     }
-    return sliceCandlesForRange(data.history, range);
-  }, [data?.history, range]);
+    if (isIntraday) {
+      return {
+        bars: data.intradayHistory ?? [],
+        dataAvailableFrom: data.dataAvailableFrom,
+        rangeClippedByHistory: false,
+      };
+    }
+    const histRange = range as "1M" | "6M" | "1Y" | "5Y" | "Max";
+    return sliceCandlesForRange(data.history ?? [], histRange);
+  }, [data, isIntraday, range]);
 
-  const latestBar = sliced.bars[sliced.bars.length - 1] ?? null;
+  const latestBar = chartSeries.bars[chartSeries.bars.length - 1] ?? null;
   const activeBar = hoveredBar ?? latestBar;
   const rangeChangePct = useMemo(() => {
-    if (sliced.bars.length < 2) return null;
-    const first = sliced.bars[0]!;
-    const last = sliced.bars[sliced.bars.length - 1]!;
+    if (chartSeries.bars.length < 2) return null;
+    const first = chartSeries.bars[0]!;
+    const last = chartSeries.bars[chartSeries.bars.length - 1]!;
     if (!(first.close > 0)) return null;
     return ((last.close - first.close) / first.close) * 100;
-  }, [sliced.bars]);
+  }, [chartSeries.bars]);
 
   const etf = data?.etf ?? null;
 
@@ -272,11 +522,10 @@ export default function EtfDetailPage() {
           className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface/60 px-3 py-1.5 text-xs font-medium hover:bg-accent cursor-pointer disabled:opacity-60"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-          Refresh Data
+          Sync Groww Live
         </button>
       </div>
 
-      {/* Loading */}
       {isLoading && (
         <div className="space-y-4">
           <div className="h-28 animate-pulse rounded-2xl border border-border bg-surface/60" />
@@ -284,23 +533,23 @@ export default function EtfDetailPage() {
         </div>
       )}
 
-      {/* Upstox Unavailable State (Fail-Closed) */}
-      {!isLoading && (error || data?.status === "UPSTOX_UNAVAILABLE") && (
+      {/* Fail-Closed Groww Token Missing / Rejected State */}
+      {!isLoading && (error || data?.status === "GROWW_UNAVAILABLE") && (
         <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-6 space-y-3">
           <div className="flex items-start gap-3">
             <ShieldAlert className="h-5 w-5 shrink-0 text-destructive mt-0.5" />
             <div className="space-y-1.5">
               <h1 className="font-display text-lg font-semibold text-destructive">
-                Upstox Market Data Unavailable
+                Groww ETF Market Data Unavailable
               </h1>
               <p className="text-sm text-foreground/90">
                 {data?.error ??
                   (error as Error)?.message ??
-                  "Upstox access token is missing or rejected."}
+                  "Groww Access Token is missing or rejected."}
               </p>
               <p className="text-xs text-muted-foreground">
-                Historical charts and quotes cannot be displayed without a valid Upstox Access
-                Token.
+                Live graph, historical candles, and Live Order Block depth require an active Groww
+                Access Token in Admin Panel -&gt; API Keys.
               </p>
             </div>
           </div>
@@ -308,12 +557,11 @@ export default function EtfDetailPage() {
             to="/desktop/admin"
             className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20"
           >
-            Open Admin Panel
+            Open Admin Panel (Connect Groww ETFs)
           </Link>
         </div>
       )}
 
-      {/* Unknown ISIN */}
       {!isLoading && data?.status === "NOT_FOUND" && (
         <div className="rounded-2xl border border-border bg-surface/60 p-6 space-y-2">
           <div className="flex items-center gap-2 text-warning">
@@ -324,7 +572,6 @@ export default function EtfDetailPage() {
         </div>
       )}
 
-      {/* Active ETF Header, OHLCV Chart & Holdings */}
       {!isLoading && data?.status === "OK" && etf && (
         <>
           {/* Header Card */}
@@ -351,6 +598,9 @@ export default function EtfDetailPage() {
                       {ex}
                     </span>
                   ))}
+                  <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                    Groww ETF Feed
+                  </span>
                 </div>
                 <h1 className="font-display text-2xl sm:text-3xl font-semibold text-foreground">
                   {etf.name}
@@ -384,12 +634,14 @@ export default function EtfDetailPage() {
             </div>
           </div>
 
-          {/* Historical Daily OHLCV Chart Card */}
+          {/* Live Intraday & Daily Historical OHLCV Chart Card */}
           <div className="rounded-2xl border border-border bg-surface/60 p-5 space-y-4 shadow-elegant">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-border/70 pb-3">
               <div className="space-y-1">
                 <h2 className="font-display text-base font-semibold text-foreground">
-                  Daily OHLCV Price History
+                  {isIntraday
+                    ? "Live Intraday OHLCV Graph (Groww)"
+                    : "Daily Historical OHLCV Graph (Groww)"}
                 </h2>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1 text-foreground">
@@ -403,13 +655,29 @@ export default function EtfDetailPage() {
                       <strong className="font-mono text-foreground">{data.latestDate}</strong>
                     </span>
                   )}
-                  <span>{data.cachedForDay ? "Cached for today IST" : "Synced fresh today"}</span>
+                  <span>
+                    {data.cachedForDay ? "Daily history cached today" : "Synced fresh today"}
+                  </span>
                 </div>
               </div>
 
-              {/* Range Buttons: 1M, 6M, 1Y, 5Y, Max */}
               <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-background/70 p-1">
-                {RANGES.map((r) => (
+                {LIVE_RANGES.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setRange(r)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                      range === r
+                        ? "bg-emerald-500 text-white"
+                        : "text-emerald-400 hover:bg-emerald-500/15"
+                    }`}
+                  >
+                    {RANGE_LABELS[r]}
+                  </button>
+                ))}
+                <span className="mx-0.5 h-4 w-px bg-border" />
+                {HIST_RANGES.map((r) => (
                   <button
                     key={r}
                     type="button"
@@ -420,28 +688,32 @@ export default function EtfDetailPage() {
                         : "text-muted-foreground hover:text-foreground hover:bg-accent"
                     }`}
                   >
-                    {r}
+                    {RANGE_LABELS[r]}
                   </button>
                 ))}
               </div>
             </div>
 
-            {sliced.rangeClippedByHistory && data.dataAvailableFrom && (
+            {chartSeries.rangeClippedByHistory && data.dataAvailableFrom && (
               <div className="flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3.5 py-2 text-xs text-muted-foreground">
                 <Info className="h-4 w-4 shrink-0 text-primary" />
                 <span>
-                  Upstox history for this ETF starts on{" "}
+                  Groww history for this ETF starts on{" "}
                   <strong className="font-mono text-foreground">{data.dataAvailableFrom}</strong>.
                   Showing all available history from that date (not extrapolated prior).
                 </span>
               </div>
             )}
 
-            {/* OHLCV Readout Strip */}
             {activeBar && (
               <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
                 <span className="text-muted-foreground">
-                  Date: <strong className="text-foreground">{activeBar.date}</strong>
+                  {isIntraday ? "Time:" : "Date:"}{" "}
+                  <strong className="text-foreground">
+                    {isIntraday
+                      ? fmtIstClock(new Date(activeBar.time * 1000).toISOString())
+                      : activeBar.date}
+                  </strong>
                 </span>
                 <span>
                   O: <strong className="text-foreground">{fmtInr(activeBar.open)}</strong>
@@ -463,23 +735,33 @@ export default function EtfDetailPage() {
                 </span>
                 {rangeChangePct !== null && (
                   <span className={rangeChangePct >= 0 ? "text-success" : "text-destructive"}>
-                    {range} Return: {rangeChangePct >= 0 ? "+" : ""}
+                    {RANGE_LABELS[range]} Return: {rangeChangePct >= 0 ? "+" : ""}
                     {rangeChangePct.toFixed(2)}%
                   </span>
                 )}
               </div>
             )}
 
-            {sliced.bars.length === 0 ? (
+            {chartSeries.bars.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border py-16 text-center text-sm text-muted-foreground">
-                Upstox returned zero daily OHLCV candles for this ETF instrument.
+                {isIntraday
+                  ? "No intraday candles returned yet for this ETF (switching to 1M/1Y shows daily history)."
+                  : "Groww returned zero daily OHLCV candles for this ETF instrument."}
               </div>
             ) : (
               <div className="overflow-hidden rounded-xl border border-border">
-                <EtfOhlcvChart bars={sliced.bars} theme={theme} onHover={setHoveredBar} />
+                <EtfOhlcvChart
+                  bars={chartSeries.bars}
+                  isIntraday={isIntraday}
+                  theme={theme}
+                  onHover={setHoveredBar}
+                />
               </div>
             )}
           </div>
+
+          {/* Live Order Block / Market Depth Panel */}
+          <LiveOrderBlockCard orderBook={data.orderBook} />
 
           {/* Constituent Holdings Section */}
           <div className="rounded-2xl border border-border bg-surface/60 p-5 space-y-4 shadow-elegant">
@@ -503,7 +785,7 @@ export default function EtfDetailPage() {
             {data.holdings.status === "UNAVAILABLE" || data.holdings.holdings.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-background/40 px-4 py-6 text-center space-y-1">
                 <p className="text-sm font-medium text-foreground">
-                  Holdings not available from Upstox
+                  Holdings not available from Groww Trading API
                 </p>
                 <p className="text-xs text-muted-foreground max-w-2xl mx-auto">
                   {data.holdings.note}

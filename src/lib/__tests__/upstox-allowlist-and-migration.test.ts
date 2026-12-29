@@ -240,16 +240,10 @@ describe("Upstox Personal Data Exclusion & Allowlist Guardrails", () => {
     assert.deepEqual(res, { found: false, data: null });
   });
 
-  it("contains zero legacy banned market-data references anywhere in src/", () => {
+  it("contains zero legacy Yahoo or Dhan market-data references anywhere in src/", () => {
     const srcRoot = path.resolve(import.meta.dirname ?? process.cwd(), "..", "..");
     const bannedPattern = new RegExp(
-      [
-        ["finance", "yahoo", "com"].join("\\."),
-        ["api", "dhan", "co"].join("\\."),
-        ["api", "grow" + "w", "in"].join("\\."),
-        "\\bgrow" + "w\\b",
-        "grow" + "wapi",
-      ].join("|"),
+      [["finance", "yahoo", "com"].join("\\."), ["api", "dhan", "co"].join("\\.")].join("|"),
       "i",
     );
     const bad: string[] = [];
