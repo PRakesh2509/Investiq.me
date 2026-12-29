@@ -64,13 +64,39 @@ export const Route = defineApiRoute("/api/admin/groww")({
         await ensureGrowwCredentialsLoaded(false, request);
         const existing = getGrowwCredentialsInternal();
 
-        const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : existing?.apiKey;
+        const hasInputToken =
+          typeof body.accessToken === "string" && body.accessToken.trim().length > 0;
+        const hasInputKeyPair =
+          typeof body.apiKey === "string" &&
+          body.apiKey.trim().length > 0 &&
+          ((typeof body.apiSecret === "string" && body.apiSecret.trim().length > 0) ||
+            (typeof body.totpSecret === "string" && body.totpSecret.trim().length > 0));
+
+        // Ensure replacing credentials switches mode cleanly instead of merging stale `env` keys/tokens
+        const apiKey =
+          hasInputToken && !body.apiKey
+            ? ""
+            : typeof body.apiKey === "string"
+              ? body.apiKey.trim()
+              : existing?.apiKey;
         const apiSecret =
-          typeof body.apiSecret === "string" ? body.apiSecret.trim() : existing?.apiSecret;
+          hasInputToken && !body.apiSecret
+            ? ""
+            : typeof body.apiSecret === "string"
+              ? body.apiSecret.trim()
+              : existing?.apiSecret;
         const totpSecret =
-          typeof body.totpSecret === "string" ? body.totpSecret.trim() : existing?.totpSecret;
+          hasInputToken && !body.totpSecret
+            ? ""
+            : typeof body.totpSecret === "string"
+              ? body.totpSecret.trim()
+              : existing?.totpSecret;
         const accessToken =
-          typeof body.accessToken === "string" ? body.accessToken.trim() : existing?.accessToken;
+          hasInputKeyPair && !hasInputToken
+            ? ""
+            : typeof body.accessToken === "string"
+              ? body.accessToken.trim()
+              : existing?.accessToken;
 
         const persistToStore = body.action !== "test";
         const res = await generateAndValidateGrowwToken({
@@ -81,8 +107,7 @@ export const Route = defineApiRoute("/api/admin/groww")({
           persistToStore,
         });
 
-        const setCookie =
-          persistToStore && res.ok ? await buildGrowwVaultCookieHeader({ request }) : null;
+        const setCookie = persistToStore ? await buildGrowwVaultCookieHeader({ request }) : null;
         return adminJson(
           {
             ok: res.ok,

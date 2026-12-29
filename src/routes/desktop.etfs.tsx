@@ -246,8 +246,10 @@ export default function EtfsPage() {
                   "Groww Access Token is missing or expired."}
               </p>
               <p className="text-xs text-muted-foreground">
-                Paste today&apos;s Groww Access Token in Admin Panel -&gt; API Keys (valid daily
-                until 06:00 AM IST alongside your active Upstox key).
+                Paste a daily Groww Access Token with active <strong>Market Data API</strong>{" "}
+                permissions in Admin Panel -&gt; API Keys (valid until 06:00 AM IST alongside your
+                Upstox key). Note: Groww Free Tier (₹0/mo) excludes live quotes &amp; historical
+                candles (HTTP 403).
               </p>
             </div>
           </div>

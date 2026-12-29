@@ -42,6 +42,14 @@ export type GrowwPersistedSource =
   | "runtime"
   | "none";
 
+export interface GrowwJwtClaims {
+  isJwt: boolean;
+  expIso: string | null;
+  role: string | null;
+  roles: string[];
+  isAuthTotpApiKey: boolean;
+}
+
 export interface GrowwCredentialRecord {
   apiKey: string;
   apiSecret: string;
@@ -75,6 +83,8 @@ export interface UnifiedGrowwStatus {
   marketDataSubscriptionActive: boolean;
   tokenPresent: boolean;
   tokenValidated: boolean;
+  tokenRoles: string[];
+  isAuthTotpApiKey: boolean;
   maskedApiKey: string | null;
   maskedToken: string | null;
   validatedAt: string | null;
@@ -99,6 +109,7 @@ export interface UnifiedGrowwStatus {
 
 interface InternalGrowwStore {
   loadedAt: number;
+  hasPersistedState: boolean;
   lastAutoMintAttemptAt?: number;
   autoMintPromise?: Promise<void> | null;
   disconnected: boolean;
@@ -163,6 +174,7 @@ function getMemStore(): InternalGrowwStore {
   if (!gStore.__GROWW_CRED_STORE__) {
     gStore.__GROWW_CRED_STORE__ = {
       loadedAt: 0,
+      hasPersistedState: false,
       disconnected: false,
       record: emptyRecord(),
     };
@@ -189,21 +201,76 @@ export function nextGrowwDailyExpiryIso(nowMs: number = Date.now()): string {
   return new Date(Date.UTC(y, m, targetDay, 0, 30, 0, 0)).toISOString();
 }
 
-export function extractGrowwJwtExpiryIso(token: string): string | null {
+/**
+ * Safely decodes non-secret metadata claims (`exp`, `role`, `roles`) from a Groww JWT
+ * so the Admin UI can detect pasted API keys (`role: auth-totp`) vs Access Tokens cleanly.
+ */
+export function inspectGrowwJwtClaims(token: string): GrowwJwtClaims {
+  const empty: GrowwJwtClaims = {
+    isJwt: false,
+    expIso: null,
+    role: null,
+    roles: [],
+    isAuthTotpApiKey: false,
+  };
   const parts = (token || "").trim().split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return empty;
   try {
     const b64 = parts[1]!.replace(/-/g, "+").replace(/_/g, "/");
     const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const json = JSON.parse(atob(padded)) as { exp?: unknown };
+    const json = JSON.parse(atob(padded)) as {
+      exp?: unknown;
+      sub?: unknown;
+      role?: unknown;
+      roles?: unknown;
+    };
+    let expIso: string | null = null;
     if (typeof json.exp === "number" && Number.isFinite(json.exp) && json.exp > 0) {
       const expMs = json.exp > 1e12 ? json.exp : json.exp * 1000;
-      return new Date(expMs).toISOString();
+      expIso = new Date(expMs).toISOString();
     }
+
+    let subObj: Record<string, unknown> = {};
+    if (typeof json.sub === "string" && json.sub.trim().startsWith("{")) {
+      try {
+        subObj = JSON.parse(json.sub) as Record<string, unknown>;
+      } catch {
+        subObj = {};
+      }
+    } else if (json.sub && typeof json.sub === "object") {
+      subObj = json.sub as Record<string, unknown>;
+    }
+
+    const roleRaw =
+      typeof subObj.role === "string"
+        ? subObj.role
+        : typeof json.role === "string"
+          ? json.role
+          : null;
+    const rawRoles = Array.isArray(subObj.roles)
+      ? subObj.roles
+      : Array.isArray(json.roles)
+        ? json.roles
+        : [];
+    const roles = rawRoles.filter((r): r is string => typeof r === "string" && r.length > 0);
+    if (roleRaw && roleRaw !== "auth-totp" && !roles.includes(roleRaw)) {
+      roles.push(roleRaw);
+    }
+
+    return {
+      isJwt: true,
+      expIso,
+      role: roleRaw,
+      roles,
+      isAuthTotpApiKey: roleRaw === "auth-totp",
+    };
   } catch {
-    return null;
+    return empty;
   }
-  return null;
+}
+
+export function extractGrowwJwtExpiryIso(token: string): string | null {
+  return inspectGrowwJwtClaims(token).expIso;
 }
 
 function isNodeRuntime(): boolean {
@@ -367,6 +434,7 @@ interface CompactGrowwCookieDoc {
   lm?: string | null;
   as?: GrowwAuthStatus;
   ss?: GrowwCredentialRecord["subscriptionStatus"];
+  le?: string | null;
   d?: boolean;
 }
 
@@ -392,7 +460,10 @@ export async function buildGrowwVaultCookieHeader(options?: {
       }
     })();
 
-  if (disconnected || (!rec.accessToken && !(rec.apiKey && rec.apiSecret))) {
+  // Always persist explicit disconnect or updated user credential state into the encrypted cookie
+  // so stale Vercel `env` vars never resurrect or overwrite user actions on serverless cold starts.
+  const hasUserData = disconnected || Boolean(rec.accessToken || rec.apiKey || rec.lastError);
+  if (!hasUserData) {
     return [
       `${GROWW_VAULT_COOKIE_NAME}=`,
       "Path=/",
@@ -404,19 +475,39 @@ export async function buildGrowwVaultCookieHeader(options?: {
     ].join("; ");
   }
 
-  const doc: CompactGrowwCookieDoc = {
-    k: rec.apiKey,
-    s: rec.apiSecret,
-    t: rec.accessToken,
-    te: rec.tokenExpiry,
-    va: rec.validatedAt,
-    ua: rec.updatedAt || new Date().toISOString(),
-    lm: rec.lastMarketDataAt,
-    as: rec.authStatus,
-    ss: rec.subscriptionStatus,
-    d: false,
-  };
-  const encoded = await encryptGrowwPayload(JSON.stringify(doc));
+  const ua =
+    rec.updatedAt && rec.updatedAt !== new Date(0).toISOString()
+      ? rec.updatedAt
+      : new Date().toISOString();
+
+  let doc: CompactGrowwCookieDoc = disconnected
+    ? { d: true, ua }
+    : {
+        k: rec.apiKey,
+        s: rec.apiSecret,
+        t: rec.accessToken,
+        te: rec.tokenExpiry,
+        va: rec.validatedAt,
+        ua,
+        lm: rec.lastMarketDataAt,
+        as: rec.authStatus,
+        ss: rec.subscriptionStatus,
+        le: rec.lastError ? rec.lastError.slice(0, 180) : null,
+        d: false,
+      };
+
+  let encoded = await encryptGrowwPayload(JSON.stringify(doc));
+  // Keep cookie cleanly under the 4096-byte browser ceiling if both long JWTs were supplied
+  if (encoded.length > 3600 && !disconnected) {
+    doc = {
+      ...doc,
+      k: maskGrowwSecret(rec.apiKey) ?? "",
+      s: "",
+      le: doc.le?.slice(0, 100) ?? null,
+    };
+    encoded = await encryptGrowwPayload(JSON.stringify(doc));
+  }
+
   const nowMs = Date.now();
   const expMs = rec.tokenExpiry ? Date.parse(rec.tokenExpiry) : NaN;
   const remainingSec = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : 0;
@@ -453,7 +544,7 @@ async function readGrowwCookieSnapshot(request?: Request): Promise<LoadedGrowwSn
       return {
         disconnected: true,
         record: emptyRecord(),
-        updatedAtMs: Date.parse(doc.ua || "") || 0,
+        updatedAtMs: Date.parse(doc.ua || "") || Date.now(),
       };
     }
     const updatedAt = doc.ua || new Date().toISOString();
@@ -466,6 +557,7 @@ async function readGrowwCookieSnapshot(request?: Request): Promise<LoadedGrowwSn
       validatedAt: doc.va ?? null,
       updatedAt,
       lastMarketDataAt: doc.lm ?? null,
+      lastError: doc.le ?? null,
       authStatus: doc.as ?? (doc.t ? "CONNECTED" : "CONFIGURED_PENDING_TOKEN"),
       subscriptionStatus: doc.ss ?? "UNKNOWN",
       persistedSource: "encrypted_session_vault",
@@ -584,15 +676,12 @@ export async function ensureGrowwCredentialsLoaded(
   const age = Date.now() - store.loadedAt;
   const cookieSnap = await readGrowwCookieSnapshot(request);
 
-  if (cookieSnap && !cookieSnap.disconnected && cookieSnap.record.accessToken) {
-    const storeExpMs = store.record.tokenExpiry ? Date.parse(store.record.tokenExpiry) : 0;
-    const storeHasValid =
-      Boolean(store.record.accessToken) &&
-      !store.disconnected &&
-      (!storeExpMs || Date.now() < storeExpMs);
-    if (!storeHasValid || cookieSnap.updatedAtMs > Date.parse(store.record.updatedAt || "0")) {
+  if (cookieSnap) {
+    const storeUpdatedMs = Date.parse(store.record.updatedAt || "0") || 0;
+    if (force || !store.hasPersistedState || cookieSnap.updatedAtMs >= storeUpdatedMs) {
       setActiveRequestSnapshot(cookieSnap);
-      store.disconnected = false;
+      store.hasPersistedState = true;
+      store.disconnected = cookieSnap.disconnected;
       store.record = cookieSnap.record;
       store.loadedAt = Date.now();
     }
@@ -609,14 +698,13 @@ export async function ensureGrowwCredentialsLoaded(
   ]);
   store.loadedAt = Date.now();
 
-  const candidates = [dbSnap, vaultSnap, cookieSnap].filter(
-    (s): s is LoadedGrowwSnapshot => s !== null,
-  );
+  const candidates = [dbSnap, vaultSnap].filter((s): s is LoadedGrowwSnapshot => s !== null);
   candidates.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   const best = candidates[0] ?? null;
 
   if (best) {
     setActiveRequestSnapshot(best);
+    store.hasPersistedState = true;
     store.disconnected = best.disconnected;
     store.record = best.record;
     return getUnifiedGrowwStatus();
@@ -624,6 +712,7 @@ export async function ensureGrowwCredentialsLoaded(
 
   const localRec = await readLocalNodeStore();
   if (localRec) {
+    store.hasPersistedState = true;
     if (localRec.disconnected) {
       store.disconnected = true;
       store.record = emptyRecord();
@@ -638,7 +727,7 @@ export async function ensureGrowwCredentialsLoaded(
     return getUnifiedGrowwStatus();
   }
 
-  if (!store.disconnected) {
+  if (!store.disconnected && !store.hasPersistedState) {
     hydrateFromEnv(store);
   }
   await maybeAutoMintDailyToken(store);
@@ -697,23 +786,31 @@ async function generateTotpCode(totpSecret: string): Promise<string> {
   return String(bin % 1_000_000).padStart(6, "0");
 }
 
-function buildGrowwSdkHeaders(bearer: string): Record<string, string> {
-  return {
+/**
+ * Builds clean official Groww REST v1 headers (omitting `Content-Type` on `GET` requests).
+ */
+export function buildGrowwRestHeaders(
+  bearer: string,
+  includeJsonContentType = false,
+): Record<string, string> {
+  const headers: Record<string, string> = {
     "x-request-id": crypto.randomUUID(),
     Authorization: `Bearer ${bearer}`,
     Accept: "application/json",
-    "Content-Type": "application/json",
-    "x-client-id": "growwapi",
-    "x-client-platform": "growwapi-python-client",
-    "x-client-platform-version": "1.5.0",
-    "x-api-version": "1.0",
+    "X-API-VERSION": "1.0",
   };
+  if (includeJsonContentType) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
 }
 
 async function maybeAutoMintDailyToken(store: InternalGrowwStore): Promise<void> {
   if (store.disconnected || shouldSkipLocalSideEffects()) return;
   const r = store.record;
   if (!r.apiKey || (!r.apiSecret && !r.totpSecret)) return;
+  // Do not repeatedly auto-mint if we already hit a subscription/auth rejection this session
+  if (r.authStatus === "SUBSCRIPTION_REQUIRED" || r.authStatus === "AUTH_ERROR") return;
   const expMs = r.tokenExpiry ? Date.parse(r.tokenExpiry) : NaN;
   const expired = Boolean(r.accessToken && Number.isFinite(expMs) && Date.now() >= expMs);
   if (r.accessToken && !expired) return;
@@ -742,7 +839,7 @@ function resolveEffectiveState(): { disconnected: boolean; record: GrowwCredenti
   const activeSnap = getActiveRequestSnapshot();
   if (activeSnap) return { disconnected: activeSnap.disconnected, record: activeSnap.record };
   const store = getMemStore();
-  if (!store.disconnected) hydrateFromEnv(store);
+  if (!store.disconnected && !store.hasPersistedState) hydrateFromEnv(store);
   return { disconnected: store.disconnected, record: store.record };
 }
 
@@ -795,6 +892,9 @@ export function getUnifiedGrowwStatus(): UnifiedGrowwStatus {
 
   const savedAt =
     rec.updatedAt && rec.updatedAt !== new Date(0).toISOString() ? rec.updatedAt : null;
+  const jwtClaims = rec.accessToken
+    ? inspectGrowwJwtClaims(rec.accessToken)
+    : inspectGrowwJwtClaims("");
 
   return {
     provider: "groww",
@@ -808,6 +908,8 @@ export function getUnifiedGrowwStatus(): UnifiedGrowwStatus {
     marketDataSubscriptionActive: rec.subscriptionStatus === "ACTIVE",
     tokenPresent: Boolean(rec.accessToken),
     tokenValidated: Boolean(rec.validatedAt && connected),
+    tokenRoles: jwtClaims.roles,
+    isAuthTotpApiKey: jwtClaims.isAuthTotpApiKey,
     maskedApiKey: maskGrowwSecret(rec.apiKey),
     maskedToken: maskGrowwSecret(rec.accessToken),
     validatedAt: rec.validatedAt,
@@ -877,7 +979,7 @@ export async function probeGrowwMarketDataToken(
   );
   try {
     const probeRes = await fetch(probeUrl, {
-      headers: buildGrowwSdkHeaders(token),
+      headers: buildGrowwRestHeaders(token, false),
       signal: AbortSignal.timeout(6000),
     });
     const probeBody = (await probeRes.json().catch(() => ({}))) as {
@@ -956,7 +1058,7 @@ export async function generateAndValidateGrowwToken(input: {
     try {
       const res = await fetch(tokenUrl, {
         method: "POST",
-        headers: buildGrowwSdkHeaders(apiKey),
+        headers: buildGrowwRestHeaders(apiKey, true),
         body: JSON.stringify(bodyPayload),
         signal: AbortSignal.timeout(6000),
       });
@@ -972,7 +1074,35 @@ export async function generateAndValidateGrowwToken(input: {
           json.error?.displayMessage ||
           json.error?.message ||
           `Groww token exchange returned HTTP ${res.status}`;
-        recordGrowwFailure(rawErr, res.status);
+        if (input.persistToStore !== false) {
+          const nowIso = new Date().toISOString();
+          store.hasPersistedState = true;
+          store.disconnected = false;
+          store.record = {
+            apiKey,
+            apiSecret,
+            totpSecret,
+            accessToken: "",
+            updatedAt: nowIso,
+            validatedAt: null,
+            tokenExpiry: null,
+            lastMarketDataAt: null,
+            lastTickSymbol: null,
+            lastError: sanitizeGrowwMessage(rawErr, { ...prev, apiKey, apiSecret, totpSecret }),
+            lastErrorAt: nowIso,
+            persistedSource: "runtime",
+            authStatus: /approval/i.test(rawErr) ? "APPROVAL_REQUIRED" : "AUTH_ERROR",
+            subscriptionStatus: "UNKNOWN",
+          };
+          setActiveRequestSnapshot({
+            disconnected: false,
+            record: store.record,
+            updatedAtMs: Date.now(),
+          });
+          await persistGrowwRecord(store.record, "active");
+        } else {
+          recordGrowwFailure(rawErr, res.status);
+        }
         return {
           ok: false,
           message: getUnifiedGrowwStatus().lastError || rawErr,
@@ -990,13 +1120,97 @@ export async function generateAndValidateGrowwToken(input: {
     }
   }
 
+  const jwtInfo = inspectGrowwJwtClaims(accessToken);
+  if (jwtInfo.isAuthTotpApiKey) {
+    const mismatchMsg =
+      "You entered your Groww API Key (role: auth-totp) into the Access Token box. Open 'Or use API Key + Secret' below to exchange it, or paste a daily Groww Access Token instead.";
+    const nowIso = new Date().toISOString();
+    if (input.persistToStore !== false) {
+      store.hasPersistedState = true;
+      store.disconnected = false;
+      store.record = {
+        apiKey,
+        apiSecret,
+        totpSecret,
+        accessToken: "",
+        updatedAt: nowIso,
+        validatedAt: null,
+        tokenExpiry: null,
+        lastMarketDataAt: null,
+        lastTickSymbol: null,
+        lastError: mismatchMsg,
+        lastErrorAt: nowIso,
+        persistedSource: "runtime",
+        authStatus: "AUTH_ERROR",
+        subscriptionStatus: "UNKNOWN",
+      };
+      setActiveRequestSnapshot({
+        disconnected: false,
+        record: store.record,
+        updatedAtMs: Date.now(),
+      });
+      await persistGrowwRecord(store.record, "active");
+    } else {
+      recordGrowwFailure(mismatchMsg, 401);
+    }
+    return { ok: false, message: mismatchMsg, status: getUnifiedGrowwStatus() };
+  }
+
   const probe = await probeGrowwMarketDataToken(accessToken);
   if (!probe.ok) {
+    const rolesNote = jwtInfo.roles.length > 0 ? ` [token roles: ${jwtInfo.roles.join(", ")}]` : "";
     const detail =
-      probe.status === 401 || probe.status === 403
-        ? `Groww rejected Access Token (HTTP ${probe.status}): ${probe.message}. Ensure a valid daily Groww Access Token with Market Data permissions is active.`
-        : probe.message;
-    recordGrowwFailure(detail, probe.status);
+      probe.status === 403
+        ? `Groww Free Tier / Subscription limit (HTTP 403)${rolesNote}: ${probe.message}. Groww Free Tier (Rs 0/mo) excludes /v1/live-data/* and /v1/historical/* (Market Data API subscription required on Groww Web -> Trading APIs).`
+        : probe.status === 401
+          ? `Groww rejected Access Token (HTTP 401): ${probe.message}. Paste today's fresh daily Groww Access Token (expires 06:00 AM IST).`
+          : probe.message;
+
+    const nowIso = new Date().toISOString();
+    const failAuthStatus: GrowwAuthStatus =
+      probe.status === 403
+        ? "SUBSCRIPTION_REQUIRED"
+        : probe.status === 401
+          ? "EXPIRED"
+          : "AUTH_ERROR";
+    const failSubStatus: GrowwCredentialRecord["subscriptionStatus"] =
+      probe.status === 403 ? "SUBSCRIPTION_REQUIRED" : "UNKNOWN";
+
+    if (input.persistToStore !== false) {
+      store.hasPersistedState = true;
+      store.disconnected = false;
+      store.record = {
+        apiKey,
+        apiSecret,
+        totpSecret,
+        accessToken,
+        updatedAt: nowIso,
+        validatedAt: null,
+        tokenExpiry: jwtInfo.expIso ?? nextGrowwDailyExpiryIso(),
+        lastMarketDataAt: null,
+        lastTickSymbol: null,
+        lastError: sanitizeGrowwMessage(detail, {
+          ...prev,
+          apiKey,
+          apiSecret,
+          totpSecret,
+          accessToken,
+        }),
+        lastErrorAt: nowIso,
+        persistedSource: "runtime",
+        authStatus: failAuthStatus,
+        subscriptionStatus: failSubStatus,
+      };
+      setActiveRequestSnapshot({
+        disconnected: false,
+        record: store.record,
+        updatedAtMs: Date.now(),
+      });
+      await persistGrowwRecord(store.record, "active");
+    } else {
+      recordGrowwFailure(detail, probe.status);
+    }
+
     return {
       ok: false,
       message: getUnifiedGrowwStatus().lastError || detail,
@@ -1005,6 +1219,7 @@ export async function generateAndValidateGrowwToken(input: {
   }
 
   const nowIso = new Date().toISOString();
+  store.hasPersistedState = true;
   store.disconnected = false;
   store.record = {
     apiKey,
@@ -1013,7 +1228,7 @@ export async function generateAndValidateGrowwToken(input: {
     accessToken,
     updatedAt: nowIso,
     validatedAt: nowIso,
-    tokenExpiry: extractGrowwJwtExpiryIso(accessToken) ?? nextGrowwDailyExpiryIso(),
+    tokenExpiry: jwtInfo.expIso ?? nextGrowwDailyExpiryIso(),
     lastMarketDataAt: nowIso,
     lastTickSymbol: "NIFTYBEES",
     lastError: null,
@@ -1049,8 +1264,12 @@ export async function generateAndValidateGrowwToken(input: {
 
 export async function disconnectGrowwAccount(): Promise<UnifiedGrowwStatus> {
   const store = getMemStore();
+  store.hasPersistedState = true;
   store.disconnected = true;
-  store.record = emptyRecord();
+  store.record = {
+    ...emptyRecord(),
+    updatedAt: new Date().toISOString(),
+  };
   setActiveRequestSnapshot({
     disconnected: true,
     record: store.record,

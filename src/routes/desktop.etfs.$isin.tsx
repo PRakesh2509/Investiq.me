@@ -549,7 +549,8 @@ export default function EtfDetailPage() {
               </p>
               <p className="text-xs text-muted-foreground">
                 Live graph, historical candles, and Live Order Block depth require an active Groww
-                Access Token in Admin Panel -&gt; API Keys.
+                Access Token with Market Data API permissions in Admin Panel -&gt; API Keys (Groww
+                Free Tier ₹0/mo returns HTTP 403 on market-data endpoints).
               </p>
             </div>
           </div>

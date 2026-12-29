@@ -131,7 +131,16 @@ export function SystemConnectionIndicators({
         <span
           className={`h-1.5 w-1.5 rounded-full ${dotCls(growwOk, growwConfigured && !growwOk)}`}
         />
-        GROWW ETF API: {status ? (growwOk ? "CONNECTED" : "DISCONNECTED") : "CHECKING"}
+        GROWW ETF API:{" "}
+        {status
+          ? growwOk
+            ? "CONNECTED"
+            : status.groww?.authStatus === "SUBSCRIPTION_REQUIRED"
+              ? "FREE TIER (403)"
+              : status.groww?.authStatus === "EXPIRED"
+                ? "EXPIRED"
+                : "DISCONNECTED"
+          : "CHECKING"}
       </span>
 
       <span

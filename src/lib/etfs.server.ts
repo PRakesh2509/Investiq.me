@@ -30,6 +30,7 @@ import {
 } from "./etfs.ts";
 import { assertAllowedGrowwEndpoint } from "./groww-allowlist.ts";
 import {
+  buildGrowwRestHeaders,
   confirmAndHandleGrowwAuthFailure,
   ensureGrowwCredentialsLoaded,
   getGrowwCredentialsInternal,
@@ -98,15 +99,7 @@ async function growwApiGetJson<T = Record<string, unknown>>(
   const safeUrl = assertAllowedGrowwEndpoint(fullUrl);
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fetch(safeUrl, {
-      headers: {
-        "x-request-id": crypto.randomUUID(),
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "x-api-version": "1.0",
-        "x-client-id": "growwapi",
-        "x-client-platform": "growwapi-python-client",
-        "x-client-platform-version": "1.5.0",
-      },
+      headers: buildGrowwRestHeaders(token, false),
       signal: AbortSignal.timeout(8000),
     });
 
@@ -193,11 +186,18 @@ async function requireActiveGrowwToken(
   }
 
   const nowMs = Date.now();
+  const savedMs = status.savedAt ? Date.parse(status.savedAt) : 0;
   const lastValMs = status.validatedAt ? Date.parse(status.validatedAt) : 0;
+
+  if (!forceProbe && status.authStatus === "SUBSCRIPTION_REQUIRED" && status.lastError) {
+    return { ok: false, reason: status.lastError };
+  }
+
   const cachedValid =
     !forceProbe &&
     lastTokenProbe &&
     lastTokenProbe.token === token &&
+    (!savedMs || lastTokenProbe.checkedAtMs >= savedMs) &&
     nowMs - lastTokenProbe.checkedAtMs < TOKEN_PROBE_TTL_MS;
 
   if (!forceProbe && !cachedValid && lastValMs && nowMs - lastValMs < TOKEN_PROBE_TTL_MS) {
@@ -213,7 +213,10 @@ async function requireActiveGrowwToken(
 
   const probe = await probeGrowwMarketDataToken(token);
   if (!probe.ok && (probe.status === 401 || probe.status === 403)) {
-    const reason = `Groww rejected Access Token (HTTP ${probe.status}): ${probe.message}`;
+    const reason =
+      probe.status === 403
+        ? `Groww Free Tier / Subscription limit (HTTP 403): ${probe.message}. Groww Free Tier (Rs 0/mo) excludes /v1/live-data/* and /v1/historical/* (paid Market Data API subscription required on Groww Web).`
+        : `Groww rejected Access Token (HTTP ${probe.status}): ${probe.message}`;
     lastTokenProbe = { token, ok: false, checkedAtMs: nowMs, error: reason };
     return { ok: false, reason };
   }

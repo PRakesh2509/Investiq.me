@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 import {
   AlertCircle,
   Check,
   Clock,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   RefreshCw,
@@ -22,6 +24,8 @@ interface GrowwStatusPayload {
   statusCode: string;
   marketDataSubscriptionStatus: string;
   tokenPresent: boolean;
+  tokenRoles?: string[];
+  isAuthTotpApiKey?: boolean;
   maskedApiKey: string | null;
   maskedToken: string | null;
   lastSuccessfulConnection: string | null;
@@ -43,12 +47,22 @@ interface GrowwStatusPayload {
   error?: string;
 }
 
+const SOURCE_LABELS: Record<string, string> = {
+  database: "Server DB",
+  cloud_vault: "Cloud Vault",
+  encrypted_session_vault: "Session Vault",
+  local_store: "Local Store",
+  env: "Env Fallback",
+  runtime: "Runtime Memory",
+};
+
 export function GrowwConnectionPanel() {
   const [status, setStatus] = useState<GrowwStatusPayload | null>(null);
   const [accessToken, setAccessToken] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
   const [showKeyPair, setShowKeyPair] = useState(false);
+  const [revealSecrets, setRevealSecrets] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
@@ -75,8 +89,13 @@ export function GrowwConnectionPanel() {
   }, [loadStatus]);
 
   const handleConnect = async (action: "save" | "test") => {
-    if (!accessToken.trim() && !(apiKey.trim() && apiSecret.trim()) && !status?.configured) {
-      toast.error("Paste your Groww Access Token (or open Advanced to enter API Key & Secret).");
+    if (
+      action === "save" &&
+      !accessToken.trim() &&
+      !(apiKey.trim() && apiSecret.trim()) &&
+      !status?.configured
+    ) {
+      toast.error("Paste your Groww Access Token (or open API Key + Secret).");
       return;
     }
     setBusy(true);
@@ -94,16 +113,18 @@ export function GrowwConnectionPanel() {
       });
       const data = (await res.json()) as GrowwStatusPayload;
       setStatus(data);
+      if (action === "save") {
+        setAccessToken("");
+        setApiKey("");
+        setApiSecret("");
+      }
+      window.dispatchEvent(new CustomEvent("investiq-groww-updated"));
+      window.dispatchEvent(new CustomEvent("investiq-market-data-updated"));
       if (!res.ok || !data.ok) {
         toast.error(data.error || data.message || "Groww verification failed.");
         return;
       }
       toast.success(data.message || "Groww ETF API Access Token connected.");
-      setAccessToken("");
-      setApiKey("");
-      setApiSecret("");
-      window.dispatchEvent(new CustomEvent("investiq-groww-updated"));
-      window.dispatchEvent(new CustomEvent("investiq-market-data-updated"));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Network error connecting Groww");
     } finally {
@@ -224,7 +245,12 @@ export function GrowwConnectionPanel() {
           </div>
           {status?.persistedSource && status.persistedSource !== "none" && (
             <div className="mt-0.5 text-[10px] text-muted-foreground font-mono">
-              Store: {status.persistedSource}
+              Store: {SOURCE_LABELS[status.persistedSource] ?? status.persistedSource}
+            </div>
+          )}
+          {Array.isArray(status?.tokenRoles) && status.tokenRoles.length > 0 && (
+            <div className="mt-0.5 text-[10px] text-amber-300/90 font-mono truncate">
+              Roles: {status.tokenRoles.join(", ")}
             </div>
           )}
         </div>
@@ -257,7 +283,9 @@ export function GrowwConnectionPanel() {
             <div>{status.lastError}</div>
             {status.authStatus === "SUBSCRIPTION_REQUIRED" && (
               <div className="text-[11px] text-amber-200/90">
-                Ensure Market Data API permissions are active for this token in{" "}
+                Groww Free Tier (₹0/mo) supports orders &amp; instruments only and returns{" "}
+                <strong>HTTP 403</strong> for Live Quotes, Market Depth, and Historical Candles.
+                Active Market Data API access requires a paid Trading API subscription in{" "}
                 <strong>Groww Web -&gt; Profile -&gt; Trading APIs</strong>.
               </div>
             )}
@@ -265,29 +293,50 @@ export function GrowwConnectionPanel() {
         </div>
       )}
 
-      {/* Primary Access Token input */}
+      {/* Primary Access Token input (text input with CSS masking so browsers never autofill dots) */}
       <div className="space-y-3 text-xs">
         <div>
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
             <label className="font-medium text-muted-foreground">
               Groww Access Token {status?.maskedToken ? `(Saved: ${status.maskedToken})` : ""}
+              {status?.maskedApiKey && !status?.maskedToken
+                ? ` (API Key: ${status.maskedApiKey})`
+                : ""}
             </label>
-            <button
-              type="button"
-              onClick={() => setShowKeyPair((v) => !v)}
-              className="text-[11px] text-primary hover:underline cursor-pointer"
-            >
-              {showKeyPair ? "Hide API Key + Secret" : "Or use API Key + Secret"}
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRevealSecrets((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                {revealSecrets ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                {revealSecrets ? "Mask input" : "Show input"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowKeyPair((v) => !v)}
+                className="text-[11px] text-primary hover:underline cursor-pointer"
+              >
+                {showKeyPair ? "Hide API Key + Secret" : "Or use API Key + Secret"}
+              </button>
+            </div>
           </div>
           <input
-            type="password"
-            name="groww-access-token"
-            autoComplete="new-password"
+            type="text"
+            name="groww_etf_token_field"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-bwignore="true"
+            data-form-type="other"
             value={accessToken}
             onChange={(e) => setAccessToken(e.target.value)}
-            placeholder="Paste daily Groww Access Token (eyJ...)"
-            className="w-full rounded-xl border border-border bg-background px-3 py-2.5 text-xs focus:border-primary focus:outline-none"
+            style={revealSecrets ? undefined : ({ WebkitTextSecurity: "disc" } as CSSProperties)}
+            placeholder="Paste daily Groww Access Token (eyJ...) — never paste your API Key here"
+            className="w-full rounded-xl border border-border bg-background px-3 py-2.5 text-xs font-mono focus:border-primary focus:outline-none"
           />
         </div>
 
@@ -295,30 +344,50 @@ export function GrowwConnectionPanel() {
           <div className="grid gap-3 md:grid-cols-2">
             <div>
               <label className="block font-medium text-muted-foreground mb-1">
-                Groww API Key (optional)
+                Groww API Key {status?.maskedApiKey ? `(Saved: ${status.maskedApiKey})` : ""}
               </label>
               <input
-                type="password"
-                name="groww-api-key"
-                autoComplete="new-password"
+                type="text"
+                name="groww_etf_apikey_field"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Optional GROWW_API_KEY"
-                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
+                style={
+                  revealSecrets ? undefined : ({ WebkitTextSecurity: "disc" } as CSSProperties)
+                }
+                placeholder="Paste Groww API Key"
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs font-mono focus:border-primary focus:outline-none"
               />
             </div>
             <div>
               <label className="block font-medium text-muted-foreground mb-1">
-                Groww API Secret (optional)
+                Groww API Secret
               </label>
               <input
-                type="password"
-                name="groww-api-secret"
-                autoComplete="new-password"
+                type="text"
+                name="groww_etf_apisecret_field"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 value={apiSecret}
                 onChange={(e) => setApiSecret(e.target.value)}
-                placeholder="Optional GROWW_API_SECRET"
-                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs focus:border-primary focus:outline-none"
+                style={
+                  revealSecrets ? undefined : ({ WebkitTextSecurity: "disc" } as CSSProperties)
+                }
+                placeholder="Paste Groww API Secret"
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs font-mono focus:border-primary focus:outline-none"
               />
             </div>
           </div>

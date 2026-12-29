@@ -17,6 +17,15 @@ import {
   ProhibitedGrowwEndpointError,
   assertAllowedGrowwEndpoint,
 } from "../groww-allowlist.ts";
+import {
+  GROWW_VAULT_COOKIE_NAME,
+  buildGrowwRestHeaders,
+  buildGrowwVaultCookieHeader,
+  disconnectGrowwAccount,
+  ensureGrowwCredentialsLoaded,
+  generateAndValidateGrowwToken,
+  inspectGrowwJwtClaims,
+} from "../groww-token-store.server.ts";
 
 describe("Groww ETF Allowlist & Personal Data Exclusion", () => {
   it("allows market-data quote, historical candle, token exchange & instrument CSV endpoints", () => {
@@ -176,5 +185,116 @@ describe("Groww Historical/Intraday Candle Chunking & Order Block Depth", () => 
     assert.equal(partial.holdings[0]?.companyName, "HDFC Bank");
     assert.equal(partial.farFrom100, true);
     assert.equal(unavailableHoldingsResult().status, "UNAVAILABLE");
+  });
+});
+
+function makeSyntheticJwt(payload: Record<string, unknown>): string {
+  const b64u = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj))
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  return `${b64u({ alg: "HS256", typ: "JWT" })}.${b64u(payload)}.sig`;
+}
+
+describe("Groww Token Store, JWT Claims, Headers & State Updates", () => {
+  it("builds clean GET vs POST headers without leaking Python SDK spoofing on GET", () => {
+    const getH = buildGrowwRestHeaders("tok123", false);
+    assert.equal(getH.Authorization, "Bearer tok123");
+    assert.equal(getH["X-API-VERSION"], "1.0");
+    assert.equal(getH["Content-Type"], undefined);
+    assert.equal("x-client-platform" in getH, false);
+
+    const postH = buildGrowwRestHeaders("tok123", true);
+    assert.equal(postH["Content-Type"], "application/json");
+  });
+
+  it("detects pasted auth-totp API Keys and extracts JWT role metadata safely", () => {
+    const apiKeyJwt = makeSyntheticJwt({
+      exp: 1800000000,
+      sub: JSON.stringify({ role: "auth-totp", vendorName: "growwApi" }),
+    });
+    const keyClaims = inspectGrowwJwtClaims(apiKeyJwt);
+    assert.equal(keyClaims.isJwt, true);
+    assert.equal(keyClaims.isAuthTotpApiKey, true);
+    assert.equal(keyClaims.role, "auth-totp");
+
+    const freeTokenJwt = makeSyntheticJwt({
+      exp: 1800000000,
+      sub: JSON.stringify({ roles: ["order-basic", "non_trading-basic"] }),
+    });
+    const freeClaims = inspectGrowwJwtClaims(freeTokenJwt);
+    assert.equal(freeClaims.isAuthTotpApiKey, false);
+    assert.deepEqual(freeClaims.roles, ["order-basic", "non_trading-basic"]);
+  });
+
+  it("rejects auth-totp API key pasted into Access Token and avoids falling back to env after update or disconnect", async () => {
+    const apiKeyJwt = makeSyntheticJwt({
+      exp: 1900000000,
+      sub: JSON.stringify({ role: "auth-totp" }),
+    });
+    const mismatchRes = await generateAndValidateGrowwToken({
+      accessToken: apiKeyJwt,
+      persistToStore: true,
+    });
+    assert.equal(mismatchRes.ok, false);
+    assert.equal(mismatchRes.status.authStatus, "AUTH_ERROR");
+    assert.equal(mismatchRes.message.includes("auth-totp"), true);
+
+    const freeTokenJwt = makeSyntheticJwt({
+      exp: 1900000000,
+      sub: JSON.stringify({ roles: ["order-basic", "non_trading-basic"] }),
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: "FAILURE",
+          error: { message: "Access forbidden for this request." },
+        }),
+        { status: 403, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      const freeRes = await generateAndValidateGrowwToken({
+        accessToken: freeTokenJwt,
+        persistToStore: true,
+      });
+      assert.equal(freeRes.ok, false);
+      assert.equal(freeRes.status.authStatus, "SUBSCRIPTION_REQUIRED");
+      assert.equal(freeRes.status.tokenPresent, true);
+      assert.deepEqual(freeRes.status.tokenRoles, ["order-basic", "non_trading-basic"]);
+
+      const cookieHdr = await buildGrowwVaultCookieHeader({ secure: false });
+      assert.equal(
+        Boolean(cookieHdr && cookieHdr.startsWith(`${GROWW_VAULT_COOKIE_NAME}=v1`)),
+        true,
+      );
+
+      const cookiePair = cookieHdr!.split(";")[0]!;
+      const loadedFromCookie = await ensureGrowwCredentialsLoaded(
+        true,
+        new Request("http://localhost/api/groww/status", { headers: { Cookie: cookiePair } }),
+      );
+      assert.equal(loadedFromCookie.persistedSource, "encrypted_session_vault");
+      assert.equal(loadedFromCookie.authStatus, "SUBSCRIPTION_REQUIRED");
+      assert.equal(loadedFromCookie.tokenPresent, true);
+
+      const disconnected = await disconnectGrowwAccount();
+      assert.equal(disconnected.authStatus, "DISCONNECTED");
+      assert.equal(disconnected.configured, false);
+
+      const disconnCookie = await buildGrowwVaultCookieHeader({ secure: false });
+      const disconnPair = disconnCookie!.split(";")[0]!;
+      const reloadedAfterDisconnect = await ensureGrowwCredentialsLoaded(
+        true,
+        new Request("http://localhost/api/groww/status", { headers: { Cookie: disconnPair } }),
+      );
+      assert.equal(reloadedAfterDisconnect.authStatus, "DISCONNECTED");
+      assert.equal(reloadedAfterDisconnect.configured, false);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });
