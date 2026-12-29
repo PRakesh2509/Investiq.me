@@ -982,9 +982,19 @@ export async function fetchUpstoxChartCandles(
   }));
 }
 
-export async function fetchUpstoxDailyCloses(symbol: string, days = 40): Promise<number[]> {
+export async function fetchUpstoxDailyCloses(
+  symbol: string,
+  days = 40,
+  accessToken?: string,
+): Promise<number[]> {
   const range = days > 180 ? "1y" : days > 90 ? "6mo" : days > 30 ? "3mo" : "1mo";
-  const bars = await fetchUpstoxCandles(symbol, range, 1440);
+  let bars = await fetchUpstoxCandles(symbol, range, 1440, accessToken);
+  if (bars.length < 21 && (range === "1mo" || range === "3mo")) {
+    const widerBars = await fetchUpstoxCandles(symbol, "6mo", 1440, accessToken);
+    if (widerBars.length > bars.length) {
+      bars = widerBars;
+    }
+  }
   if (!bars.length) return [];
   return bars.map((b) => b.close);
 }

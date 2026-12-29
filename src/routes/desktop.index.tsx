@@ -6,7 +6,6 @@ import { NIFTY_UNIVERSE } from "@/lib/nifty-universe";
 
 import { getIndianStockQuotes } from "@/lib/indian-stocks.functions";
 import { useRecentViewed } from "@/lib/recent-viewed";
-import { PreMarketIntelligencePanel } from "@/components/PreMarketIntelligencePanel";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -603,9 +602,6 @@ export default function DesktopDashboard() {
           </div>
         )}
       </div>
-
-      {/* Pre-Market Intelligence & Opening Strategy Engine */}
-      <PreMarketIntelligencePanel />
 
       {/* News */}
       <div className="rounded-2xl border border-border bg-surface/60 p-5">

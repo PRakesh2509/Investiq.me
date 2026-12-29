@@ -275,7 +275,9 @@ async function computeBriefFresh(): Promise<PreMarketFiveIndexBrief> {
       ),
       Promise.all(
         BRIEF_INDICES.map((name) =>
-          fetchUpstoxDailyCloses(UPSTOX_SYMBOL_MAP[name], 40).catch(() => [] as number[]),
+          fetchUpstoxDailyCloses(UPSTOX_SYMBOL_MAP[name], 40, creds.accessToken).catch(
+            () => [] as number[],
+          ),
         ),
       ),
       fetchUpstoxQuote("INDIAVIX", creds.accessToken).catch(() => null),
