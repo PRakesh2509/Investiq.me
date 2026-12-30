@@ -9,6 +9,9 @@ type AlertResponse = {
   ok: boolean;
   error?: string;
   sent?: number;
+  skipped?: number;
+  dedupe?: string;
+  reason?: string;
   delivered?: number;
   gainers?: number;
   scanned?: number;
@@ -55,9 +58,13 @@ const ALERT_ACTIONS: AlertAction[] = [
   {
     label: "Send IPO alert now",
     endpoint: "/api/public/hooks/ipo-alert",
-    body: (chatIds) => ({ force: true, chatIds }),
-    success: (j, chatIds) =>
-      `IPO alert sent — ${j.sent} IPOs to ${j.delivered ?? chatIds.length} chat delivery(ies)`,
+    body: (chatIds) => ({ bypassWeekend: true, chatIds }),
+    success: (j, chatIds) => {
+      if ((j.sent ?? 0) === 0) {
+        return j.reason || "No new unnotified IPOs (each IPO notifies only once).";
+      }
+      return `IPO alert sent — ${j.sent} new notification(s) to ${j.delivered ?? chatIds.length} chat(s)`;
+    },
     failPrefix: "Alert failed",
   },
   {

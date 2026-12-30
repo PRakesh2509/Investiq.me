@@ -2,32 +2,12 @@ import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { getLiveIpos } from "@/lib/rpc/ipos.server";
 import { researchIpo } from "@/lib/ipo-research.server";
 import { formatResearchForTelegram } from "@/lib/ipo-research";
-import type { IPO } from "@/lib/ipos";
+import { buildIpoDedupeKeys, selectAlertCandidateIpos } from "@/lib/ipo-alerts";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
 import { getBotToken, resolveChatIds, sendToMany } from "@/lib/telegram.server";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function daysUntil(dateStr: string): number {
-  if (!dateStr) return NaN;
-  const d = new Date(dateStr).getTime();
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  return Math.round((d - now.getTime()) / 86_400_000);
-}
-
-function selectTargets(ipos: IPO[]): IPO[] {
-  const interesting = ipos.filter((i) => {
-    const dOpen = daysUntil(i.openDate);
-    return (
-      i.status === "open" ||
-      dOpen === 0 ||
-      dOpen === 1 ||
-      (i.status === "upcoming" && dOpen > 0 && dOpen <= 21)
-    );
-  });
-  return (interesting.length ? interesting : ipos).slice(0, 6);
-}
+const MAX_IPOS_PER_RUN = 6;
 
 export const Route = defineApiRoute("/api/public/hooks/ipo-alert")({
   server: {
@@ -45,23 +25,33 @@ export const Route = defineApiRoute("/api/public/hooks/ipo-alert")({
             return hookResponse({ sent: 0, skipped: 1, errors: [], reason: "no IPOs" });
           }
 
-          // Dedup: only notify NEW IPOs. Force=true bypasses dedup (manual re-send).
+          // Strict once-per-IPO deduplication: `force`/`bypassWeekend` bypasses Sat/Sun gating only,
+          // NEVER bypassing once-ever IPO dedupe unless `allowDuplicateResend: true` is explicitly set.
           const body = await readJsonBody<{
-            force: boolean;
-            match: string;
-            all: boolean;
-            chatIds: string[];
+            force?: boolean;
+            bypassWeekend?: boolean;
+            allowDuplicateResend?: boolean;
+            match?: string;
+            all?: boolean;
+            chatIds?: string[];
           }>(request);
-          const force = !!body.force;
+          const bypassWeekend = Boolean(body.bypassWeekend || body.force);
+          const allowDuplicateResend = body.allowDuplicateResend === true;
+
           const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
           const day = istNow.getUTCDay();
-          if (!force && (day === 0 || day === 6)) {
-            return hookResponse({ sent: 0, skipped: 1, errors: [], reason: "weekend (Mon-Fri only)" });
+          if (!bypassWeekend && (day === 0 || day === 6)) {
+            return hookResponse({
+              sent: 0,
+              skipped: 1,
+              errors: [],
+              reason: "weekend (Mon-Fri only)",
+            });
           }
           const chatIds = resolveChatIds(body.chatIds);
           const { alreadySent, claimOnce, releaseClaim } = await import("@/lib/hook-dedupe.server");
 
-          let candidates = body.all ? IPOS : selectTargets(IPOS);
+          let candidates = body.all ? IPOS : selectAlertCandidateIpos(IPOS);
           if (typeof body.match === "string" && body.match) {
             const q = body.match.toLowerCase();
             candidates = IPOS.filter(
@@ -69,15 +59,32 @@ export const Route = defineApiRoute("/api/public/hooks/ipo-alert")({
             );
           }
 
-          // Cheap read-side pre-filter; the insert-first claim below is what makes it race-safe.
+          if (candidates.length === 0) {
+            return hookResponse({
+              sent: 0,
+              skipped: 1,
+              errors: [],
+              reason: "no open or upcoming IPOs",
+              scanned: 0,
+            });
+          }
+
+          // Filter already-notified IPOs across ALL canonical keys BEFORE batch capping
           let targets = candidates;
-          if (!force) {
+          if (!allowDuplicateResend) {
+            const keyBundles = candidates.map((ipo) => ({ ipo, keys: buildIpoDedupeKeys(ipo) }));
             const seen = await alreadySent(
               "ipo_sent",
               "ipo_id",
-              candidates.map((i) => i.id),
+              keyBundles.map((b) => b.keys.primaryId),
+              {
+                aliasGroups: keyBundles.map((b) => b.keys.aliasKeys),
+                companyNames: keyBundles.map((b) => b.ipo.company),
+              },
             );
-            targets = candidates.filter((i) => !seen.has(i.id));
+            targets = keyBundles
+              .filter(({ keys }) => !keys.aliasKeys.some((k) => seen.has(k)))
+              .map(({ ipo }) => ipo);
           }
 
           if (targets.length === 0) {
@@ -85,31 +92,40 @@ export const Route = defineApiRoute("/api/public/hooks/ipo-alert")({
               sent: 0,
               skipped: candidates.length,
               errors: [],
-              reason: "no new IPOs",
+              reason: "all candidate IPOs already notified once",
               scanned: candidates.length,
             });
           }
 
+          const batchTargets = targets.slice(0, MAX_IPOS_PER_RUN);
           let sent = 0;
           let skipped = candidates.length - targets.length;
           let processed = 0;
           let dedupeUnavailable = false;
           const errors: string[] = [];
-          for (const ipo of targets) {
+
+          for (const ipo of batchTargets) {
+            const keys = buildIpoDedupeKeys(ipo);
             let claimed = false;
             try {
-              if (!force) {
+              if (!allowDuplicateResend) {
                 const claim = await claimOnce(
                   "ipo_sent",
-                  { ipo_id: ipo.id, company: ipo.company },
-                  ipo.id,
+                  { ipo_id: keys.primaryId, company: ipo.company },
+                  keys.primaryId,
+                  { aliasKeys: keys.aliasKeys },
                 );
                 if (claim === "duplicate") {
                   skipped++;
                   continue;
                 }
-                if (claim === "unavailable") dedupeUnavailable = true;
-                else claimed = true;
+                if (claim === "unavailable") {
+                  // Fail CLOSED: never risk notifying the same IPO twice when durable dedupe is offline
+                  dedupeUnavailable = true;
+                  skipped += batchTargets.length - processed;
+                  break;
+                }
+                claimed = true;
               }
               const research = await researchIpo(ipo);
               const text = formatResearchForTelegram(research, ipo);
@@ -118,14 +134,21 @@ export const Route = defineApiRoute("/api/public/hooks/ipo-alert")({
               errors.push(...res.errors);
               processed++;
               if (res.delivered === 0 && claimed) {
-                await releaseClaim("ipo_sent", { ipo_id: ipo.id }, ipo.id);
+                await releaseClaim("ipo_sent", { ipo_id: keys.primaryId }, keys.primaryId, {
+                  aliasKeys: keys.aliasKeys,
+                });
               }
             } catch (e) {
               errors.push(`${ipo.company}: ${(e as Error).message}`);
-              if (claimed) await releaseClaim("ipo_sent", { ipo_id: ipo.id }, ipo.id);
+              if (claimed) {
+                await releaseClaim("ipo_sent", { ipo_id: keys.primaryId }, keys.primaryId, {
+                  aliasKeys: keys.aliasKeys,
+                });
+              }
             }
             await sleep(1200);
           }
+
           return hookResponse({
             sent,
             skipped,
@@ -135,6 +158,12 @@ export const Route = defineApiRoute("/api/public/hooks/ipo-alert")({
             scanned: candidates.length,
             recipients: chatIds.length,
             dedupe: dedupeUnavailable ? "unavailable" : "ok",
+            ...(dedupeUnavailable
+              ? {
+                  reason:
+                    "Durable IPO dedupe unavailable (configure SUPABASE_SERVICE_ROLE_KEY or BLOB_READ_WRITE_TOKEN); blocked send so each IPO notifies at most once.",
+                }
+              : {}),
           });
         } catch (e) {
           console.error("[ipo-alert]", (e as Error).message);
