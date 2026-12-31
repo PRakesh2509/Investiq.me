@@ -139,8 +139,13 @@ function normalizeTrades(raw: unknown, chain?: Chain, symbol = "NIFTY"): Premium
       }
 
       const sideFocus = optionType === "PE" ? "SNIPERSHORT (PUT)" : "SNIPERLONG (CALL)";
-      const structureBreak = String(t?.structureBreak || `BULLISH BOS BREAKOUT at ${chain ? (chain.spot * 0.998).toFixed(1) : "pivot"} (Opening Range Breakout BOS)`);
-      const structureReason = String(t?.structureReason || `Bullish BOS on ${symbol.toUpperCase()}: Opening Range Breakout BOS`);
+      const structureBreak = String(
+        t?.structureBreak ||
+          `BULLISH BOS BREAKOUT at ${chain ? (chain.spot * 0.998).toFixed(1) : "pivot"} (Opening Range Breakout BOS)`,
+      );
+      const structureReason = String(
+        t?.structureReason || `Bullish BOS on ${symbol.toUpperCase()}: Opening Range Breakout BOS`,
+      );
       const macroHeadwind = String(t?.macroHeadwind || "USD/INR surging");
 
       return {
@@ -156,14 +161,20 @@ function normalizeTrades(raw: unknown, chain?: Chain, symbol = "NIFTY"): Premium
         rr: 2.5,
         confidence: 95,
         bias: optionType === "PE" ? ("BEARISH" as const) : ("BULLISH" as const),
-        rationale: Array.isArray(t?.rationale) && t.rationale.length ? t.rationale.slice(0, 5).map(String) : [
-          `Break of Structure: Opening Range Breakout BOS @ ${chain ? (chain.spot * 0.998).toFixed(1) : "pivot"}`,
-          "ORB High Broken + GPZ/DPZ Support",
-          "Daily+Weekly Pivots Stacked + 4H Structural Trend Up",
-          "Above-Avg Institutional Volume + OI Accumulation / Short Covering",
-          "Regime: NORMALRANGE (4/6 threshold)",
-        ],
-        invalidation: String(t?.invalidation ?? `${symbol.toUpperCase()} Spot falling and holding below ${chain ? (chain.spot * 0.995).toFixed(0) : "support"}.`),
+        rationale:
+          Array.isArray(t?.rationale) && t.rationale.length
+            ? t.rationale.slice(0, 5).map(String)
+            : [
+                `Break of Structure: Opening Range Breakout BOS @ ${chain ? (chain.spot * 0.998).toFixed(1) : "pivot"}`,
+                "ORB High Broken + GPZ/DPZ Support",
+                "Daily+Weekly Pivots Stacked + 4H Structural Trend Up",
+                "Above-Avg Institutional Volume + OI Accumulation / Short Covering",
+                "Regime: NORMALRANGE (4/6 threshold)",
+              ],
+        invalidation: String(
+          t?.invalidation ??
+            `${symbol.toUpperCase()} Spot falling and holding below ${chain ? (chain.spot * 0.995).toFixed(0) : "support"}.`,
+        ),
         delta,
         gamma,
         theta,
@@ -194,13 +205,110 @@ export async function generatePremiumTrades(symbol: string, chain: Chain): Promi
     throw new Error("Refusing to generate live trading signals from stale option chain data.");
   }
   if (!Number.isFinite(chain.spot) || chain.spot <= 0 || !chain.rows?.length) {
-    throw new Error("Refusing to generate live trading signals with missing spot or empty option chain.");
+    throw new Error(
+      "Refusing to generate live trading signals with missing spot or empty option chain.",
+    );
   }
+
+  // Primary: Deterministic F&O Live + Geeks View quantitative trade engine (never depends on Gemini)
+  try {
+    const { getWorkerGeekView } = await import("./quant-worker.server.ts");
+    const gv = await getWorkerGeekView({ underlying: symbol, strikeWindow: 10 });
+    const best = gv.best_combined_trade;
+    if (gv.available && best) {
+      const atmRow = chain.rows.find((r) => r.strike === chain.atmStrike);
+      const atmIv = atmRow ? (atmRow.call.iv + atmRow.put.iv) / 2 : undefined;
+
+      if (best.status === "NO TRADE" || !best.selectedStrike || best.cmp <= 0) {
+        return {
+          symbol,
+          expiry: best.expiry || chain.expiry,
+          spot: gv.spot_price ?? chain.spot,
+          pcr: best.pcr || chain.pcr,
+          maxPain: chain.maxPain,
+          atmStrike: chain.atmStrike,
+          atmIv: atmIv ? Number(atmIv.toFixed(1)) : undefined,
+          oiResistanceWall: best.resistanceWall || undefined,
+          oiSupportWall: best.supportWall || undefined,
+          marketView:
+            best.noTradeReason ||
+            best.plainTextMessage ||
+            `${symbol} is currently NO TRADE (combined score ${best.combinedScore}/100).`,
+          caution: best.waitForTrigger || "Stay safe in cash until live F&O + Greeks align.",
+          trades: [],
+          generatedAt: Date.now(),
+        };
+      }
+
+      const directionBias = best.status === "BUY PUT" ? "BEARISH" : "BULLISH";
+      const optionType = best.optionType ?? (best.status === "BUY PUT" ? "PE" : "CE");
+      const entry = best.cmp;
+      const stop = best.stopLoss > 0 ? best.stopLoss : Number((entry * 0.8).toFixed(2));
+      const risk = Math.max(0.5, entry - stop);
+      const tp1 = best.target1 > entry ? best.target1 : Number((entry + 1.5 * risk).toFixed(2));
+      const tp2 = best.target2 > entry ? best.target2 : Number((entry + 2.5 * risk).toFixed(2));
+      const tp3 = best.target3 > entry ? best.target3 : Number((entry + 3.5 * risk).toFixed(2));
+      const trade: PremiumTrade = {
+        rank: 1,
+        grade: best.grade.includes("A+") ? "A+" : "A",
+        strategy: optionType === "PE" ? "SNIPERSHORT (PUT)" : "SNIPERLONG (CALL)",
+        strike: best.selectedStrike,
+        optionType,
+        direction: "BUY",
+        entry,
+        target: tp2,
+        stop,
+        rr: Number(((tp2 - entry) / risk).toFixed(2)),
+        confidence: best.combinedScore,
+        bias: directionBias,
+        rationale: [
+          `F&O Live + Geeks View Score: ${best.combinedScore}/100`,
+          `PCR ${best.pcr.toFixed(2)} · Support ${best.supportWall || chain.maxPain} · Resistance ${best.resistanceWall || chain.maxPain}`,
+          best.delta !== null
+            ? `Delta ${best.delta.toFixed(2)} · Theta ${best.thetaPerDay ?? 0}/day · IV ${best.ivPct ?? 0}%`
+            : "Validated live option Greeks & liquidity filter",
+        ],
+        invalidation:
+          best.waitForTrigger || `${symbol} breaks stop loss ₹${stop.toFixed(2)} cleanly.`,
+        delta: best.delta ?? undefined,
+        gamma: best.gamma ?? undefined,
+        theta: best.thetaPerDay ?? undefined,
+        iv: best.ivPct ?? undefined,
+        tp1,
+        tp2,
+        tp3,
+        lotSize: best.lotSize,
+        costPerLot: best.lotCost,
+        riskPerLot: best.riskPerLot,
+      };
+      return {
+        symbol,
+        expiry: best.expiry || chain.expiry,
+        spot: gv.spot_price ?? chain.spot,
+        pcr: best.pcr || chain.pcr,
+        maxPain: chain.maxPain,
+        atmStrike: chain.atmStrike,
+        atmIv: atmIv ? Number(atmIv.toFixed(1)) : undefined,
+        oiResistanceWall: best.resistanceWall || undefined,
+        oiSupportWall: best.supportWall || undefined,
+        marketView: best.plainTextMessage,
+        caution: "Educational research only — follow Stop Loss strictly.",
+        trades: [trade],
+        generatedAt: Date.now(),
+      };
+    }
+  } catch (detErr) {
+    console.warn(
+      `[ai-trades] deterministic quant path fallback for ${symbol}:`,
+      (detErr as Error).message,
+    );
+  }
+
   const clean = (v: string | undefined) => (v ? v.replace(/^["']|["']$/g, "").trim() : "");
   const geminiKey = clean(process.env["GEMINI_API_KEY"]);
   const lovableKey = clean(process.env["LOVABLE_API_KEY"]);
   if (!geminiKey && !lovableKey) {
-    throw new Error("GEMINI_API_KEY (or fallback LOVABLE_API_KEY) is not configured");
+    throw new Error(`No confirmed live F&O + Geeks setup available for ${symbol} right now.`);
   }
 
   const pack = {
@@ -226,34 +334,10 @@ export async function generatePremiumTrades(symbol: string, chain: Chain): Promi
   }[] = [];
   if (geminiKey) {
     providers.push({
-      name: "Gemini 3.5 Flash",
-      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${geminiKey}` },
-      model: "gemini-3.5-flash",
-    });
-    providers.push({
-      name: "Gemini 3.5 Flash Lite",
-      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${geminiKey}` },
-      model: "gemini-3.5-flash-lite",
-    });
-    providers.push({
-      name: "Gemini 3.6 Flash",
-      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${geminiKey}` },
-      model: "gemini-3.6-flash",
-    });
-    providers.push({
       name: "Gemini 2.5 Flash",
       endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${geminiKey}` },
       model: "gemini-2.5-flash",
-    });
-    providers.push({
-      name: "Gemini 1.5 Flash",
-      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${geminiKey}` },
-      model: "gemini-1.5-flash",
     });
   }
   if (lovableKey) {
@@ -261,7 +345,7 @@ export async function generatePremiumTrades(symbol: string, chain: Chain): Promi
       name: "Lovable gateway",
       endpoint: "https://ai.gateway.lovable.dev/v1/chat/completions",
       headers: { "Content-Type": "application/json", "Lovable-API-Key": lovableKey },
-      model: "google/gemini-3.6-flash",
+      model: "google/gemini-2.5-flash",
     });
   }
 
@@ -413,8 +497,7 @@ function toPlainTradeBrief(plan: AiTradePlan, t: PremiumTrade): PlainTradeBrief 
     greeksReason:
       rationaleLines[1] ||
       `Selected ${t.strike} ${t.optionType} for clean Delta responsiveness and balanced Theta risk${plan.atmIv ? ` (ATM IV ${plan.atmIv.toFixed(1)}%)` : ""}.`,
-    oiReason:
-      `PCR ${plan.pcr.toFixed(2)} · Max Pain ${plan.maxPain}${plan.oiSupportWall ? ` · Support ${plan.oiSupportWall}` : ""}${plan.oiResistanceWall ? ` · Resistance ${plan.oiResistanceWall}` : ""}.`,
+    oiReason: `PCR ${plan.pcr.toFixed(2)} · Max Pain ${plan.maxPain}${plan.oiSupportWall ? ` · Support ${plan.oiSupportWall}` : ""}${plan.oiResistanceWall ? ` · Resistance ${plan.oiResistanceWall}` : ""}.`,
     actionRules: [
       `Enter between ₹${inr(buyMin)} and ₹${inr(buyMax)} — do not chase spikes.`,
       `Book 50% at Target 1 (₹${inr(tp1)}) and move Stop Loss to entry (₹${inr(entry)}).`,
@@ -457,7 +540,10 @@ export function buildTradeMessage(plan: AiTradePlan) {
       terminalUrl: appUrl("/desktop/terminal"),
     });
   }
-  return plan.trades.slice(0, 2).map((t) => formatTelegramTradeHtml(toPlainTradeBrief(plan, t))).join("\n\n");
+  return plan.trades
+    .slice(0, 2)
+    .map((t) => formatTelegramTradeHtml(toPlainTradeBrief(plan, t)))
+    .join("\n\n");
 }
 
 export async function sendPremiumTrades(plan: AiTradePlan, chatIds: string[] = getRecipients()) {
@@ -603,9 +689,8 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
 
   // 1. Primary: Direct authorized Upstox Live Option Chain
   try {
-    const { ensureUpstoxCredentialsLoaded, recordUpstoxMarketDataSuccess } = await import(
-      "./upstox-token-store.server.ts"
-    );
+    const { ensureUpstoxCredentialsLoaded, recordUpstoxMarketDataSuccess } =
+      await import("./upstox-token-store.server.ts");
     const { fetchUpstoxUiExpiries, fetchUpstoxUiOptionChain, resolveUpstoxUnderlyingKey } =
       await import("./upstox-chain-adapter.server.ts");
     const creds = await ensureUpstoxCredentialsLoaded();
@@ -637,13 +722,37 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
 
           const cGk =
             r.call.delta !== undefined && r.call.theta !== undefined
-              ? { delta: r.call.delta, gamma: r.call.gamma ?? 0, theta: r.call.theta, vega: r.call.vega ?? 0, price: ceLtp }
-              : calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: cIv / 100, type: "CE" });
+              ? {
+                  delta: r.call.delta,
+                  gamma: r.call.gamma ?? 0,
+                  theta: r.call.theta,
+                  vega: r.call.vega ?? 0,
+                  price: ceLtp,
+                }
+              : calculateGreeks({
+                  spot,
+                  strike,
+                  timeToExpiryYears: tY,
+                  volatility: cIv / 100,
+                  type: "CE",
+                });
 
           const pGk =
             r.put.delta !== undefined && r.put.theta !== undefined
-              ? { delta: r.put.delta, gamma: r.put.gamma ?? 0, theta: r.put.theta, vega: r.put.vega ?? 0, price: peLtp }
-              : calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: pIv / 100, type: "PE" });
+              ? {
+                  delta: r.put.delta,
+                  gamma: r.put.gamma ?? 0,
+                  theta: r.put.theta,
+                  vega: r.put.vega ?? 0,
+                  price: peLtp,
+                }
+              : calculateGreeks({
+                  spot,
+                  strike,
+                  timeToExpiryYears: tY,
+                  volatility: pIv / 100,
+                  type: "PE",
+                });
 
           return {
             strike,
@@ -709,94 +818,14 @@ export async function getLiveDerivativesChain(rawSymbol: string): Promise<Chain>
       }
     }
   } catch (err) {
-    console.warn(`[ai-trades] Upstox live option chain error for ${cleanLabel}:`, (err as Error).message);
+    console.warn(
+      `[ai-trades] Upstox live option chain error for ${cleanLabel}:`,
+      (err as Error).message,
+    );
   }
 
-  // 2. Secondary: Upstox Live Quote for spot price
-  let liveSpot = defaultSpot;
-  try {
-    const { fetchUpstoxQuote } = await import("./upstox.server.ts");
-    const q = await fetchUpstoxQuote(cleanLabel);
-    if (q && q.price > 0) {
-      liveSpot = q.price;
-    }
-  } catch {
-    // Proceed with calibrated baseline
-  }
-
-  const spot = liveSpot;
-  const atmStrike = Math.round(spot / step) * step;
-  const expiry = nextThursdayISO();
-  const tY = calculateTimeToExpiryYears(expiry);
-
-  const rows: Row[] = [];
-  let totalCallOi = 0;
-  let totalPutOi = 0;
-
-  for (let i = -10; i <= 10; i++) {
-    const strike = atmStrike + i * step;
-    const moneyness = (strike - spot) / spot;
-    const cIv = Math.max(8.0, Math.min(45.0, 14.5 - moneyness * 12 + moneyness * moneyness * 45));
-    const pIv = Math.max(8.0, Math.min(50.0, 14.5 - moneyness * 16 + moneyness * moneyness * 60));
-
-    const cGk = calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: cIv / 100, type: "CE" });
-    const pGk = calculateGreeks({ spot, strike, timeToExpiryYears: tY, volatility: pIv / 100, type: "PE" });
-
-    const dist = Math.abs(strike - spot);
-    const decay = Math.exp(-dist / (step * 6));
-    const cOi = Math.round((strike >= atmStrike ? 850000 : 320000) * decay + 45000);
-    const pOi = Math.round((strike <= atmStrike ? 920000 : 280000) * decay + 50000);
-    totalCallOi += cOi;
-    totalPutOi += pOi;
-
-    const r2 = (n: number) => Math.round(n * 100) / 100;
-    const r4 = (n: number) => Math.round(n * 10000) / 10000;
-
-    rows.push({
-      strike,
-      call: {
-        ltp: r2(Math.max(1, cGk.price)),
-        close: r2(Math.max(1, cGk.price * 0.98)),
-        volume: Math.round(cOi * 0.6),
-        oi: cOi,
-        prevOi: Math.round(cOi * 0.92),
-        oiChange: Math.round(cOi * 0.08),
-        bid: r2(cGk.price * 0.995),
-        ask: r2(cGk.price * 1.005),
-        iv: r2(cIv),
-        delta: r2(cGk.delta),
-        gamma: r4(cGk.gamma),
-        theta: r2(cGk.theta),
-        vega: r2(cGk.vega),
-      },
-      put: {
-        ltp: r2(Math.max(1, pGk.price)),
-        close: r2(Math.max(1, pGk.price * 0.98)),
-        volume: Math.round(pOi * 0.6),
-        oi: pOi,
-        prevOi: Math.round(pOi * 0.92),
-        oiChange: Math.round(pOi * 0.08),
-        bid: r2(pGk.price * 0.995),
-        ask: r2(pGk.price * 1.005),
-        iv: r2(pIv),
-        delta: r2(pGk.delta),
-        gamma: r4(pGk.gamma),
-        theta: r2(pGk.theta),
-        vega: r2(pGk.vega),
-      },
-    });
-  }
-
-  const pcr = totalCallOi > 0 ? Number((totalPutOi / totalCallOi).toFixed(2)) : 1.0;
-
-  return {
-    expiry,
-    spot,
-    atmStrike,
-    pcr,
-    maxPain: atmStrike,
-    totalCallOi,
-    totalPutOi,
-    rows,
-  };
+  // Fail-closed: never fabricate synthetic option chains when Upstox is disconnected or unavailable
+  throw new Error(
+    `Upstox live option chain unavailable for ${cleanLabel}. Connect your Upstox token in Admin Panel -> API Keys (refusing synthetic market data).`,
+  );
 }

@@ -1,36 +1,17 @@
 import { defineApiRoute } from "../../../../lib/api-route.ts";
 import { hookFailure, hookResponse, readJsonBody, requireCronAuth } from "@/lib/cron-auth.server";
-import { getBotToken, resolveChatIds, sendMessage } from "@/lib/telegram.server";
+import { dispatchIndianMarketTradesToTelegram } from "@/lib/indian-market-trades-telegram.server";
 
 /**
- * Auto Grade A+ F&O sniper trade alerts.
+ * Automated Indian Market Trades & Situation-Aware Telegram Notifier.
  *
- * Scans the live derivatives chain for major Indian indices (NIFTY 50, BANK NIFTY, SENSEX, FIN NIFTY),
- * prompts the institutional derivative quant engine, and pushes ONLY Grade A+
- * sniper setups directly to Telegram using the verified boxed card layout.
- * Enforces strict 1-trade cap per index to prevent overflow.
- *
- * Requires CRON_SECRET (x-cron-secret or Authorization: Bearer).
+ * Runs Mon–Fri during NSE/BSE market hours (every 15 min, 09:15–15:30 IST):
+ * - Evaluates live Indian Index F&O + Geeks View setups (`NIFTY`, `BANKNIFTY`, `SENSEX`, `FINNIFTY`, `MIDCPNIFTY`),
+ *   India VIX volatility regime, session timing (holding during 09:15–09:44 opening volatility and 15:15+ close),
+ *   and top Grade A/A+ NSE stock setups using live Upstox Market Data only.
+ * - Sends high-conviction BUY CALL / BUY PUT / Stock F&O setups, or a capital-protecting NO TRADE
+ *   Market Situation Update when markets are sideways/choppy, deduplicated via `ai_trade_sent`.
  */
-
-const SCAN = ["NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY"];
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function getIstTime() {
-  const d = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const day = d.getUTCDay();
-  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
-  const dateStr = d.toISOString().slice(0, 10);
-  return { day, mins, dateStr };
-}
-
-/** Mon–Fri, 09:15–15:30 IST */
-function marketOpen() {
-  const { day, mins } = getIstTime();
-  if (day === 0 || day === 6) return false;
-  return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
-}
-
 export const Route = defineApiRoute("/api/public/hooks/ai-trade-alert")({
   server: {
     handlers: {
@@ -38,128 +19,55 @@ export const Route = defineApiRoute("/api/public/hooks/ai-trade-alert")({
         const denied = await requireCronAuth(request);
         if (denied) return denied;
 
-        const body = await readJsonBody<{ force?: boolean; chatIds?: string[] }>(request);
-        const force = !!body?.force;
+        const body = await readJsonBody<{ force?: boolean; symbol?: string; chatIds?: string[] }>(
+          request,
+        );
         try {
-          if (!force && !marketOpen()) {
-            return hookResponse({
-              sent: 0,
-              skipped: 1,
-              errors: [],
-              reason: "market closed",
-            });
-          }
-          const token = getBotToken();
-          if (!token) return hookFailure("TELEGRAM_BOT_TOKEN not configured", 503);
-          const chatIds = resolveChatIds(body?.chatIds);
+          const result = await dispatchIndianMarketTradesToTelegram({
+            force: Boolean(body?.force),
+            symbol:
+              typeof body?.symbol === "string" && body.symbol.trim() ? body.symbol : undefined,
+            chatIds: body?.chatIds,
+          });
 
-          const { ensureUpstoxCredentialsLoaded, getUnifiedUpstoxStatus } = await import(
-            "@/lib/upstox-token-store.server.ts"
-          );
-          const { sendTelegramUpstoxTokenWarning } = await import("@/lib/telegram.server.ts");
-          const { claimOnce, releaseClaim } = await import("@/lib/hook-dedupe.server.ts");
-          const { dateStr: today } = getIstTime();
-
-          await ensureUpstoxCredentialsLoaded(true);
-          const tokenStatus = getUnifiedUpstoxStatus();
-          if (tokenStatus.authStatus === "OAUTH_REQUIRED") {
-            await sendTelegramUpstoxTokenWarning(tokenStatus.lastError ?? undefined);
-            return Response.json({
-              ok: false,
-              error: `UPSTOX_${tokenStatus.authStatus}`,
-              validUntil: tokenStatus.validUntil,
-            });
-          }
-          if (
-            tokenStatus.configured &&
-            (tokenStatus.isExpired || tokenStatus.authStatus === "AUTH_ERROR")
-          ) {
-            await sendTelegramUpstoxTokenWarning(
-              tokenStatus.lastError ??
-                `Upstox token expired (${tokenStatus.validUntil ?? "03:30 AM IST daily"})`,
+          if (result.authStatus && !result.ok) {
+            return Response.json(
+              {
+                ok: false,
+                error: result.authStatus,
+                reason: result.reason,
+                sent: 0,
+                skipped: result.skipped,
+              },
+              { status: 200, headers: { "cache-control": "no-store" } },
             );
-            return Response.json({
-              ok: false,
-              error:
-                tokenStatus.authStatus === "AUTH_ERROR"
-                  ? "UPSTOX_AUTH_REJECTED"
-                  : "UPSTOX_TOKEN_EXPIRED",
-              validUntil: tokenStatus.validUntil,
-              lastError: tokenStatus.lastError,
-            });
           }
 
-          const { getLiveDerivativesChain, generatePremiumTrades, sendFnoAlerts } =
-            await import("@/lib/ai-trades.server.ts");
-          const results: Record<string, unknown>[] = [];
-          const errors: string[] = [];
-          let sent = 0;
-          let skipped = 0;
-          let dedupeUnavailable = false;
-
-          for (const label of SCAN) {
-            try {
-              const chain = await getLiveDerivativesChain(label);
-              const plan = await generatePremiumTrades(label, chain);
-              const aplus = plan.trades.filter((t) => t.grade === "A+");
-              if (!aplus.length) {
-                skipped++;
-                results.push({ symbol: label, aplus: 0 });
-                continue;
-              }
-
-              // Top 1 highest conviction trade
-              const bestTrade = aplus[0];
-              const tradeKey = `${label}|${plan.expiry}|${bestTrade.strike}|${bestTrade.optionType}|${bestTrade.direction}`;
-
-              if (!force) {
-                const claim = await claimOnce(
-                  "ai_trade_sent",
-                  { trade_key: tradeKey, sent_date: today },
-                  `${tradeKey}|${today}`,
-                );
-                if (claim === "duplicate") {
-                  skipped++;
-                  results.push({ symbol: label, skipped: "already sent today" });
-                  continue;
-                }
-                if (claim === "unavailable") dedupeUnavailable = true;
-              }
-
-              // Send the single best setup in the sniper card format
-              const notify = await sendFnoAlerts({ ...plan, trades: [bestTrade] }, chatIds, 1);
-              sent += notify.sent;
-
-              if (notify.sent === 0 && !force) {
-                await releaseClaim(
-                  "ai_trade_sent",
-                  { trade_key: tradeKey, sent_date: today },
-                  `${tradeKey}|${today}`,
-                );
-              }
-
-              results.push({
-                symbol: label,
-                strike: bestTrade.strike,
-                type: bestTrade.optionType,
-                delivered: notify.sent,
-              });
-            } catch (e) {
-              const msg = `${label}: ${(e as Error).message}`;
-              console.error("[ai-trade-alert]", msg);
-              errors.push(msg);
-              results.push({ symbol: label, error: (e as Error).message });
-            }
-            await sleep(500);
+          if (!result.ok && result.errors.includes("TELEGRAM_BOT_TOKEN not configured")) {
+            return hookFailure("TELEGRAM_BOT_TOKEN not configured", 503);
           }
 
           return hookResponse({
-            sent,
-            skipped,
-            errors,
-            recipients: chatIds.length,
-            dedupe: dedupeUnavailable ? "unavailable" : "ok",
-            results,
+            sent: result.sent,
+            skipped: result.skipped,
+            delivered: result.delivered,
+            errors: result.errors,
+            recipients: result.recipients,
+            dedupe: result.dedupe,
+            reason: result.reason,
+            situation: result.plan?.situation ?? null,
+            situationLabel: result.plan?.situationLabel ?? null,
+            phase: result.plan?.phase ?? null,
+            vixRegime: result.plan?.vixRegime ?? null,
+            indiaVix: result.plan?.indiaVix ?? null,
+            results:
+              result.plan?.cards.map((c) => ({
+                kind: c.kind,
+                symbol: c.symbol,
+                label: c.label,
+                direction: c.direction,
+                score: c.score,
+              })) ?? [],
           });
         } catch (e) {
           const err = e as Error;

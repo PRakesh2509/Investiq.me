@@ -17,7 +17,6 @@ import {
   parseChatIds,
   sendMessage as tgSend,
 } from "@/lib/telegram.server";
-import { getWorkerGeekView } from "@/lib/quant-worker.server";
 import { formatPreMarketBriefTelegramHtml } from "@/lib/premarket-brief-engine";
 import { getPreMarketFiveIndexBrief } from "@/lib/premarket-brief.server";
 import { formatTelegramTradeHtml } from "@/lib/trade-message-formatter";
@@ -332,51 +331,47 @@ async function handleIpos(token: string, chatId: number) {
 }
 
 async function handleFno(token: string, chatId: number, symbolArg?: string) {
-  const argUpper = symbolArg?.trim().toUpperCase() || "NIFTY";
-  const sym = argUpper.includes("BANK")
-    ? "BANKNIFTY"
-    : argUpper.includes("SENSEX")
-      ? "SENSEX"
-      : argUpper.includes("FIN")
-        ? "FINNIFTY"
-        : "NIFTY";
+  const cleanArg = (symbolArg ?? "").trim();
+  const argUpper = cleanArg.toUpperCase();
+  const specificSymbol = !cleanArg
+    ? undefined
+    : argUpper.includes("BANK")
+      ? "BANKNIFTY"
+      : argUpper.includes("SENSEX")
+        ? "SENSEX"
+        : argUpper.includes("FIN")
+          ? "FINNIFTY"
+          : argUpper.includes("MID")
+            ? "MIDCPNIFTY"
+            : "NIFTY";
+
   await sendMessage(
     token,
     chatId,
-    `🔍 <i>Checking F&amp;O Live chart + Geeks View Greeks for ${sym}...</i>`,
+    specificSymbol
+      ? `🔍 <i>Checking live Indian market situation for ${specificSymbol} (F&amp;O + Geeks View)...</i>`
+      : `🔍 <i>Scanning live Indian Market Situation (NIFTY, BANKNIFTY, SENSEX, FINNIFTY, MIDCPNIFTY, VIX &amp; Top NSE Stocks)...</i>`,
   );
 
   try {
-    const geek = await getWorkerGeekView({ underlying: sym, strikeWindow: 10 });
-    const best = geek.best_combined_trade;
-    if (geek.available && best) {
-      if (best.telegramHtmlMessage) {
-        await sendMessage(token, chatId, best.telegramHtmlMessage);
-        return;
-      }
-    }
-
-    const { fetchUpstoxUiExpiries, fetchUpstoxUiOptionChain, resolveUpstoxUnderlyingKey } =
-      await import("@/lib/upstox-chain-adapter.server.ts");
-    const { generatePremiumTrades, sendFnoAlerts } = await import("@/lib/ai-trades.server.ts");
-
-    const target = resolveUpstoxUnderlyingKey(sym);
-    const expiries = await fetchUpstoxUiExpiries(target.instrumentKey);
-    const expiry = expiries[0];
-    if (!expiry) {
+    const { dispatchIndianMarketTradesToTelegram } =
+      await import("@/lib/indian-market-trades-telegram.server.ts");
+    const res = await dispatchIndianMarketTradesToTelegram({
+      symbol: specificSymbol,
+      chatIds: [String(chatId)],
+      force: true,
+      maxMessages: specificSymbol ? 2 : 3,
+    });
+    if (!res.ok && res.delivered === 0) {
       await sendMessage(
         token,
         chatId,
-        geek.reason || `⚠️ Live Upstox expiries unavailable for ${sym}.`,
+        `⚠️ ${escapeHtml(res.reason || res.errors[0] || "Live Indian market feeds unavailable right now.")}`,
       );
-      return;
     }
-    const uiChain = await fetchUpstoxUiOptionChain(target.instrumentKey, expiry);
-    const plan = await generatePremiumTrades(sym, uiChain);
-    await sendFnoAlerts(plan, [String(chatId)], 1);
   } catch (err: any) {
     console.error("[telegram-bot] handleFno failed:", err.message);
-    await sendMessage(token, chatId, `⚠️ F&O alert generator error: ${escapeHtml(err.message)}`);
+    await sendMessage(token, chatId, `⚠️ Indian trade analyzer error: ${escapeHtml(err.message)}`);
   }
 }
 
@@ -401,8 +396,8 @@ async function handleHelp(token: string, chatId: number) {
     "🤖 <b>InvestIQ Bot Commands</b>",
     "",
     "<code>/premarket</code> — pre-market prediction, Gift Nifty, US, VIX &amp; opening bias",
-    "<code>/fno</code> — best Grade A+ F&O setup with InvestIQ Proprietary Greeks",
-    "<code>/fno banknifty</code> — Bank Nifty F&O setup",
+    "<code>/trades</code> — live Indian market trades matched to current market situation",
+    "<code>/fno</code> — best F&amp;O + Geeks View setups (or <code>/fno banknifty</code>)",
     "<code>/search INFY</code> — full stock analysis",
     "Or just send the ticker: <code>TCS</code>",
     "<code>/gainers</code> — top 10 gainers now",

@@ -83,7 +83,7 @@ const ALERT_BUTTON_CLASS =
 export function TelegramSection() {
   const { settings, updateSettings } = useAdmin();
   const [sending, setSending] = useState(false);
-  const [fnoSymbol, setFnoSymbol] = useState("NIFTY");
+  const [fnoSymbol, setFnoSymbol] = useState("AUTO");
   const [newChatId, setNewChatId] = useState("");
 
   const chatIds = settings.telegramChatId
@@ -190,18 +190,20 @@ export function TelegramSection() {
       });
       const j = (await res.json()) as {
         ok: boolean;
-        trades?: number;
+        cards?: number;
         sent?: number;
         total?: number;
+        situationLabel?: string;
         notified?: { sent: number; total: number };
         error?: string;
       };
       if (j.ok) {
         const sentCount = j.sent ?? j.notified?.sent ?? 0;
+        const cardCount = j.cards ?? 1;
         toast.success(
-          `F&O alert sent for ${fnoSymbol} — ${j.trades ?? 1} trade card(s) delivered to ${sentCount} chat(s)`,
+          `Indian Market Trades sent (${j.situationLabel ?? fnoSymbol}) — ${cardCount} message(s), ${sentCount} chat delivery(ies)`,
         );
-      } else toast.error(`F&O alert failed: ${j.error ?? "unknown"}`);
+      } else toast.error(`Indian trade alert failed: ${j.error ?? "unknown"}`);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -413,17 +415,19 @@ export function TelegramSection() {
             onChange={(e) => setFnoSymbol(e.target.value)}
             className="rounded-md border border-border bg-background px-2 py-1 text-xs"
           >
+            <option value="AUTO">AUTO (All Indian Markets)</option>
             <option value="NIFTY">NIFTY 50</option>
             <option value="BANKNIFTY">BANK NIFTY</option>
             <option value="SENSEX">SENSEX</option>
             <option value="FINNIFTY">FIN NIFTY</option>
+            <option value="MIDCPNIFTY">MIDCPNIFTY</option>
           </select>
           <button
             disabled={sending || !master}
             onClick={sendFnoAlert}
             className="inline-flex items-center gap-2 px-2 py-1 text-sm text-primary disabled:opacity-50"
           >
-            <Send className="h-4 w-4" /> Send F&amp;O alert now
+            <Send className="h-4 w-4" /> Send Indian Trades now
           </button>
         </div>
 
